@@ -7,7 +7,7 @@ import GRDB
 @Suite(.serialized)
 struct AddressLastUsedTests {
     
-    private let cutoff = Date(timeIntervalSince1970: 1_780_000_000)
+    private let cutoff = Date(timeIntervalSince1970: 1_780_000_000.15)
     
     init() throws {
         let url = FileManager.default.temporaryDirectory
@@ -132,13 +132,17 @@ struct AddressLastUsedTests {
     }
     
     @Test func backfillOnlyUsesWithdrawalsBeforeCutoffAndOnlyIncreases() throws {
-        let beforeCutoff = cutoff.addingTimeInterval(-86400)
-        let afterCutoff = cutoff.addingTimeInterval(86400)
-        let withdrawals: [(id: String, receiver: String, createdAt: Date)] = [
-            (id: "s1", receiver: "0xABCDEF0000000000000000000000000000000002", createdAt: beforeCutoff.addingTimeInterval(-3600)),
-            (id: "s2", receiver: "0xabcdef0000000000000000000000000000000002", createdAt: beforeCutoff),
-            (id: "s3", receiver: "0xabcdef0000000000000000000000000000000002", createdAt: afterCutoff),
-            (id: "s4", receiver: "memo-destination:456", createdAt: beforeCutoff),
+        let beforeCutoff = Date(timeIntervalSince1970: 1_780_000_000.1)
+        let atCutoff = cutoff.toUTCString()
+        let afterCutoff = cutoff.addingTimeInterval(2 * 86400).toUTCString()
+        let shortFraction = String(beforeCutoff.toUTCString().dropLast(3)) + "Z"
+        let positiveOffset = String(beforeCutoff.addingTimeInterval(3600).toUTCString().dropLast()) + "+01:00"
+        let withdrawals: [(id: String, receiver: String, createdAt: String)] = [
+            ("s1", "0xABCDEF0000000000000000000000000000000002", cutoff.addingTimeInterval(-3600).toUTCString()),
+            ("s2", "0xabcdef0000000000000000000000000000000002", shortFraction),
+            ("s3", "0xabcdef0000000000000000000000000000000002", afterCutoff),
+            ("s4", "memo-destination:456", positiveOffset),
+            ("s5", "0xabcdef0000000000000000000000000000000002", atCutoff),
         ]
         try UserDatabase.current.writeAndReturnError { db in
             for withdrawal in withdrawals {
@@ -151,7 +155,7 @@ struct AddressLastUsedTests {
                     opponentID: "",
                     memo: "",
                     transactionHash: "",
-                    createdAt: withdrawal.createdAt.toUTCString(),
+                    createdAt: withdrawal.createdAt,
                     traceID: nil,
                     confirmations: nil,
                     openingBalance: nil,
@@ -161,6 +165,7 @@ struct AddressLastUsedTests {
                 )
                 try snapshot.save(db)
             }
+            try db.execute(sql: "UPDATE safe_snapshots SET withdrawal = 'invalid JSON' WHERE snapshot_id IN ('s3', 's5')")
         }
         
         // Addresses arriving after snapshots
@@ -200,7 +205,7 @@ struct AddressLastUsedTests {
             usedAt: usedAt,
         )
         try UserDatabase.current.writeAndReturnError { db in
-            try AddressDAO.shared.backfillLastUsedAt(withdrawalSnapshotIDs: ["s1", "s2", "s3"], db: db)
+            try AddressDAO.shared.backfillLastUsedAt(withdrawalSnapshotIDs: ["s1", "s2", "s3", "s5"], db: db)
         }
         #expect(try lastUsedAt(addressID: "evm") == usedAt.toUTCString())
     }

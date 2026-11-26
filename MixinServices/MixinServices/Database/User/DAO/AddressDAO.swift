@@ -139,27 +139,32 @@ public final class AddressDAO: UserDatabaseDAO {
         else {
             return false
         }
+        // Keep the text index usable even for timestamps with an RFC 3339 offset.
+        let cutoffUpperBound = cutoff.addingTimeInterval(24 * 60 * 60).toUTCString()
         var query: GRDB.SQL = """
-        SELECT s.*, t.chain_id AS token_chain_id
+        SELECT s.created_at, s.withdrawal, t.chain_id AS token_chain_id
         FROM safe_snapshots s
             LEFT JOIN tokens t ON s.asset_id = t.asset_id
-        WHERE s.withdrawal IS NOT NULL
+        WHERE s.withdrawal IS NOT NULL AND s.created_at < \(cutoffUpperBound)
         """
         if let withdrawalCondition {
             query.append(literal: " AND \(withdrawalCondition)")
         }
         let (sql, arguments) = try query.build(db)
         var lastUsedDates: [String: Date] = [:]
+        let withdrawalDecoder = SafeSnapshot.databaseJSONDecoder(for: SafeSnapshot.CodingKeys.withdrawal.rawValue)
         let rows = try Row.fetchCursor(db, sql: sql, arguments: arguments)
         while let row = try rows.next() {
-            let snapshot = try SafeSnapshot(row: row)
             guard
-                let receiver = snapshot.withdrawal?.receiver,
-                let createdAt = DateFormatter.iso8601Full.date(from: snapshot.createdAt),
+                let createdAt = DateFormatter.iso8601Full.date(from: row["created_at"]),
                 createdAt < cutoff
             else {
                 continue
             }
+            guard let withdrawal = try withdrawalDecoder.decode(SafeSnapshot.Withdrawal?.self, from: row["withdrawal"]) else {
+                continue
+            }
+            let receiver = withdrawal.receiver
             // Snapshots of uncached tokens have no chain to compare, match them by receiver only
             let chainID: String? = row["token_chain_id"]
             for address in addresses where chainID == nil || chainID == address.chainId {

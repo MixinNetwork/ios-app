@@ -25,6 +25,7 @@ final class AddressBookAddressViewController: UIViewController {
     private let displayTransactionsCount = 10
     private let headerReuseIdentifier = "h"
     private let emptyCellReuseIdentifier = "e"
+    private let emptyIndicatorReuseIdentifier = "i"
     
     private let address: AddressItem
     private let network: AddressBookNetwork?
@@ -76,7 +77,7 @@ final class AddressBookAddressViewController: UIViewController {
         tableView.separatorStyle = .none
         tableView.register(R.nib.snapshotColumnCell)
         tableView.register(R.nib.insetGroupedTitleCell)
-        tableView.register(R.nib.noTransactionIndicatorCell)
+        tableView.register(EmptyIndicatorCell.self, forCellReuseIdentifier: emptyIndicatorReuseIdentifier)
         tableView.register(R.nib.snapshotCell)
         tableView.register(R.nib.web3TransactionCell)
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: emptyCellReuseIdentifier)
@@ -259,7 +260,7 @@ extension AddressBookAddressViewController: UITableViewDataSource {
                 cell.disclosureIndicatorView.isHidden = !hasTransactions
                 return cell
             case .emptyIndicator:
-                return tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.no_transaction_indicator, for: indexPath)!
+                return tableView.dequeueReusableCell(withIdentifier: emptyIndicatorReuseIdentifier, for: indexPath)
             case let .snapshot(snapshot):
                 let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.snapshot, for: indexPath)!
                 cell.render(snapshot: snapshot)
@@ -400,6 +401,40 @@ extension AddressBookAddressViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, performAction action: Selector, forRowAt indexPath: IndexPath, withSender sender: Any?) {
         UIPasteboard.general.string = infoRows[indexPath.row].value
         showAutoHiddenHud(style: .notification, text: R.string.localizable.copied())
+    }
+    
+}
+
+extension AddressBookAddressViewController {
+    
+    private final class EmptyIndicatorCell: UITableViewCell {
+        
+        override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+            super.init(style: style, reuseIdentifier: reuseIdentifier)
+            backgroundColor = R.color.background()
+            selectionStyle = .none
+            let imageView = UIImageView(image: R.image.emptyIndicator.ic_data())
+            imageView.contentMode = .scaleAspectFit
+            let label = UILabel()
+            label.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
+            label.textColor = R.color.text_quaternary()
+            label.textAlignment = .center
+            label.text = R.string.localizable.no_transactions().uppercased()
+            let stackView = UIStackView(arrangedSubviews: [imageView, label])
+            stackView.axis = .vertical
+            stackView.spacing = 24
+            contentView.addSubview(stackView)
+            stackView.snp.makeConstraints { make in
+                make.top.equalToSuperview().offset(78)
+                make.bottom.equalToSuperview().offset(-120)
+                make.centerX.equalToSuperview()
+            }
+        }
+        
+        required init?(coder: NSCoder) {
+            fatalError("Storyboard not supported")
+        }
+        
     }
     
 }

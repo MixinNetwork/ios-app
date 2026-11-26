@@ -66,8 +66,7 @@ final class SearchMarketResultsViewController: UIViewController {
         categorySelectorCollectionView.showsHorizontalScrollIndicator = false
         view.addSubview(categorySelectorCollectionView)
         categorySelectorCollectionView.snp.makeConstraints { make in
-            make.top.equalToSuperview().offset(12)
-            make.leading.trailing.equalToSuperview()
+            make.top.leading.trailing.equalToSuperview()
             make.height.equalTo(54)
         }
         self.categorySelectorCollectionView = categorySelectorCollectionView
@@ -127,7 +126,7 @@ final class SearchMarketResultsViewController: UIViewController {
                     )
                     section.boundarySupplementaryItems = [header]
                     let background = NSCollectionLayoutDecorationItem.background(
-                        elementKind: TradeSectionBackgroundView.elementKind,
+                        elementKind: SectionBackgroundView.CornerRadius.small.rawValue,
                     )
                     section.decorationItems = [background]
                 case .crypto, .perpetual:
@@ -146,8 +145,8 @@ final class SearchMarketResultsViewController: UIViewController {
             configuration: config,
         )
         layout.register(
-            TradeSectionBackgroundView.self,
-            forDecorationViewOfKind: TradeSectionBackgroundView.elementKind,
+            SectionBackgroundView.self,
+            forDecorationViewOfKind: SectionBackgroundView.CornerRadius.small.rawValue,
         )
         let collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
         collectionView.alwaysBounceVertical = true

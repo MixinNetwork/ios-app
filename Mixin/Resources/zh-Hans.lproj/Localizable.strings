@@ -875,7 +875,7 @@
 "large_amount_reminder" = "本次转账 %1$@ 的价值高达 %2$@，请注意金额是否正确。";
 "last_active_time" = "最后登入于 %@";
 "last_backup_hint" = "上次备份是 %@，占用空间 %@。";
-"last_updated_at" = "最后更新：%@";
+"last_used_at" = "最后使用：%@";
 "later" = "稍后";
 "learn_how_to_trade_perps" = "了解如何交易永续合约";
 "learn_more" = "了解更多";
@@ -1069,6 +1069,7 @@
 "network_connection_lost" = "网络连接超时，请检查网络稍后重试";
 "network_fee" = "网络费用";
 "network_type" = "网络类型";
+"never" = "从未";
 "never_auto_download" = "关闭";
 "new_chat" = "新聊天";
 "new_group" = "新建群组";

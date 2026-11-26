@@ -875,7 +875,7 @@
 "large_amount_reminder" = "The value of this transfer of %1$@ is up to %2$@. Please ensure the amount is correct.";
 "last_active_time" = "Last active %@";
 "last_backup_hint" = "Last backup on %@, total size %@.";
-"last_updated_at" = "Last Updated: %@";
+"last_used_at" = "Last Used: %@";
 "later" = "Later";
 "learn_how_to_trade_perps" = "Learn how to trade perpetual futures";
 "learn_more" = "Learn More";
@@ -1069,6 +1069,7 @@
 "network_connection_lost" = "The network connection was lost, please check your network and try again later";
 "network_fee" = "Network Fee";
 "network_type" = "Network Type";
+"never" = "Never";
 "never_auto_download" = "Never";
 "new_chat" = "New Chat";
 "new_group" = "New Group";

@@ -41,8 +41,12 @@ final class AddressBookCell: UITableViewCell {
         }
         networkLabel.text = network?.name ?? AddressBookNetwork.name(chainID: address.chainId, chain: nil)
         addressLabel.text = address.fullRepresentation
-        let date = DateFormatter.dateFull.string(from: address.updatedAt.toUTCDate())
-        dateLabel.text = R.string.localizable.last_updated_at(date)
+        let date = if let lastUsedAt = address.lastUsedAt {
+            DateFormatter.dateFull.string(from: lastUsedAt.toUTCDate())
+        } else {
+            R.string.localizable.never()
+        }
+        dateLabel.text = R.string.localizable.last_used_at(date)
     }
     
     private func loadSubviews() {

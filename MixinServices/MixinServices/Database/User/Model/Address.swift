@@ -14,6 +14,7 @@ public class Address: Codable, DatabaseColumnConvertible, MixinFetchableRecord, 
         case fee
         case dust
         case updatedAt = "updated_at"
+        case lastUsedAt = "last_used_at"
     }
     
     public let type: String
@@ -26,6 +27,7 @@ public class Address: Codable, DatabaseColumnConvertible, MixinFetchableRecord, 
     public let fee: String
     public let dust: String
     public let updatedAt: String
+    public let lastUsedAt: String? // Local only
     
     public private(set) lazy var decimalDust = Decimal(string: dust, locale: .enUSPOSIX) ?? 0
     
@@ -41,6 +43,7 @@ public class Address: Codable, DatabaseColumnConvertible, MixinFetchableRecord, 
         fee = try container.decodeIfPresent(String.self, forKey: .fee) ?? ""
         dust = try container.decodeIfPresent(String.self, forKey: .dust) ?? ""
         updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        lastUsedAt = try container.decodeIfPresent(String.self, forKey: .lastUsedAt)
     }
     
 }

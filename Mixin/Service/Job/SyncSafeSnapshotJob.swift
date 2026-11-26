@@ -21,6 +21,12 @@ final class SyncSafeSnapshotJob: BaseJob {
                 if let offset {
                     try PropertiesDAO.shared.set(offset, forKey: .snapshotOffset, db: db)
                 }
+                try AddressDAO.shared.backfillLastUsedAt(
+                    withdrawalSnapshotIDs: snapshots.compactMap { snapshot in
+                        snapshot.withdrawal == nil ? nil : snapshot.id
+                    },
+                    db: db
+                )
             }
             if snapshots.count < limit {
                 Logger.general.debug(category: "SyncSafeSnapshot", message: "Sync finished")

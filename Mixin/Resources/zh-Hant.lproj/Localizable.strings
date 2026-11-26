@@ -875,7 +875,7 @@
 "large_amount_reminder" = "本次轉賬 %1$@ 的價值高達 %2$@，請注意金額是否正確。";
 "last_active_time" = "最後登入於 %@";
 "last_backup_hint" = "上次備份是 %@，佔用空間 %@。";
-"last_updated_at" = "最後更新：%@";
+"last_used_at" = "最後使用：%@";
 "later" = "稍後";
 "learn_how_to_trade_perps" = "瞭解如何交易永續合約";
 "learn_more" = "瞭解更多";
@@ -1069,6 +1069,7 @@
 "network_connection_lost" = "網路連線超時，請檢查網路稍後重試";
 "network_fee" = "網路費用";
 "network_type" = "網路型別";
+"never" = "從未";
 "never_auto_download" = "關閉";
 "new_chat" = "新聊天";
 "new_group" = "新建群組";

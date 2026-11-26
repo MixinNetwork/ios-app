@@ -875,7 +875,7 @@
 "large_amount_reminder" = "The value of this transfer of %1$@ is up to %2$@.金額が正しいことを確認してください。";
 "last_active_time" = "直近のアクティビティ%@";
 "last_backup_hint" = "最後に行ったバックアップ %@, 合計サイズ %@.";
-"last_updated_at" = "最終更新: %@";
+"last_used_at" = "最終使用: %@";
 "later" = "後で";
 "learn_how_to_trade_perps" = "永久先物の取引方法を学ぶ";
 "learn_more" = "こちら";
@@ -1069,6 +1069,7 @@
 "network_connection_lost" = "ネットワークが切断されました。確認してから再度接続してください";
 "network_fee" = "ネットワーク料金";
 "network_type" = "ネットワークタイプ";
+"never" = "なし";
 "never_auto_download" = "しない";
 "new_chat" = "チャットを作成";
 "new_group" = "グループを作成";

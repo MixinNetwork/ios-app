@@ -35,7 +35,7 @@ public final class AddressDAO: UserDatabaseDAO {
     }
     
     public func addressItems() -> [AddressItem] {
-        db.select(with: addressItemSQL + "ORDER BY a.updated_at DESC")
+        db.select(with: addressItemSQL + "ORDER BY a.last_used_at IS NULL, a.last_used_at DESC, a.updated_at DESC")
     }
     
     public func label(chainID: String, address: String) -> String? {
@@ -49,8 +49,67 @@ public final class AddressDAO: UserDatabaseDAO {
         guard !addresses.isEmpty else {
             return
         }
-        db.save(addresses) { _ in
-            NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: self)
+        // Server payloads never carry the local last used time, keep it when updating
+        let columns = Address.CodingKeys.allCases.filter { key in
+            key != .lastUsedAt
+        }.map(\.rawValue)
+        db.write { db in
+            for address in addresses {
+                if try address.exists(db) {
+                    try address.update(db, columns: columns)
+                } else {
+                    try address.insert(db)
+                }
+            }
+            _ = try backfillLastUsedAt(addresses: addresses, withdrawalCondition: nil, db: db)
+            db.afterNextTransaction { _ in
+                NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: self)
+            }
+        }
+    }
+    
+    // Only increases, matches EVM destinations case-insensitively and tags exactly
+    public func markAddressUsed(
+        chainID: String,
+        destination: String,
+        tag: String,
+        usedAt: Date,
+    ) {
+        let usedAt = usedAt.toUTCString()
+        let destinationCondition = if ChainID.evmChainIDs.contains(chainID) {
+            "destination = ? COLLATE NOCASE"
+        } else {
+            "destination = ?"
+        }
+        let sql = """
+        UPDATE addresses SET last_used_at = ?
+        WHERE chain_id = ? AND \(destinationCondition) AND COALESCE(tag, '') = ?
+            AND (last_used_at IS NULL OR last_used_at < ?)
+        """
+        db.write { db in
+            try db.execute(sql: sql, arguments: [usedAt, chainID, destination, tag, usedAt])
+            if db.changesCount > 0 {
+                db.afterNextTransaction { _ in
+                    NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: self)
+                }
+            }
+        }
+    }
+    
+    public func backfillLastUsedAt(withdrawalSnapshotIDs ids: [String], db: GRDB.Database) throws {
+        guard !ids.isEmpty else {
+            return
+        }
+        let addresses = try Address.fetchAll(db)
+        let isChanged = try backfillLastUsedAt(
+            addresses: addresses,
+            withdrawalCondition: "s.snapshot_id IN \(ids)",
+            db: db
+        )
+        if isChanged {
+            db.afterNextTransaction { _ in
+                NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: self)
+            }
         }
     }
     
@@ -58,6 +117,78 @@ public final class AddressDAO: UserDatabaseDAO {
         db.delete(Address.self, where: Address.column(of: .addressId) == addressId) { _ in
             NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: self)
         }
+    }
+    
+    // Privacy wallet withdrawals before the cutoff are history synced from server,
+    // later ones are recorded by `markAddressUsed` when sent from this device.
+    // Idempotent and only increases, so addresses and snapshots may arrive in any order.
+    private func backfillLastUsedAt(
+        addresses: [Address],
+        withdrawalCondition: GRDB.SQL?,
+        db: GRDB.Database,
+    ) throws -> Bool {
+        let cutoffString = try String.fetchOne(
+            db,
+            sql: "SELECT value FROM properties WHERE key = ?",
+            arguments: [PropertiesDAO.Key.addressLastUsedCutoff.rawValue]
+        )
+        guard
+            !addresses.isEmpty,
+            let cutoffString,
+            let cutoff = DateFormatter.iso8601Full.date(from: cutoffString)
+        else {
+            return false
+        }
+        var query: GRDB.SQL = """
+        SELECT s.*, t.chain_id AS token_chain_id
+        FROM safe_snapshots s
+            LEFT JOIN tokens t ON s.asset_id = t.asset_id
+        WHERE s.withdrawal IS NOT NULL
+        """
+        if let withdrawalCondition {
+            query.append(literal: " AND \(withdrawalCondition)")
+        }
+        let (sql, arguments) = try query.build(db)
+        var lastUsedDates: [String: Date] = [:]
+        let rows = try Row.fetchCursor(db, sql: sql, arguments: arguments)
+        while let row = try rows.next() {
+            let snapshot = try SafeSnapshot(row: row)
+            guard
+                let receiver = snapshot.withdrawal?.receiver,
+                let createdAt = DateFormatter.iso8601Full.date(from: snapshot.createdAt),
+                createdAt < cutoff
+            else {
+                continue
+            }
+            // Snapshots of uncached tokens have no chain to compare, match them by receiver only
+            let chainID: String? = row["token_chain_id"]
+            for address in addresses where chainID == nil || chainID == address.chainId {
+                // Receivers of tagged withdrawals are formatted as `destination:tag`
+                let tagSuffix = address.tag.isEmpty ? "" : ":" + address.tag
+                guard receiver.hasSuffix(tagSuffix) else {
+                    continue
+                }
+                let destination = receiver.dropLast(tagSuffix.count)
+                let matches = if ChainID.evmChainIDs.contains(address.chainId) {
+                    destination.lowercased() == address.destination.lowercased()
+                } else {
+                    destination == address.destination
+                }
+                if matches, createdAt > lastUsedDates[address.addressId] ?? .distantPast {
+                    lastUsedDates[address.addressId] = createdAt
+                }
+            }
+        }
+        var isChanged = false
+        for (addressID, date) in lastUsedDates {
+            let usedAt = date.toUTCString()
+            try db.execute(
+                sql: "UPDATE addresses SET last_used_at = ? WHERE address_id = ? AND (last_used_at IS NULL OR last_used_at < ?)",
+                arguments: [usedAt, addressID, usedAt]
+            )
+            isChanged = isChanged || db.changesCount > 0
+        }
+        return isChanged
     }
     
 }

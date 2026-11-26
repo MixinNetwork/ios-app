@@ -875,7 +875,7 @@
 "large_amount_reminder" = "El valor de esta transferencia de %1$@ es de hasta %2$@. Asegúrese de que la cantidad sea correcta.";
 "last_active_time" = "Último Activo %@";
 "last_backup_hint" = "Última copia de seguridad en %@, tamaño total %@.";
-"last_updated_at" = "Última actualización: %@";
+"last_used_at" = "Último uso: %@";
 "later" = "Más tarde";
 "learn_how_to_trade_perps" = "Aprenda a operar con futuros perpetuos";
 "learn_more" = "Obtener más información";
@@ -1069,6 +1069,7 @@
 "network_connection_lost" = "Se ha perdido la conexión de red, verifica tu red e intenta nuevamente más tarde";
 "network_fee" = "Tarifa de red";
 "network_type" = "Tipo de red";
+"never" = "Nunca";
 "never_auto_download" = "Nunca";
 "new_chat" = "Nueva chat";
 "new_group" = "Nuevo grupo";

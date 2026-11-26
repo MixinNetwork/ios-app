@@ -875,7 +875,7 @@
 "large_amount_reminder" = "%1$@의 이적 가치는 최대 %2$@입니다. 금액이 맞는지 확인해주세요.";
 "last_active_time" = "마지막 활성 %@";
 "last_backup_hint" = "%@의 마지막 백업, 전체 크기 %@.";
-"last_updated_at" = "마지막 업데이트: %@";
+"last_used_at" = "마지막 사용: %@";
 "later" = "나중에";
 "learn_how_to_trade_perps" = "무기한 선물 거래 방법 알아보기";
 "learn_more" = "자세히 알아보기";
@@ -1069,6 +1069,7 @@
 "network_connection_lost" = "네트워크 연결이 끊겼습니다. 네트워크를 확인하고 나중에 다시 시도하십시오.";
 "network_fee" = "네트워크 수수료";
 "network_type" = "네트워크 유형";
+"never" = "없음";
 "never_auto_download" = "절대 안함";
 "new_chat" = "새 채팅";
 "new_group" = "새 그룹";

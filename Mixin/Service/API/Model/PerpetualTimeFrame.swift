@@ -1,6 +1,7 @@
 import Foundation
 
 enum PerpetualTimeFrame: String, CaseIterable {
+    
     case oneMinute = "1m"
     case fiveMinutes = "5m"
     case fifteenMinutes = "15m"
@@ -9,23 +10,24 @@ enum PerpetualTimeFrame: String, CaseIterable {
     case oneDay = "1d"
     case oneWeek = "1w"
     
-    var durationMillis: Int64 {
-        switch self {
+    var milliseconds: Int64 {
+        let duration: TimeInterval = switch self {
         case .oneMinute:
-            60_000
+                .minute
         case .fiveMinutes:
-            300_000
+            5 * .minute
         case .fifteenMinutes:
-            900_000
+            15 * .minute
         case .oneHour:
-            3_600_000
+                .hour
         case .fourHours:
-            14_400_000
+            4 * .hour
         case .oneDay:
-            86_400_000
+            24 * .hour
         case .oneWeek:
-            604_800_000
+            7 * .day
         }
+        return Int64(duration) * Int64(MSEC_PER_SEC)
     }
     
     var usesDateOnlyFormat: Bool {
@@ -36,4 +38,5 @@ enum PerpetualTimeFrame: String, CaseIterable {
             true
         }
     }
+    
 }

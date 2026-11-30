@@ -165,7 +165,7 @@ extension PerpetualCandleViewModel {
     }
     
     private func isOpen(timeFrame: PerpetualTimeFrame, nowMillis: Int64) -> Bool {
-        nowMillis >= timestamp && nowMillis - timestamp < timeFrame.durationMillis
+        nowMillis >= timestamp && nowMillis - timestamp < timeFrame.milliseconds
     }
 
 }

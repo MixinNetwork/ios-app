@@ -110,6 +110,7 @@ final class InputReferralCodeViewController: UIViewController {
             name: UITextField.textDidChangeNotification,
             object: codeField
         )
+        reporter.report(event: .referralInput)
     }
     
     @IBAction func startInput(_ sender: Any) {
@@ -169,6 +170,7 @@ final class InputReferralCodeViewController: UIViewController {
     @IBAction func close(_ sender: Any) {
         presentingViewController?.dismiss(animated: true)
         AppsFlyerService.shared.clearPendingReferralCode()
+        reporter.report(event: .referralEnd, tags: ["status": "cancel"])
     }
     
     @objc private func detectCode() {
@@ -218,6 +220,10 @@ extension InputReferralCodeViewController: UIAdaptivePresentationControllerDeleg
         case .deeplink:
             false
         }
+    }
+    
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        reporter.report(event: .referralEnd, tags: ["status": "cancel"])
     }
     
 }

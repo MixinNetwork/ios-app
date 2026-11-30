@@ -194,6 +194,7 @@ extension AppsFlyerService: AppsFlyerDeepLinkDelegate {
             AppGroupUserDefaults.appsFlyerReferralCode = referralCode
             AppGroupUserDefaults.appsFlyerReferralCodeSavedAt = Date()
             DispatchQueue.main.async {
+                reporter.report(event: .referralStart, tags: ["source": "signup"])
                 NotificationCenter.default.post(name: Self.didResolveDeepLinkNotification, object: self)
             }
         case .failure:

@@ -123,6 +123,8 @@ final class InputReferralCodeViewController: UIViewController {
         }
         errorDescriptionLabel.isHidden = true
         isBusy = true
+        AppGroupUserDefaults.appsFlyerReferralCode = nil
+        AppGroupUserDefaults.appsFlyerReferralCodeSavedAt = nil
         Task { [weak self] in
             do {
                 let info = try await ReferralAPI.referralCodeInfo(code: code)

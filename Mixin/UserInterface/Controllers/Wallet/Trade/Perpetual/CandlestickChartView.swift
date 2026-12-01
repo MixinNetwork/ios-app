@@ -65,6 +65,15 @@ final class CandlestickChartView: UIView {
         return formatter
     }()
     
+    private struct CandleTransitionSnapshot {
+        let candles: [PerpetualCandleViewModel]
+        let visibleCount: CGFloat
+        let end: CGFloat
+        let periodMillis: Int64
+        let pivotX: CGFloat
+    }
+    
+    var onTimeFrameStep: ((Int) -> Bool)?
     var viewportState: CandleChartViewportState {
         didSet {
             if !isApplyingConfiguration && oldValue !== viewportState {
@@ -104,15 +113,23 @@ final class CandlestickChartView: UIView {
             guard !isApplyingConfiguration, oldValue != latestPrice else {
                 return
             }
-            updatePriceRange(animated: isUserInteractionEnabled)
-            setNeedsDisplay()
+            if isUserInteractionEnabled {
+                latestPriceAnimator.animateTo(latestPriceDouble)
+            } else {
+                latestPriceAnimator.snapTo(latestPriceDouble)
+            }
+            syncLayoutAndRange(animated: isUserInteractionEnabled)
         }
     }
     
     private let rangeAnimator = PriceRangeAnimator()
+    private let latestPriceAnimator = LatestPriceAnimator()
+    private let axisStepAnimator = PriceAxisStepAnimator()
+    private let morphAnimator = ScalarProgressAnimator(duration: 0.20)
     private let selectionFeedback = UISelectionFeedbackGenerator()
     private lazy var chartGestureRecognizer = CandleChartGestureRecognizer(target: nil, action: nil)
     
+    private var previousSnapshot: CandleTransitionSnapshot?
     private var lastLayoutSize: CGSize = .zero
     private var isApplyingConfiguration = false
     
@@ -139,6 +156,9 @@ final class CandlestickChartView: UIView {
     deinit {
         NotificationCenter.default.removeObserver(self)
         rangeAnimator.stopAnimation()
+        latestPriceAnimator.stop()
+        axisStepAnimator.stop()
+        morphAnimator.stop()
         chartGestureRecognizer.stopFling()
     }
     
@@ -166,8 +186,21 @@ final class CandlestickChartView: UIView {
         animated: Bool
     ) {
         let didSwapState = viewportState != nil && viewportState !== self.viewportState
-        if didSwapState || timeFrame != self.timeFrame {
+        if didSwapState || (timeFrame != self.timeFrame && !chartGestureRecognizer.isPinching) {
             endInteraction()
+        }
+        let state = self.viewportState
+        if animated, !didSwapState, !state.candles.isEmpty, self.timeFrame != timeFrame {
+            previousSnapshot = CandleTransitionSnapshot(
+                candles: state.candles,
+                visibleCount: state.visibleCount,
+                end: state.end,
+                periodMillis: self.timeFrame.milliseconds,
+                pivotX: chartGestureRecognizer.isPinching ? state.lastZoomAnchorX ?? state.plotWidth : state.plotWidth,
+            )
+            morphAnimator.start()
+        } else if !animated || didSwapState {
+            morphAnimator.snapToEnd()
         }
         isApplyingConfiguration = true
         if let viewportState, viewportState !== self.viewportState {
@@ -191,7 +224,12 @@ final class CandlestickChartView: UIView {
             }
         }
         self.latestPrice = latestPrice
-        self.viewportState.updateCandles(candles, isRegularWidth: isRegularWidth)
+        if animated && isUserInteractionEnabled && !didSwapState {
+            latestPriceAnimator.animateTo(latestPriceDouble)
+        } else {
+            latestPriceAnimator.snapTo(latestPriceDouble)
+        }
+        self.viewportState.updateCandles(candles, timeFrame: timeFrame, isRegularWidth: isRegularWidth)
         isApplyingConfiguration = false
         syncLayoutAndRange(animated: animated)
     }
@@ -208,6 +246,7 @@ final class CandlestickChartView: UIView {
         endInteraction()
         viewportState.clearSelection()
         viewportState.scrollToLatest()
+        syncLayoutAndRange(animated: true)
     }
 
     override func draw(_ rect: CGRect) {
@@ -244,9 +283,10 @@ final class CandlestickChartView: UIView {
             .foregroundColor: textAssistColor,
         ]
         
-        // Layer 2: 4 horizontal dashed grid lines & anti-collision Y-axis labels
+        // Sliding price ticks
         for item in metrics.gridItems {
             context.saveGState()
+            context.setAlpha(item.lineAlpha)
             context.setStrokeColor(gridStrokeColor)
             context.setLineWidth(1)
             context.setLineDash(phase: 0, lengths: Config.gridDashLengths)
@@ -256,10 +296,13 @@ final class CandlestickChartView: UIView {
             context.restoreGState()
             
             if let labelFrame = item.labelFrame {
+                context.saveGState()
+                context.setAlpha(item.textAlpha)
                 (item.priceText as NSString).draw(
                     at: labelFrame.origin,
                     withAttributes: axisAttributes
                 )
+                context.restoreGState()
             }
         }
         
@@ -267,69 +310,60 @@ final class CandlestickChartView: UIView {
         context.saveGState()
         context.clip(to: CGRect(x: 0, y: metrics.plotTop, width: metrics.plotWidth, height: metrics.plotHeight))
         
-        let step = viewportState.step
-        let bodyWidth = step * 0.7
-        let wickWidth = min(max(bodyWidth * 0.3, 1.5), 3.0)
-        
-        for index in metrics.visibleIndices {
-            let candle = candles[index]
-            let isBull = candle.close.compare(candle.open) != .orderedAscending
-            let fillColor = (isBull ? risingColor : fallingColor).cgColor
-            context.setFillColor(fillColor)
-            
-            let centerX = viewportState.centerX(forIndex: index)
-            let highY = yCoordinate(for: candle.high.doubleValue, range: metrics.range, plotBottom: metrics.plotBottom, plotHeight: metrics.plotHeight)
-            let lowY = yCoordinate(for: candle.low.doubleValue, range: metrics.range, plotBottom: metrics.plotBottom, plotHeight: metrics.plotHeight)
-            let openY = yCoordinate(for: candle.open.doubleValue, range: metrics.range, plotBottom: metrics.plotBottom, plotHeight: metrics.plotHeight)
-            let closeY = yCoordinate(for: candle.close.doubleValue, range: metrics.range, plotBottom: metrics.plotBottom, plotHeight: metrics.plotHeight)
-            
-            let wickTop = min(highY, lowY)
-            let wickHeight = max(abs(lowY - highY), wickWidth)
-            let wickRect = CGRect(x: centerX - wickWidth / 2, y: wickTop, width: wickWidth, height: wickHeight)
-            let wickRadius = safeCornerRadius(
-                min(wickWidth / 2, wickRect.width / 2, wickRect.height / 2),
-                for: wickRect
+        let pivot = max(0, min(metrics.plotWidth, previousSnapshot?.pivotX ?? 0))
+        var scale: CGFloat = 1
+        var alpha: CGFloat = 1
+        if let snapshot = previousSnapshot, morphAnimator.progress < 1 {
+            let t = CGFloat(PriceRangeAnimator.fastOutSlowInEase(morphAnimator.progress))
+            let zoomingIn = timeFrame.milliseconds < snapshot.periodMillis
+            drawCandleSeries(
+                in: context,
+                candles: snapshot.candles,
+                visibleCount: snapshot.visibleCount,
+                end: snapshot.end,
+                metrics: metrics,
+                pivot: pivot,
+                scale: zoomingIn ? 1 + 0.25 * t : 1 - 0.20 * t,
+                alpha: max(0, 1 - t * 2.2) * 0.35,
+                risingColor: risingColor,
+                fallingColor: fallingColor,
             )
-            if wickRect.width > 0, wickRect.height > 0 {
-                let wickPath = CGPath(roundedRect: wickRect, cornerWidth: wickRadius, cornerHeight: wickRadius, transform: nil)
-                context.addPath(wickPath)
-                context.fillPath()
-            }
-            
-            let bodyTop = min(openY, closeY)
-            let bodyHeight = max(abs(openY - closeY), wickWidth)
-            let bodyRect = CGRect(x: centerX - bodyWidth / 2, y: bodyTop, width: bodyWidth, height: bodyHeight)
-            let rawBodyRadius = min(bodyWidth / 3, bodyHeight / 2)
-            let bodyRadius = safeCornerRadius(
-                min(rawBodyRadius, bodyRect.width / 2, bodyRect.height / 2),
-                for: bodyRect
-            )
-            if bodyRect.width > 0, bodyRect.height > 0 {
-                let bodyPath = CGPath(roundedRect: bodyRect, cornerWidth: bodyRadius, cornerHeight: bodyRadius, transform: nil)
-                context.addPath(bodyPath)
-                context.fillPath()
-            }
+            scale = zoomingIn ? 0.84 + 0.16 * t : 1.18 - 0.18 * t
+            alpha = min(1, t * 1.4)
         }
+        drawCandleSeries(
+            in: context,
+            candles: candles,
+            visibleCount: viewportState.visibleCount,
+            end: viewportState.end,
+            metrics: metrics,
+            pivot: pivot,
+            scale: scale,
+            alpha: alpha,
+            risingColor: risingColor,
+            fallingColor: fallingColor,
+        )
         context.restoreGState()
         
-        // Layer 4: Latest price solid line & capsule tag (stays visible during selection)
+        // Layer 4: Latest price dashed line & capsule tag (stays visible during selection)
         if let latest = metrics.latestItem {
             let latestColor = latest.isBull ? risingColor : fallingColor
             
             context.saveGState()
-            context.setStrokeColor(latestColor.withAlphaComponent(0.5).cgColor)
+            context.setStrokeColor(latestColor.withAlphaComponent(0.6).cgColor)
             context.setLineWidth(1)
+            context.setLineDash(phase: 0, lengths: Config.gridDashLengths)
             context.move(to: CGPoint(x: 0, y: latest.lineY))
             context.addLine(to: CGPoint(x: metrics.plotWidth, y: latest.lineY))
             context.strokePath()
             
             let latestAttributes: [NSAttributedString.Key: Any] = [
                 .font: Config.axisFont,
-                .foregroundColor: latestColor,
+                .foregroundColor: UIColor.white,
             ]
             let tagRadius = safeCornerRadius(latest.tagRect.height / 2, for: latest.tagRect)
             let tagPath = CGPath(roundedRect: latest.tagRect, cornerWidth: tagRadius, cornerHeight: tagRadius, transform: nil)
-            context.setFillColor(latestColor.withAlphaComponent(0.12).cgColor)
+            context.setFillColor(latestColor.cgColor)
             context.addPath(tagPath)
             context.fillPath()
             
@@ -376,8 +410,19 @@ final class CandlestickChartView: UIView {
         contentMode = .redraw
         backgroundColor = R.color.background()
         
+        let redraw: () -> Void = { [weak self] in self?.setNeedsDisplay() }
+        latestPriceAnimator.onUpdate = redraw
+        axisStepAnimator.onUpdate = redraw
+        morphAnimator.onUpdate = redraw
+        morphAnimator.onComplete = { [weak self] in self?.previousSnapshot = nil }
         rangeAnimator.onUpdate = { [weak self] in
-            self?.setNeedsDisplay()
+            guard let self, let range = rangeAnimator.current else { return }
+            let step = CandlePriceFormatter.nicePriceStep(
+                span: range.max - range.min,
+                targetLines: Config.gridLineCount,
+            )
+            axisStepAnimator.animateTo(step)
+            setNeedsDisplay()
         }
         
         chartGestureRecognizer.chartDelegate = self
@@ -430,6 +475,7 @@ final class CandlestickChartView: UIView {
               )
         else {
             rangeAnimator.reset()
+            axisStepAnimator.snapTo(0)
             return
         }
         if animated {
@@ -440,6 +486,17 @@ final class CandlestickChartView: UIView {
             )
         } else {
             rangeAnimator.snap(to: target)
+        }
+        if let range = rangeAnimator.current {
+            let step = CandlePriceFormatter.nicePriceStep(
+                span: range.max - range.min,
+                targetLines: Config.gridLineCount,
+            )
+            if animated {
+                axisStepAnimator.animateTo(step)
+            } else {
+                axisStepAnimator.snapTo(step)
+            }
         }
     }
     
@@ -480,6 +537,8 @@ final class CandlestickChartView: UIView {
     }
     
     private struct PreparedGridItem {
+        let lineAlpha: CGFloat
+        let textAlpha: CGFloat
         let lineY: CGFloat
         let priceText: String
         let labelFrame: CGRect?
@@ -518,7 +577,6 @@ final class CandlestickChartView: UIView {
         let axisWidth: CGFloat
         let plotWidth: CGFloat
         let axisTextX: CGFloat
-        let visibleIndices: ClosedRange<Int>
         let range: PriceRange
         let gridItems: [PreparedGridItem]
         let latestItem: PreparedLatestItem?
@@ -527,6 +585,72 @@ final class CandlestickChartView: UIView {
         let endTimeText: String?
         let endTimeFrame: CGRect?
         let selection: PreparedSelection?
+    }
+    
+    private func drawCandleSeries(
+        in context: CGContext,
+        candles: [PerpetualCandleViewModel],
+        visibleCount: CGFloat,
+        end: CGFloat,
+        metrics: PreparedMetrics,
+        pivot: CGFloat,
+        scale: CGFloat,
+        alpha: CGFloat,
+        risingColor: UIColor,
+        fallingColor: UIColor,
+    ) {
+        let first = max(0, Int(floor(end - visibleCount)))
+        let last = min(candles.count - 1, Int(ceil(end)) - 1)
+        guard first <= last, alpha > 0.01 else { return }
+        context.saveGState()
+        context.translateBy(x: pivot, y: 0)
+        context.scaleBy(x: scale, y: 1)
+        context.translateBy(x: -pivot, y: 0)
+        context.setAlpha(alpha)
+        let step = metrics.plotWidth / visibleCount
+        let bodyWidth = step * 0.7
+        let wickWidth = min(max(bodyWidth * 0.3, 1.5), 3.0)
+        
+        for index in first...last {
+            let candle = candles[index]
+            let isBull = candle.close.compare(candle.open) != .orderedAscending
+            let fillColor = (isBull ? risingColor : fallingColor).cgColor
+            context.setFillColor(fillColor)
+            
+            let centerX = metrics.plotWidth - (end - CGFloat(index) - 0.5) * step
+            let highY = yCoordinate(for: candle.high.doubleValue, range: metrics.range, plotBottom: metrics.plotBottom, plotHeight: metrics.plotHeight)
+            let lowY = yCoordinate(for: candle.low.doubleValue, range: metrics.range, plotBottom: metrics.plotBottom, plotHeight: metrics.plotHeight)
+            let openY = yCoordinate(for: candle.open.doubleValue, range: metrics.range, plotBottom: metrics.plotBottom, plotHeight: metrics.plotHeight)
+            let closeY = yCoordinate(for: candle.close.doubleValue, range: metrics.range, plotBottom: metrics.plotBottom, plotHeight: metrics.plotHeight)
+            
+            let wickTop = min(highY, lowY)
+            let wickHeight = max(abs(lowY - highY), wickWidth)
+            let wickRect = CGRect(x: centerX - wickWidth / 2, y: wickTop, width: wickWidth, height: wickHeight)
+            let wickRadius = safeCornerRadius(
+                min(wickWidth / 2, wickRect.width / 2, wickRect.height / 2),
+                for: wickRect
+            )
+            if wickRect.width > 0, wickRect.height > 0 {
+                let wickPath = CGPath(roundedRect: wickRect, cornerWidth: wickRadius, cornerHeight: wickRadius, transform: nil)
+                context.addPath(wickPath)
+                context.fillPath()
+            }
+            
+            let bodyTop = min(openY, closeY)
+            let bodyHeight = max(abs(openY - closeY), wickWidth)
+            let bodyRect = CGRect(x: centerX - bodyWidth / 2, y: bodyTop, width: bodyWidth, height: bodyHeight)
+            let rawBodyRadius = min(bodyWidth / 3, bodyHeight / 2)
+            let bodyRadius = safeCornerRadius(
+                min(rawBodyRadius, bodyRect.width / 2, bodyRect.height / 2),
+                for: bodyRect
+            )
+            if bodyRect.width > 0, bodyRect.height > 0 {
+                let bodyPath = CGPath(roundedRect: bodyRect, cornerWidth: bodyRadius, cornerHeight: bodyRadius, transform: nil)
+                context.addPath(bodyPath)
+                context.fillPath()
+            }
+        }
+        context.restoreGState()
     }
     
     private func drawSelection(
@@ -631,7 +755,7 @@ final class CandlestickChartView: UIView {
         let plotTop = Config.plotTop
         let plotBottom = bounds.height - Config.plotBottomInset
         let plotHeight = max(1, plotBottom - plotTop)
-        let axisWidth = currentAxisWidth()
+        let axisWidth = viewportState.maxAxisWidth > 0 ? viewportState.maxAxisWidth : currentAxisWidth()
         let plotWidth = max(1, bounds.width - axisWidth)
         let axisTextX = plotWidth + 8
         if abs(viewportState.plotWidth - plotWidth) > 0.5 {
@@ -656,37 +780,61 @@ final class CandlestickChartView: UIView {
         let axisAttributes: [NSAttributedString.Key: Any] = [.font: Config.axisFont]
         let sampleHeight = ("0" as NSString).size(withAttributes: axisAttributes).height
         let latestTagHeight = sampleHeight + 4
-        let latestY = latestPriceDouble.map { yCoordinate(for: $0, range: range, plotBottom: plotBottom, plotHeight: plotHeight) }
+        let displayedPrice = latestPriceAnimator.value ?? latestPriceDouble
+        let latestY = displayedPrice.map { price in
+            yCoordinate(for: price, range: range, plotBottom: plotBottom, plotHeight: plotHeight)
+        }
         let showLatest = latestY.map { $0 >= plotTop && $0 <= plotBottom } ?? false
         
         var gridItems: [PreparedGridItem] = []
-        gridItems.reserveCapacity(Config.gridLineCount)
-        let priceSpan = range.max - range.min
-        for i in 0..<Config.gridLineCount {
-            let fraction = CGFloat(i) / CGFloat(Config.gridLineCount - 1)
-            let lineY = plotTop + plotHeight * fraction
-            let price = range.max - priceSpan * Double(fraction)
-            let priceText = formatPrice(Decimal(price))
-            let labelSize = (priceText as NSString).size(withAttributes: axisAttributes)
-            var labelCenterY = lineY
-            if showLatest, let latestY {
-                let minGap = (latestTagHeight + labelSize.height) / 2 + 2
-                if abs(labelCenterY - latestY) < minGap {
-                    labelCenterY = (labelCenterY < latestY) ? (latestY - minGap) : (latestY + minGap)
+        let currentStep = axisStepAnimator.currentStep > 0 ? axisStepAnimator.currentStep : CandlePriceFormatter.nicePriceStep(
+            span: range.max - range.min,
+            targetLines: Config.gridLineCount,
+        )
+        let previousStep = axisStepAnimator.previousStep
+        let t = CGFloat(axisStepAnimator.transitionProgress)
+        func appendTicks(step: Double, previous: Bool) {
+            for price in CandlePriceFormatter.nicePriceTicks(minPrice: range.min, maxPrice: range.max, step: step) {
+                let alpha: CGFloat
+                if previous {
+                    guard !CandlePriceFormatter.isMultipleOfStep(price, step: currentStep) else { continue }
+                    alpha = 1 - t
+                } else if let previousStep, !CandlePriceFormatter.isMultipleOfStep(price, step: previousStep) {
+                    alpha = t
+                } else {
+                    alpha = 1
                 }
+                let y = yCoordinate(for: price, range: range, plotBottom: plotBottom, plotHeight: plotHeight)
+                let lineAlpha = alpha * min(1, min(y - plotTop, plotBottom - y) / 14)
+                guard lineAlpha > 0.01 else { continue }
+                let text = formatPrice(Decimal(price))
+                let size = (text as NSString).size(withAttributes: axisAttributes)
+                var textAlpha = lineAlpha
+                if showLatest, let latestY {
+                    let gap = (latestTagHeight + size.height) / 2 + 2
+                    let distance = abs(y - latestY)
+                    if distance < gap { textAlpha *= distance / gap * 0.25 }
+                }
+                let frame = CGRect(x: axisTextX, y: y - size.height / 2, width: size.width, height: size.height)
+                let visibleFrame: CGRect? = if textAlpha > 0.02, frame.minY >= 0, frame.maxY <= bounds.height {
+                    frame
+                } else {
+                    nil
+                }
+                gridItems.append(PreparedGridItem(
+                    lineAlpha: lineAlpha,
+                    textAlpha: textAlpha,
+                    lineY: y,
+                    priceText: text,
+                    labelFrame: visibleFrame,
+                ))
             }
-            let labelTop = labelCenterY - labelSize.height / 2
-            let labelBottom = labelCenterY + labelSize.height / 2
-            let labelFrame: CGRect? = if labelTop >= 0 && labelBottom <= bounds.height {
-                CGRect(x: axisTextX, y: labelTop, width: labelSize.width, height: labelSize.height)
-            } else {
-                nil
-            }
-            gridItems.append(PreparedGridItem(lineY: lineY, priceText: priceText, labelFrame: labelFrame))
         }
+        if let previousStep { appendTicks(step: previousStep, previous: true) }
+        appendTicks(step: currentStep, previous: false)
         
         var latestItem: PreparedLatestItem?
-        if showLatest, let latestY, let latestDecimal = latestPrice, let lastCandle = candles.last {
+        if showLatest, let latestY, let displayedPrice, let latestDecimal = latestPrice, let lastCandle = candles.last {
             let priceText = formatPrice(latestDecimal)
             let textSize = (priceText as NSString).size(withAttributes: axisAttributes)
             let padH: CGFloat = 6
@@ -698,7 +846,7 @@ final class CandlestickChartView: UIView {
             latestItem = PreparedLatestItem(
                 lineY: latestY,
                 priceText: priceText,
-                isBull: latestDecimal >= lastCandle.open.decimalValue,
+                isBull: displayedPrice >= lastCandle.open.doubleValue,
                 tagRect: tagRect,
                 textOrigin: CGPoint(x: axisTextX, y: tagY + padV)
             )
@@ -819,7 +967,6 @@ final class CandlestickChartView: UIView {
             axisWidth: axisWidth,
             plotWidth: plotWidth,
             axisTextX: axisTextX,
-            visibleIndices: visibleIndices,
             range: range,
             gridItems: gridItems,
             latestItem: latestItem,
@@ -852,9 +999,22 @@ extension CandlestickChartView: CandleChartGestureRecognizerDelegate {
         return moved
     }
     
-    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didZoomBy factor: CGFloat, anchorX: CGFloat, panX: CGFloat) {
+    func candleChartGesture(
+        _ recognizer: CandleChartGestureRecognizer,
+        didZoomBy factor: CGFloat,
+        anchorX: CGFloat,
+        panX: CGFloat,
+        timestamp: TimeInterval,
+    ) {
         viewportState.isScrolling = false
-        viewportState.zoom(factor: factor, anchorX: anchorX, panX: panX)
+        let delta = viewportState.zoomWithTimeFrame(
+            factor: factor,
+            anchorX: anchorX,
+            panX: panX,
+            timestamp: timestamp,
+            onTimeFrameStep: onTimeFrameStep,
+        )
+        if delta != 0 { selectionFeedback.selectionChanged() }
         updatePriceRange(animated: true)
         setNeedsDisplay()
     }

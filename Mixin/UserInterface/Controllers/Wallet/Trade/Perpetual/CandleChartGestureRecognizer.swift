@@ -4,7 +4,13 @@ protocol CandleChartGestureRecognizerDelegate: AnyObject {
     func candleChartGestureDidStartInteraction(_ recognizer: CandleChartGestureRecognizer)
     func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didChangeScrolling isScrolling: Bool)
     func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didScrollBy deltaX: CGFloat) -> Bool
-    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didZoomBy factor: CGFloat, anchorX: CGFloat, panX: CGFloat)
+    func candleChartGesture(
+        _ recognizer: CandleChartGestureRecognizer,
+        didZoomBy factor: CGFloat,
+        anchorX: CGFloat,
+        panX: CGFloat,
+        timestamp: TimeInterval,
+    )
     func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didStartSelectionAt x: CGFloat)
     func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didMoveSelectionTo x: CGFloat)
     func candleChartGestureDidEndSelection(_ recognizer: CandleChartGestureRecognizer)
@@ -23,6 +29,8 @@ final class CandleChartGestureRecognizer: UIGestureRecognizer {
         let timestamp: TimeInterval
         let x: CGFloat
     }
+    
+    var isPinching: Bool { mode == .pinch }
     
     weak var chartDelegate: CandleChartGestureRecognizerDelegate?
     
@@ -201,7 +209,8 @@ final class CandleChartGestureRecognizer: UIGestureRecognizer {
                 self,
                 didZoomBy: zoomFactor,
                 anchorX: prevCentroid.x,
-                panX: panX
+                panX: panX,
+                timestamp: event.timestamp,
             )
             if state == .began || state == .changed {
                 state = .changed

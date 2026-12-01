@@ -38,6 +38,7 @@ final class TradePricingModel {
         }
         set {
             _sendToken = newValue
+            isReceiveAmountEdited = false
             var updates: [Update] = []
             
             let price = derivePrice(
@@ -75,6 +76,7 @@ final class TradePricingModel {
         }
         set {
             _receiveAmount = newValue
+            isReceiveAmountEdited = false
             var updates: [Update] = []
             
             if let sendAmount, let receiveAmount = newValue {
@@ -96,6 +98,7 @@ final class TradePricingModel {
         }
         set {
             _receiveToken = newValue
+            isReceiveAmountEdited = false
             var updates: [Update] = []
             
             let price = derivePrice(
@@ -324,6 +327,7 @@ final class TradePricingModel {
     
     func swapSendingReceiving() {
         swap(&_sendToken, &_receiveToken)
+        isReceiveAmountEdited = false
         var updates: [Update] = []
         
         let price = derivePrice(

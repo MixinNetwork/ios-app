@@ -130,6 +130,32 @@ struct MixinTests {
         #expect(model.sendAmount == 1.25)
     }
     
+    @Test func limitOrderTokenChangeResetsReceiveAmountEditing() {
+        let switched = TradePricingModel(source: .mixin)
+        switched.sendToken = Self.swapToken(decimals: 8)
+        switched.receiveToken = Self.swapToken(decimals: 8)
+        switched.price = 2
+        switched.sendAmount = 1
+        switched.editReceiveAmount(4)
+        #expect(switched.sendAmount == 2)
+        switched.receiveToken = Self.swapToken(decimals: 8)
+        switched.displayPrice = "3"
+        #expect(switched.sendAmount == 2)
+        #expect(switched.receiveAmount == 6)
+        
+        let swapped = TradePricingModel(source: .mixin)
+        swapped.sendToken = Self.swapToken(decimals: 8)
+        swapped.receiveToken = Self.swapToken(decimals: 8)
+        swapped.price = 2
+        swapped.sendAmount = 1
+        swapped.editReceiveAmount(4)
+        #expect(swapped.sendAmount == 2)
+        swapped.swapSendingReceiving()
+        swapped.displayPrice = "3"
+        #expect(swapped.sendAmount == 2)
+        #expect(swapped.receiveAmount == 6)
+    }
+    
     @Test @MainActor func amountInputRejectsNonASCIIDigits() {
         let isAllowed = TradeSpotViewController.isAmountInputAllowed(_:decimalSeparator:precision:)
         #expect(!isAllowed("1٢", ".", 8))

@@ -7,15 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		CD5F2363F86FF166C35694CE /* AddressBookAddressViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79552A3E007334B2C3FAA68 /* AddressBookAddressViewController.swift */; };
-		36304C069FB02A0073DF9A3B /* AddressBookCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AE8279C0DB1732922155FD4 /* AddressBookCell.swift */; };
-		F8ED744D203EFB249F823B18 /* AddressBookNetwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26863C10810493C90CFD005B /* AddressBookNetwork.swift */; };
-		705F8E2039E2A365BC6D0E83 /* AddressBookNetworkFilterPickerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06C6AD585D9070B6222470F0 /* AddressBookNetworkFilterPickerViewController.swift */; };
-		065DA2096078B6E0460CB95A /* AddressBookNetworkFilterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FA9C04B1FB87877A5F86D16 /* AddressBookNetworkFilterView.swift */; };
-		E628B3984C3E0935B12D9A0C /* AddressBookNetworkSelectorViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5213FDF6DE64681522FD2B78 /* AddressBookNetworkSelectorViewController.swift */; };
-		A5D29ED8DFBE6005FCAF0812 /* AddressBookTokenLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0FB93922BC261FB993C356B /* AddressBookTokenLoader.swift */; };
-		628AC556CDA0D7736678DD99 /* WalletAddressBookViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8821E346AC17C601CCC197BE /* WalletAddressBookViewController.swift */; };
 		05F1AF177EC94633B8C888DF /* ExploreMoreActionCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = E65CF4E6E6254647A9D06787 /* ExploreMoreActionCell.xib */; };
+		065DA2096078B6E0460CB95A /* AddressBookNetworkFilterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FA9C04B1FB87877A5F86D16 /* AddressBookNetworkFilterView.swift */; };
 		094EE1FF13DF3C55B0BB34AB /* Zip in Frameworks */ = {isa = PBXBuildFile; productRef = B7536589F5323E0BA6DB99C4 /* Zip */; };
 		0B5AE58CB7AD4536AAE5080C /* WalletSearchRecentCollectibleCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA5FC3BA523B4FEC81D75EF7 /* WalletSearchRecentCollectibleCell.swift */; };
 		119704EDA3CD48649BB5F58B /* StickerStoreBannerCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 1E0F99EB92C3422C954DE299 /* StickerStoreBannerCell.xib */; };
@@ -31,6 +24,7 @@
 		277FF70C1F909A1200DBB2EB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 277FF70B1F909A1200DBB2EB /* Assets.xcassets */; };
 		277FF70F1F909A1200DBB2EB /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 277FF70D1F909A1200DBB2EB /* LaunchScreen.storyboard */; };
 		2ADE527688A1483ABE097B05 /* StorageUsageCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 579E27F6EB334DF7A67CF257 /* StorageUsageCell.xib */; };
+		36304C069FB02A0073DF9A3B /* AddressBookCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AE8279C0DB1732922155FD4 /* AddressBookCell.swift */; };
 		3F371275E18B49AABEE569B9 /* StickerStoreBannerView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 25B7F9646D144D80AAE67D0D /* StickerStoreBannerView.xib */; };
 		4189FB0366EC44389F641160 /* WalletSearchEarnViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 561431E43D2448C79A08115F /* WalletSearchEarnViewModel.swift */; };
 		4449DAD41B7A78A28750A5FF /* SDWebImageLottieCoder in Frameworks */ = {isa = PBXBuildFile; productRef = 1F2D3ADA4D7F809BE0495B9D /* SDWebImageLottieCoder */; };
@@ -59,7 +53,9 @@
 		5EBD8CD1267B37D20026A248 /* ScreenLockViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EBD8CD0267B37D20026A248 /* ScreenLockViewController.swift */; };
 		6001E88C2B0B7140006A053A /* DeviceTransferToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6001E88A2B0B713F006A053A /* DeviceTransferToken.swift */; };
 		6001E88D2B0B7140006A053A /* DeviceTransferSafeSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6001E88B2B0B7140006A053A /* DeviceTransferSafeSnapshot.swift */; };
+		628AC556CDA0D7736678DD99 /* AddressBookViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8821E346AC17C601CCC197BE /* AddressBookViewController.swift */; };
 		6DBE6F5FFDC94BE0BC7CDC65 /* StickersEditingCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = C7FEF05A2A554FAC90DA5985 /* StickersEditingCell.xib */; };
+		705F8E2039E2A365BC6D0E83 /* AddressBookNetworkFilterPickerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06C6AD585D9070B6222470F0 /* AddressBookNetworkFilterPickerViewController.swift */; };
 		762CAFA44B4A4C76A35853C3 /* WalletSearchRecentCollectibleCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 78CEEADF08A345C3A72BAA2B /* WalletSearchRecentCollectibleCell.xib */; };
 		7B015D7F21A81C81000C9F1E /* SearchBoxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B015D7E21A81C81000C9F1E /* SearchBoxView.swift */; };
 		7B015D8121A81C8D000C9F1E /* SearchBoxView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 7B015D8021A81C8D000C9F1E /* SearchBoxView.xib */; };
@@ -653,7 +649,9 @@
 		7CF7416E27DAD93000DA0004 /* SnapCenterFlowLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CF7416D27DAD93000DA0004 /* SnapCenterFlowLayout.swift */; };
 		7CF836F127E334B0002E2A98 /* ExpiredMessageDurationFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CF836F027E334B0002E2A98 /* ExpiredMessageDurationFormatter.swift */; };
 		7CFC1C8A29E78DBE00A290D5 /* RestoreFromCloudViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CFC1C8929E78DBE00A290D5 /* RestoreFromCloudViewController.swift */; };
+		7F3426081D0E425B98DA221E /* NetworkSelectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F26250AA5F734152A2AC3541 /* NetworkSelectorView.swift */; };
 		7FF29EE1E9F033DA216B1A0A /* MixinServices in Frameworks */ = {isa = PBXBuildFile; productRef = 0E53B3E5C399EF936BAD966E /* MixinServices */; };
+		8255B3FE205C4CED8C4E75A3 /* AddressBookInfoCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = A824861B1E034357A3DD3C26 /* AddressBookInfoCell.swift */; };
 		842347EE2695BA6400009A39 /* InitializeBotJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = 842347ED2695BA6400009A39 /* InitializeBotJob.swift */; };
 		86B448CA82004DE48B9E7DEF /* WalletSearchResultCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1988E8C2ED2C4995BB94581C /* WalletSearchResultCell.swift */; };
 		87134CB7AA354980BB415E96 /* ExploreContactCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = F472C5EF39CA490AA0670D65 /* ExploreContactCell.swift */; };
@@ -1827,13 +1825,16 @@
 		94FE11F72DA7AC830026AB9A /* Web3TransactionCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FE11F42DA7AC830026AB9A /* Web3TransactionCell.swift */; };
 		94FE128B2DA80FFC0026AB9A /* Web3Transaction+Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FE128A2DA80FF40026AB9A /* Web3Transaction+Localization.swift */; };
 		971EC6E845E06C971A0FDD63 /* PhoneNumberKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4DAF2E329D4AD3D5CCFE6EF7 /* PhoneNumberKit */; };
+		99EE07080B764FB5926AA955 /* AddressTokenSummaryView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 2C20604EA19441359272F333 /* AddressTokenSummaryView.xib */; };
 		9B748DCD1FA71CEF00BC009B /* QRCodeScannerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B748DCC1FA71CEF00BC009B /* QRCodeScannerViewController.swift */; };
 		9B8D579A1F9F0ADA008A7957 /* Chat.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 9B8D57991F9F0ADA008A7957 /* Chat.storyboard */; };
 		9BB351671FB19ECB00EDDD2C /* ConversationDateHeaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BB351661FB19ECB00EDDD2C /* ConversationDateHeaderView.swift */; };
 		A11000000000000000000001 /* ethereum_rust_sdk.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A11000000000000000000002 /* ethereum_rust_sdk.xcframework */; };
 		A115D0000000000000000001 /* TokenSectionTitleCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = A115D0000000000000000002 /* TokenSectionTitleCell.swift */; };
 		A115D0000000000000000003 /* TokenTransactionDateHeaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A115D0000000000000000004 /* TokenTransactionDateHeaderView.swift */; };
+		A1F6F7FB523246D9906A05F9 /* AddressTokenSummaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8211EA17E8E44797B3019B7C /* AddressTokenSummaryView.swift */; };
 		A2FC57C7CD17245C024CB8A8 /* FirebasePerformance in Frameworks */ = {isa = PBXBuildFile; productRef = B399FDB6D835A212B15CA4E1 /* FirebasePerformance */; };
+		A5D29ED8DFBE6005FCAF0812 /* AddressBookTokenLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0FB93922BC261FB993C356B /* AddressBookTokenLoader.swift */; };
 		A96D2DF95DF74A2BAE691D24 /* GalleryWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96D2DF95DF74A2BAE691D23 /* GalleryWindow.swift */; };
 		A96D2DF95DF74A2BAE691D26 /* GalleryTransitionOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96D2DF95DF74A2BAE691D25 /* GalleryTransitionOverlayView.swift */; };
 		A9D22F8A2FF0010000000001 /* WalletCollectibleCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9D22F8A2FF0010000000002 /* WalletCollectibleCell.swift */; };
@@ -1857,6 +1858,7 @@
 		C0DE00101600000000000002 /* PerpsPositionValueTextField.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00101600000000000001 /* PerpsPositionValueTextField.swift */; };
 		C0DE11030000000000000002 /* PerpsProCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE11030000000000000001 /* PerpsProCell.swift */; };
 		C764FAFA5AF64A85A5824F01 /* PopupAlertViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C764FAFA5AF64A85A5824F02 /* PopupAlertViewController.swift */; };
+		CD5F2363F86FF166C35694CE /* AddressViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79552A3E007334B2C3FAA68 /* AddressViewController.swift */; };
 		D3769BAA3010000000000001 /* ShareCardImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3769BAA3010000000000002 /* ShareCardImage.swift */; };
 		DF03C88B1FF3A58C00C1ED6B /* GroupInviteCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF03C88A1FF3A58C00C1ED6B /* GroupInviteCell.swift */; };
 		DF03C88D1FF4D9A100C1ED6B /* RegenerateGroupIconJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF03C88C1FF4D9A100C1ED6B /* RegenerateGroupIconJob.swift */; };
@@ -2029,6 +2031,7 @@
 		E0FAE8D223CDC4F4008B056A /* MainAppReporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0FAE8D123CDC4F4008B056A /* MainAppReporter.swift */; };
 		E0FE4CCE237421F0009A14F6 /* ProfileMenuItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0FE4CCD237421F0009A14F6 /* ProfileMenuItem.swift */; };
 		E1E4D3D2AE8111FEA2F9C942 /* RecalledMessage+Description.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1D875CB7B470C4D1A8D3D47 /* RecalledMessage+Description.swift */; };
+		E628B3984C3E0935B12D9A0C /* AddressBookNetworkSelectorViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5213FDF6DE64681522FD2B78 /* AddressBookNetworkSelectorViewController.swift */; };
 		E636A3C1E7A35DBB45A6B40B /* SDWebImage in Frameworks */ = {isa = PBXBuildFile; productRef = 4E21266170FCFF12BB5636C3 /* SDWebImage */; };
 		ED1BCDF920974D4A9B4AF067 /* WalletSearchItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5577666B94F64669B18347C5 /* WalletSearchItem.swift */; };
 		F2B71E0D34AC482993A87501 /* SearchNavigationAnimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B71E0D34AC482993A87502 /* SearchNavigationAnimator.swift */; };
@@ -2036,6 +2039,7 @@
 		F4A85A9031EC49D097C3A101 /* TextPreviewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4A85A9031EC49D097C3A102 /* TextPreviewViewController.swift */; };
 		F5042C6E34AC6C051213FF2D /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = BA719E6D3A59F03CF3261729 /* Alamofire */; };
 		F812895A30D780F10012C401 /* CheckTIPCountersJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = F812895A30D780F10012C402 /* CheckTIPCountersJob.swift */; };
+		F8ED744D203EFB249F823B18 /* AddressBookNetwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26863C10810493C90CFD005B /* AddressBookNetwork.swift */; };
 		F946BC09D1952262A0B41050 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = BDD925B03BDD82943615F6A4 /* FirebaseCore */; };
 		FBCD12C13060000100A01101 /* ConversationTitleView.xib in Resources */ = {isa = PBXBuildFile; fileRef = FBCD12C23060000100A01101 /* ConversationTitleView.xib */; };
 		FF3D4D50B3F5402E92E4F729 /* StickerStorePreviewCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 059103962B154B85BE80C13B /* StickerStorePreviewCell.xib */; };
@@ -2092,20 +2096,14 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		A79552A3E007334B2C3FAA68 /* AddressBookAddressViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookAddressViewController.swift; sourceTree = "<group>"; };
-		3AE8279C0DB1732922155FD4 /* AddressBookCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookCell.swift; sourceTree = "<group>"; };
-		26863C10810493C90CFD005B /* AddressBookNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookNetwork.swift; sourceTree = "<group>"; };
-		06C6AD585D9070B6222470F0 /* AddressBookNetworkFilterPickerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookNetworkFilterPickerViewController.swift; sourceTree = "<group>"; };
-		4FA9C04B1FB87877A5F86D16 /* AddressBookNetworkFilterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookNetworkFilterView.swift; sourceTree = "<group>"; };
-		5213FDF6DE64681522FD2B78 /* AddressBookNetworkSelectorViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookNetworkSelectorViewController.swift; sourceTree = "<group>"; };
-		B0FB93922BC261FB993C356B /* AddressBookTokenLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookTokenLoader.swift; sourceTree = "<group>"; };
-		8821E346AC17C601CCC197BE /* WalletAddressBookViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletAddressBookViewController.swift; sourceTree = "<group>"; };
 		04E294DF55B04275B8DB1642 /* ExploreMoreActionCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExploreMoreActionCell.swift; sourceTree = "<group>"; };
 		059103962B154B85BE80C13B /* StickerStorePreviewCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StickerStorePreviewCell.xib; sourceTree = "<group>"; };
+		06C6AD585D9070B6222470F0 /* AddressBookNetworkFilterPickerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookNetworkFilterPickerViewController.swift; sourceTree = "<group>"; };
 		1988E8C2ED2C4995BB94581C /* WalletSearchResultCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletSearchResultCell.swift; sourceTree = "<group>"; };
 		1BC5DC4D300046CDA234FBEC /* AdvertisementBannerActionHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvertisementBannerActionHandler.swift; sourceTree = "<group>"; };
 		1E0F99EB92C3422C954DE299 /* StickerStoreBannerCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StickerStoreBannerCell.xib; sourceTree = "<group>"; };
 		25B7F9646D144D80AAE67D0D /* StickerStoreBannerView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StickerStoreBannerView.xib; sourceTree = "<group>"; };
+		26863C10810493C90CFD005B /* AddressBookNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookNetwork.swift; sourceTree = "<group>"; };
 		273A5E0B1F95EA4500AE802F /* Contacts.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Contacts.framework; path = System/Library/Frameworks/Contacts.framework; sourceTree = SDKROOT; };
 		274264A820011BB0000A8808 /* mixin.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = mixin.caf; sourceTree = "<group>"; };
 		277FF6FF1F909A1200DBB2EB /* Mixin.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Mixin.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -2114,7 +2112,11 @@
 		277FF70E1F909A1200DBB2EB /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		277FF7101F909A1200DBB2EB /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		2C0B20A82E8D4AEBB479A63C /* RecentWalletSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentWalletSearch.swift; sourceTree = "<group>"; };
+		2C20604EA19441359272F333 /* AddressTokenSummaryView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = AddressTokenSummaryView.xib; sourceTree = "<group>"; };
 		2DBFA0FC4C1E43ED96697F79 /* UserCenterCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = UserCenterCell.xib; sourceTree = "<group>"; };
+		3AE8279C0DB1732922155FD4 /* AddressBookCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookCell.swift; sourceTree = "<group>"; };
+		4FA9C04B1FB87877A5F86D16 /* AddressBookNetworkFilterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookNetworkFilterView.swift; sourceTree = "<group>"; };
+		5213FDF6DE64681522FD2B78 /* AddressBookNetworkSelectorViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookNetworkSelectorViewController.swift; sourceTree = "<group>"; };
 		52589AE22BEA52260081C2BF /* SymbolTextAttachment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SymbolTextAttachment.swift; sourceTree = "<group>"; };
 		5260A8532DDF4BAD00ED9714 /* TokenReceiverViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenReceiverViewController.swift; sourceTree = "<group>"; };
 		5260A85E2DDF556500ED9714 /* Web3AddressValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Web3AddressValidator.swift; sourceTree = "<group>"; };
@@ -2739,7 +2741,9 @@
 		7CFD7471288FC88900D7A0EE /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		7CFD7472288FC88A00D7A0EE /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		7CFD7473288FC88A00D7A0EE /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		8211EA17E8E44797B3019B7C /* AddressTokenSummaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressTokenSummaryView.swift; sourceTree = "<group>"; };
 		842347ED2695BA6400009A39 /* InitializeBotJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InitializeBotJob.swift; sourceTree = "<group>"; };
+		8821E346AC17C601CCC197BE /* AddressBookViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookViewController.swift; sourceTree = "<group>"; };
 		8830EEC5C15D4DA08B67CA36 /* StorageUsageView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StorageUsageView.xib; sourceTree = "<group>"; };
 		94001E8E3045AE3E0098128B /* OpenPerpetualPositionFailedViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenPerpetualPositionFailedViewController.swift; sourceTree = "<group>"; };
 		94001FA830472B9B0098128B /* UnlockableCommonWalletChain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnlockableCommonWalletChain.swift; sourceTree = "<group>"; };
@@ -3928,6 +3932,8 @@
 		A11000000000000000000002 /* ethereum_rust_sdk.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = ethereum_rust_sdk.xcframework; sourceTree = "<group>"; };
 		A115D0000000000000000002 /* TokenSectionTitleCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenSectionTitleCell.swift; sourceTree = "<group>"; };
 		A115D0000000000000000004 /* TokenTransactionDateHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenTransactionDateHeaderView.swift; sourceTree = "<group>"; };
+		A79552A3E007334B2C3FAA68 /* AddressViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressViewController.swift; sourceTree = "<group>"; };
+		A824861B1E034357A3DD3C26 /* AddressBookInfoCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookInfoCell.swift; sourceTree = "<group>"; };
 		A96D2DF95DF74A2BAE691D23 /* GalleryWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryWindow.swift; sourceTree = "<group>"; };
 		A96D2DF95DF74A2BAE691D25 /* GalleryTransitionOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryTransitionOverlayView.swift; sourceTree = "<group>"; };
 		A9D22F8A2FF0010000000002 /* WalletCollectibleCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletCollectibleCell.swift; sourceTree = "<group>"; };
@@ -3937,6 +3943,7 @@
 		ABE865BD23F2455800C0167D /* AuthorizationScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthorizationScope.swift; sourceTree = "<group>"; };
 		ABE865BF23F260FE00C0167D /* PermissionsActionCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = PermissionsActionCell.xib; sourceTree = "<group>"; };
 		ABE865C023F260FE00C0167D /* PermissionsActionCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionsActionCell.swift; sourceTree = "<group>"; };
+		B0FB93922BC261FB993C356B /* AddressBookTokenLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookTokenLoader.swift; sourceTree = "<group>"; };
 		C0DE00101500000000000001 /* ReducePerpsPositionMarginViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReducePerpsPositionMarginViewController.swift; sourceTree = "<group>"; };
 		C0DE00101500000000000003 /* ClosePerpsPositionViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClosePerpsPositionViewController.swift; sourceTree = "<group>"; };
 		C0DE00101600000000000001 /* PerpsPositionValueTextField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerpsPositionValueTextField.swift; sourceTree = "<group>"; };
@@ -4128,6 +4135,7 @@
 		E1D875CB7B470C4D1A8D3D47 /* RecalledMessage+Description.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RecalledMessage+Description.swift"; sourceTree = "<group>"; };
 		E65CF4E6E6254647A9D06787 /* ExploreMoreActionCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = ExploreMoreActionCell.xib; sourceTree = "<group>"; };
 		EAF291F4E71140F9A03685CC /* ExpirationDurationMessageViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpirationDurationMessageViewModel.swift; sourceTree = "<group>"; };
+		F26250AA5F734152A2AC3541 /* NetworkSelectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkSelectorView.swift; sourceTree = "<group>"; };
 		F2B71E0D34AC482993A87502 /* SearchNavigationAnimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchNavigationAnimator.swift; sourceTree = "<group>"; };
 		F472C5EF39CA490AA0670D65 /* ExploreContactCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExploreContactCell.swift; sourceTree = "<group>"; };
 		F4A85A9031EC49D097C3A102 /* TextPreviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextPreviewViewController.swift; sourceTree = "<group>"; };
@@ -4222,21 +4230,6 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		34C4CDED06464A56CCAFDBF1 /* Address Book */ = {
-			isa = PBXGroup;
-			children = (
-				A79552A3E007334B2C3FAA68 /* AddressBookAddressViewController.swift */,
-				3AE8279C0DB1732922155FD4 /* AddressBookCell.swift */,
-				26863C10810493C90CFD005B /* AddressBookNetwork.swift */,
-				06C6AD585D9070B6222470F0 /* AddressBookNetworkFilterPickerViewController.swift */,
-				4FA9C04B1FB87877A5F86D16 /* AddressBookNetworkFilterView.swift */,
-				5213FDF6DE64681522FD2B78 /* AddressBookNetworkSelectorViewController.swift */,
-				B0FB93922BC261FB993C356B /* AddressBookTokenLoader.swift */,
-				8821E346AC17C601CCC197BE /* WalletAddressBookViewController.swift */,
-			);
-			path = "Address Book";
-			sourceTree = "<group>";
-		};
 		275339881F975D9800DD4C26 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
@@ -4295,6 +4288,22 @@
 				7B8BB58F234F36C000991ACB /* Colors.xcassets */,
 			);
 			path = Mixin;
+			sourceTree = "<group>";
+		};
+		34C4CDED06464A56CCAFDBF1 /* Address Book */ = {
+			isa = PBXGroup;
+			children = (
+				A79552A3E007334B2C3FAA68 /* AddressViewController.swift */,
+				3AE8279C0DB1732922155FD4 /* AddressBookCell.swift */,
+				26863C10810493C90CFD005B /* AddressBookNetwork.swift */,
+				06C6AD585D9070B6222470F0 /* AddressBookNetworkFilterPickerViewController.swift */,
+				4FA9C04B1FB87877A5F86D16 /* AddressBookNetworkFilterView.swift */,
+				5213FDF6DE64681522FD2B78 /* AddressBookNetworkSelectorViewController.swift */,
+				B0FB93922BC261FB993C356B /* AddressBookTokenLoader.swift */,
+				A824861B1E034357A3DD3C26 /* AddressBookInfoCell.swift */,
+				8821E346AC17C601CCC197BE /* AddressBookViewController.swift */,
+			);
+			path = "Address Book";
 			sourceTree = "<group>";
 		};
 		5E5CA7832674AC4100C1E113 /* ScreenLock */ = {
@@ -5377,7 +5386,9 @@
 				9455EA0C2AFE5A8500C3FD3C /* WithdrawFeeView.swift */,
 				946E9F0A2D440F7500DBC308 /* MixinTokenSelectorViewController.swift */,
 				94327CF62D53662700DEE36D /* AddressInfoInputHeaderView.xib */,
+				2C20604EA19441359272F333 /* AddressTokenSummaryView.xib */,
 				94327CF42D53650600DEE36D /* AddressInfoInputHeaderView.swift */,
+				8211EA17E8E44797B3019B7C /* AddressTokenSummaryView.swift */,
 				9489247E2D572EA200D9BCCB /* TokenReceiverTrayView.xib */,
 				9489247C2D572E9400D9BCCB /* TokenReceiverTrayView.swift */,
 				946E9F5A2D455F0900DBC308 /* MixinTokenReceiverViewController.swift */,
@@ -5956,6 +5967,7 @@
 				94F267802E12B26000A8A1E0 /* InputBIP39MnemonicsViewController.swift */,
 				947E26792E2F773500D6ECB7 /* InputOnChainInfoView.xib */,
 				947E26782E2F773500D6ECB7 /* InputOnChainInfoViewController.swift */,
+				F26250AA5F734152A2AC3541 /* NetworkSelectorView.swift */,
 				94D78FC12E3A177B00552D2E /* AddWalletInputOnChainInfoViewController.swift */,
 				947E26672E2F70EA00D6ECB7 /* AddWalletMethod.swift */,
 				9435A7372F7C0F02008EC768 /* AddWalletMethodCell.xib */,
@@ -7562,6 +7574,7 @@
 				940CA1912F59593500914435 /* PerpetualMarketInfoCell.xib in Resources */,
 				94CA8B132F59593500914435 /* PerpMarketFundingRateCell.xib in Resources */,
 				94327CF72D53662700DEE36D /* AddressInfoInputHeaderView.xib in Resources */,
+				99EE07080B764FB5926AA955 /* AddressTokenSummaryView.xib in Resources */,
 				94602888309C241000E8F8B5 /* WalletSearchRecentTokenCell.xib in Resources */,
 				762CAFA44B4A4C76A35853C3 /* WalletSearchRecentCollectibleCell.xib in Resources */,
 				94E82DBC2BB54A1C00092249 /* LoadingIndicatorTableFooterView.xib in Resources */,
@@ -8098,6 +8111,7 @@
 				9424F62D2FD1AD3000D43106 /* AdvertisementBannerCell.swift in Sources */,
 				9445D6642E82838F003BD76C /* WalletSearchModelController.swift in Sources */,
 				947E267B2E2F773500D6ECB7 /* InputOnChainInfoViewController.swift in Sources */,
+				7F3426081D0E425B98DA221E /* NetworkSelectorView.swift in Sources */,
 				94F0458B2E1846E600F363F4 /* BIP39Mnemonics.swift in Sources */,
 				7B3FD4EC241965AB00B58006 /* LocationViewController.swift in Sources */,
 				7BB0F9152434B03300BEDA97 /* SelectedPeerCell.swift in Sources */,
@@ -8344,6 +8358,7 @@
 				7BEED890246D0C3D00387EAE /* CallAdapter.swift in Sources */,
 				946E99382FF415630083D89C /* AddCashInputAmountViewController.swift in Sources */,
 				94327CF52D53650600DEE36D /* AddressInfoInputHeaderView.swift in Sources */,
+				A1F6F7FB523246D9906A05F9 /* AddressTokenSummaryView.swift in Sources */,
 				948D3DEB303DE49E00211A98 /* TokenEarningViewModel.swift in Sources */,
 				94B89D162DE74C9C002A0DDC /* MembershipOrder+Convenience.swift in Sources */,
 				7B09E55C1FD15B9B002E45D3 /* PhotoMessageViewModel.swift in Sources */,
@@ -8979,14 +8994,15 @@
 				7BCEAA7A2350A3A200F07635 /* SharedMediaDataCell.swift in Sources */,
 				DF048CD022433C6E005F1EF5 /* UILabelExtension.swift in Sources */,
 				944F53FE2E45CC4F0064A9A2 /* WatchWalletAddressesViewController.swift in Sources */,
-				CD5F2363F86FF166C35694CE /* AddressBookAddressViewController.swift in Sources */,
+				CD5F2363F86FF166C35694CE /* AddressViewController.swift in Sources */,
 				36304C069FB02A0073DF9A3B /* AddressBookCell.swift in Sources */,
 				F8ED744D203EFB249F823B18 /* AddressBookNetwork.swift in Sources */,
 				705F8E2039E2A365BC6D0E83 /* AddressBookNetworkFilterPickerViewController.swift in Sources */,
 				065DA2096078B6E0460CB95A /* AddressBookNetworkFilterView.swift in Sources */,
 				E628B3984C3E0935B12D9A0C /* AddressBookNetworkSelectorViewController.swift in Sources */,
 				A5D29ED8DFBE6005FCAF0812 /* AddressBookTokenLoader.swift in Sources */,
-				628AC556CDA0D7736678DD99 /* WalletAddressBookViewController.swift in Sources */,
+				8255B3FE205C4CED8C4E75A3 /* AddressBookInfoCell.swift in Sources */,
+				628AC556CDA0D7736678DD99 /* AddressBookViewController.swift in Sources */,
 				7B60A375206537FE00673CA1 /* GeometryExtension.swift in Sources */,
 				DF8A7521236301C500765A82 /* AuthorizationWindow.swift in Sources */,
 				9489247D2D572E9400D9BCCB /* TokenReceiverTrayView.swift in Sources */,

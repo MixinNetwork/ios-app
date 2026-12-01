@@ -1,25 +1,69 @@
 import UIKit
 import MixinServices
 
-final class AddressBookCell: UITableViewCell {
+final class AddressBookCell: UICollectionViewListCell {
     
     static let reuseIdentifier = "address_book"
     
-    private let cardView = UIView()
-    private let nameLabel = UILabel()
-    private let networkIconView = PlainTokenIconView(frame: .zero)
-    private let networkLabel = UILabel()
-    private let addressLabel = UILabel()
-    private let dateLabel = UILabel()
+    private weak var nameLabel: UILabel!
+    private weak var networkIconView: PlainTokenIconView!
+    private weak var networkLabel: UILabel!
+    private weak var addressLabel: UILabel!
+    private weak var dateLabel: UILabel!
     
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        loadSubviews()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let nameLabel = UILabel()
+        nameLabel.textColor = R.color.text()
+        nameLabel.setFont(scaledFor: .systemFont(ofSize: 16), adjustForContentSize: true)
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        
+        let networkLabel = UILabel()
+        networkLabel.textColor = R.color.text_tertiary()
+        networkLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
+        networkLabel.setContentHuggingPriority(.required, for: .horizontal)
+        networkLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        
+        let networkIconView = PlainTokenIconView(frame: .zero)
+        let networkStackView = UIStackView(arrangedSubviews: [networkIconView, networkLabel])
+        networkIconView.snp.makeConstraints { make in
+            make.width.height.equalTo(18)
+        }
+        networkStackView.axis = .horizontal
+        networkStackView.alignment = .center
+        networkStackView.spacing = 4
+        
+        let titleStackView = UIStackView(arrangedSubviews: [nameLabel, networkStackView])
+        titleStackView.axis = .horizontal
+        titleStackView.alignment = .center
+        titleStackView.spacing = 8
+        
+        let addressLabel = UILabel()
+        addressLabel.textColor = R.color.text_tertiary()
+        addressLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
+        addressLabel.numberOfLines = 0
+        addressLabel.lineBreakMode = .byCharWrapping
+        
+        let dateLabel = UILabel()
+        dateLabel.textColor = R.color.text_quaternary()
+        dateLabel.setFont(scaledFor: .systemFont(ofSize: 12), adjustForContentSize: true)
+        
+        let contentStackView = UIStackView(arrangedSubviews: [titleStackView, addressLabel, dateLabel])
+        contentStackView.axis = .vertical
+        contentStackView.spacing = 6
+        contentView.addSubview(contentStackView)
+        contentStackView.snp.makeConstraints { make in
+            make.edges.equalToSuperview().inset(16)
+        }
+        self.nameLabel = nameLabel
+        self.networkIconView = networkIconView
+        self.networkLabel = networkLabel
+        self.addressLabel = addressLabel
+        self.dateLabel = dateLabel
     }
     
     required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        loadSubviews()
+        fatalError("Storyboard/Xib not supported")
     }
     
     override func prepareForReuse() {
@@ -27,9 +71,12 @@ final class AddressBookCell: UITableViewCell {
         networkIconView.prepareForReuse()
     }
     
-    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
-        super.setHighlighted(highlighted, animated: animated)
-        cardView.backgroundColor = highlighted ? .selectionBackground : R.color.background()
+    override func updateConfiguration(using state: UICellConfigurationState) {
+        super.updateConfiguration(using: state)
+        var background = UIBackgroundConfiguration.clear()
+        background.backgroundColor = state.isHighlighted ? .selectionBackground : R.color.background()
+        background.cornerRadius = 8
+        backgroundConfiguration = background
     }
     
     func load(address: Address, network: AddressBookNetwork?) {
@@ -47,58 +94,6 @@ final class AddressBookCell: UITableViewCell {
             R.string.localizable.never()
         }
         dateLabel.text = R.string.localizable.last_used_at(date)
-    }
-    
-    private func loadSubviews() {
-        backgroundColor = .clear
-        contentView.backgroundColor = .clear
-        selectionStyle = .none
-        
-        cardView.backgroundColor = R.color.background()
-        cardView.layer.cornerRadius = 8
-        cardView.layer.masksToBounds = true
-        contentView.addSubview(cardView)
-        cardView.snp.makeConstraints { make in
-            make.edges.equalToSuperview().inset(UIEdgeInsets(top: 5, left: 20, bottom: 5, right: 20))
-        }
-        
-        nameLabel.textColor = R.color.text()
-        nameLabel.setFont(scaledFor: .systemFont(ofSize: 16), adjustForContentSize: true)
-        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        
-        networkLabel.textColor = R.color.text_tertiary()
-        networkLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
-        networkLabel.setContentHuggingPriority(.required, for: .horizontal)
-        networkLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        
-        networkIconView.snp.makeConstraints { make in
-            make.width.height.equalTo(18)
-        }
-        let networkStackView = UIStackView(arrangedSubviews: [networkIconView, networkLabel])
-        networkStackView.axis = .horizontal
-        networkStackView.alignment = .center
-        networkStackView.spacing = 4
-        
-        let titleStackView = UIStackView(arrangedSubviews: [nameLabel, networkStackView])
-        titleStackView.axis = .horizontal
-        titleStackView.alignment = .center
-        titleStackView.spacing = 8
-        
-        addressLabel.textColor = R.color.text_tertiary()
-        addressLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
-        addressLabel.numberOfLines = 0
-        addressLabel.lineBreakMode = .byCharWrapping
-        
-        dateLabel.textColor = R.color.text_quaternary()
-        dateLabel.setFont(scaledFor: .systemFont(ofSize: 12), adjustForContentSize: true)
-        
-        let contentStackView = UIStackView(arrangedSubviews: [titleStackView, addressLabel, dateLabel])
-        contentStackView.axis = .vertical
-        contentStackView.spacing = 6
-        cardView.addSubview(contentStackView)
-        contentStackView.snp.makeConstraints { make in
-            make.edges.equalToSuperview().inset(16)
-        }
     }
     
 }

@@ -1,21 +1,20 @@
 import UIKit
 import MixinServices
 
-final class WalletAddressBookViewController: UIViewController {
-    
-    typealias ValuableOnChainToken = any ValuableToken & OnChainToken
+final class AddressBookViewController: UIViewController {
     
     enum Intent {
         // Browse addresses of all networks, view details or add new ones
         case manage
         // Select an address for sending the token, adding with the token's network only
-        case select(token: ValuableOnChainToken, onSelect: (Address) -> Void)
+        case pickUp(token: any ValuableToken & OnChainToken, onSelect: (Address) -> Void)
     }
     
     private let intent: Intent
-    private let searchBoxView = SearchBoxView()
-    private let networkFilterView = AddressBookNetworkFilterView()
-    private let tableView = UITableView(frame: .zero, style: .plain)
+    
+    private weak var searchBoxView: SearchBoxView!
+    private weak var networkFilterView: AddressBookNetworkFilterView!
+    private weak var collectionView: UICollectionView!
     
     private var networks: [AddressBookNetwork] = []
     private var selectedChainIDs: [String]
@@ -33,7 +32,7 @@ final class WalletAddressBookViewController: UIViewController {
         switch intent {
         case .manage:
             self.selectedChainIDs = []
-        case let .select(token, _):
+        case let .pickUp(token, _):
             self.selectedChainIDs = [token.chainID]
         }
         super.init(nibName: nil, bundle: nil)
@@ -57,6 +56,7 @@ final class WalletAddressBookViewController: UIViewController {
             make.top.leading.trailing.equalToSuperview()
             make.height.equalTo(70)
         }
+        let searchBoxView = SearchBoxView()
         searchBoxView.contentView.backgroundColor = R.color.background()
         searchBoxView.textField.placeholder = R.string.localizable.search_placeholder_address()
         searchBoxView.textField.addTarget(self, action: #selector(reloadFilteredAddresses), for: .editingChanged)
@@ -84,6 +84,7 @@ final class WalletAddressBookViewController: UIViewController {
         cancelButton.setContentHuggingPriority(.required, for: .horizontal)
         cancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         
+        let networkFilterView = AddressBookNetworkFilterView()
         view.addSubview(networkFilterView)
         networkFilterView.snp.makeConstraints { make in
             make.top.equalTo(searchWrapperView.snp.bottom)
@@ -94,17 +95,25 @@ final class WalletAddressBookViewController: UIViewController {
         switch intent {
         case .manage:
             networkFilterView.button.addTarget(self, action: #selector(pickNetworks(_:)), for: .touchUpInside)
-        case .select:
+        case .pickUp:
             // Only addresses on the network of the sending token are selectable
             networkFilterView.button.isEnabled = false
-            networkFilterView.contentStackView.arrangedSubviews.last?.isHidden = true
+            networkFilterView.dropdownImageView.isHidden = true
         }
         
-        let addButton = StyledButton(type: .system)
-        addButton.style = .filled
-        addButton.setTitle(R.string.localizable.add_address(), for: .normal)
-        addButton.titleLabel?.setFont(scaledFor: .systemFont(ofSize: 16), adjustForContentSize: true)
-        addButton.contentEdgeInsets = UIEdgeInsets(top: 12, left: 24, bottom: 12, right: 24)
+        let addButton = UIButton(configuration: {
+            var config: UIButton.Configuration = .filled()
+            config.baseForegroundColor = .white
+            config.baseBackgroundColor = R.color.theme()
+            config.cornerStyle = .capsule
+            config.attributedTitle = AttributedString(
+                string: R.string.localizable.add_address(),
+                textStyle: .callout
+            )
+            config.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 24)
+            return config
+        }())
+        addButton.titleLabel?.adjustsFontForContentSizeCategory = true
         addButton.addTarget(self, action: #selector(addAddress(_:)), for: .touchUpInside)
         view.addSubview(addButton)
         addButton.snp.makeConstraints { make in
@@ -112,22 +121,35 @@ final class WalletAddressBookViewController: UIViewController {
             make.bottom.equalTo(view.safeAreaLayoutGuide).offset(-20)
         }
         
-        tableView.backgroundColor = .clear
-        tableView.separatorStyle = .none
-        tableView.keyboardDismissMode = .onDrag
-        tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 116
-        tableView.contentInset = UIEdgeInsets(top: 5, left: 0, bottom: 5, right: 0)
-        tableView.tableFooterView = UIView()
-        tableView.register(AddressBookCell.self, forCellReuseIdentifier: AddressBookCell.reuseIdentifier)
-        tableView.dataSource = self
-        tableView.delegate = self
-        view.addSubview(tableView)
-        tableView.snp.makeConstraints { make in
+        var listConfiguration = UICollectionLayoutListConfiguration(appearance: .plain)
+        listConfiguration.backgroundColor = .clear
+        listConfiguration.showsSeparators = false
+        listConfiguration.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
+            self?.deleteAddressConfiguration(at: indexPath)
+        }
+        let layout = UICollectionViewCompositionalLayout { _, environment in
+            let section = NSCollectionLayoutSection.list(using: listConfiguration, layoutEnvironment: environment)
+            section.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
+            section.interGroupSpacing = 10
+            return section
+        }
+        let collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+        collectionView.backgroundColor = .clear
+        collectionView.alwaysBounceVertical = true
+        collectionView.keyboardDismissMode = .onDrag
+        collectionView.register(AddressBookCell.self, forCellWithReuseIdentifier: AddressBookCell.reuseIdentifier)
+        collectionView.dataSource = self
+        collectionView.delegate = self
+        view.addSubview(collectionView)
+        collectionView.snp.makeConstraints { make in
             make.top.equalTo(networkFilterView.snp.bottom).offset(6)
             make.leading.trailing.equalToSuperview()
             make.bottom.equalTo(addButton.snp.top).offset(-16)
         }
+        
+        self.searchBoxView = searchBoxView
+        self.networkFilterView = networkFilterView
+        self.collectionView = collectionView
         
         NotificationCenter.default.addObserver(
             self,
@@ -151,7 +173,7 @@ final class WalletAddressBookViewController: UIViewController {
         let tokenChainID: String? = switch intent {
         case .manage:
             nil
-        case let .select(token, _):
+        case let .pickUp(token, _):
             token.chainID
         }
         DispatchQueue.global().async {
@@ -253,7 +275,7 @@ final class WalletAddressBookViewController: UIViewController {
                     UIApplication.shared.homeNavigationController?.pushViewController(input, animated: true)
                 }
             }
-        case let .select(token, _):
+        case let .pickUp(token, _):
             presentingViewController?.dismiss(animated: true) {
                 let input: AddressInfoInputViewController = .newAddress(token: token, switchableNetworks: nil)
                 UIApplication.shared.homeNavigationController?.pushViewController(input, animated: true)
@@ -266,7 +288,7 @@ final class WalletAddressBookViewController: UIViewController {
         let usesCurrentWalletChains = switch intent {
         case .manage:
             true
-        case .select:
+        case .pickUp:
             false
         }
         DispatchQueue.global().async { [weak self] in
@@ -297,50 +319,19 @@ final class WalletAddressBookViewController: UIViewController {
             (chainIDs.isEmpty || chainIDs.contains(address.chainId))
             && (keyword.isEmpty || address.matches(lowercasedKeyword: keyword))
         }
-        tableView.reloadData()
-        tableView.checkEmpty(
+        collectionView.reloadData()
+        collectionView.checkEmpty(
             dataCount: filteredAddresses.count,
             text: keyword.isEmpty ? R.string.localizable.no_records() : R.string.localizable.no_records_found(),
             photo: R.image.emptyIndicator.ic_data()!
         )
     }
     
-}
-
-extension WalletAddressBookViewController: UITableViewDataSource {
-    
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        filteredAddresses.count
-    }
-    
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: AddressBookCell.reuseIdentifier, for: indexPath) as! AddressBookCell
-        let address = filteredAddresses[indexPath.row]
-        cell.load(address: address, network: networks.first { $0.chainID == address.chainId })
-        return cell
-    }
-    
-}
-
-extension WalletAddressBookViewController: UITableViewDelegate {
-    
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        let address = filteredAddresses[indexPath.row]
-        switch intent {
-        case .manage:
-            let network = networks.first { $0.chainID == address.chainId }
-            presentingViewController?.dismiss(animated: true) {
-                let detail = AddressBookAddressViewController(address: address, network: network)
-                UIApplication.shared.homeNavigationController?.pushViewController(detail, animated: true)
-            }
-        case let .select(_, onSelect):
-            onSelect(address)
+    private func deleteAddressConfiguration(at indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard filteredAddresses.indices.contains(indexPath.item) else {
+            return nil
         }
-    }
-    
-    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        let address = filteredAddresses[indexPath.row]
+        let address = filteredAddresses[indexPath.item]
         let delete = UIContextualAction(
             style: .destructive,
             title: R.string.localizable.delete()
@@ -368,12 +359,49 @@ extension WalletAddressBookViewController: UITableViewDelegate {
                     chain: network?.chain,
                     completion: presentPreview
                 )
-            case let .select(token, _):
+            case let .pickUp(token, _):
                 presentPreview(token)
             }
             completionHandler(true)
         }
         return UISwipeActionsConfiguration(actions: [delete])
+    }
+    
+}
+
+extension AddressBookViewController: UICollectionViewDataSource {
+    
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        filteredAddresses.count
+    }
+    
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(
+            withReuseIdentifier: AddressBookCell.reuseIdentifier,
+            for: indexPath,
+        ) as! AddressBookCell
+        let address = filteredAddresses[indexPath.item]
+        cell.load(address: address, network: networks.first { $0.chainID == address.chainId })
+        return cell
+    }
+    
+}
+
+extension AddressBookViewController: UICollectionViewDelegate {
+    
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: true)
+        let address = filteredAddresses[indexPath.item]
+        switch intent {
+        case .manage:
+            let network = networks.first { $0.chainID == address.chainId }
+            presentingViewController?.dismiss(animated: true) {
+                let detail = AddressViewController(address: address, network: network)
+                UIApplication.shared.homeNavigationController?.pushViewController(detail, animated: true)
+            }
+        case let .pickUp(_, onSelect):
+            onSelect(address)
+        }
     }
     
 }

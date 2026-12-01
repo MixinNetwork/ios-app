@@ -101,7 +101,10 @@ public final class Web3AddressDAO: Web3DAO {
             return
         }
         db.save(addresses) { _ in
-            NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: self)
+            NotificationCenter.default.postAsynchornously(
+                onMainThread: Self.addressDidChangeNotification,
+                object: self
+            )
         }
     }
     

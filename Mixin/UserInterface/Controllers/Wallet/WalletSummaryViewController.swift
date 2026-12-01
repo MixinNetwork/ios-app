@@ -229,7 +229,7 @@ final class WalletSummaryViewController: UIViewController {
         sheet.addAction(UIAlertAction(title: R.string.localizable.address_book(), style: .default, handler: { _ in
             self.moreItem.compatibleBadge = nil
             BadgeManager.shared.setHasViewed(identifier: .addressBook)
-            self.present(WalletAddressBookViewController(intent: .manage), animated: true)
+            self.present(AddressBookViewController(intent: .manage), animated: true)
         }))
         if #available(iOS 26.0, *), let source = sender as? UIBarButtonItem {
             sheet.popoverPresentationController?.sourceItem = source

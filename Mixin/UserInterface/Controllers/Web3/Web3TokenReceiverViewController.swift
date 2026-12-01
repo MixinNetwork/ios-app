@@ -28,7 +28,8 @@ final class Web3TokenReceiverViewController: TokenReceiverViewController {
             title: R.string.localizable.send(),
             wallet: .common(payment.wallet)
         )
-        headerView.load(web3Token: payment.token)
+        headerView.loadTokenSummaryView().load(web3Token: payment.token)
+        layoutTableHeaderView()
         
         tableView.dataSource = self
         tableView.delegate = self
@@ -118,7 +119,7 @@ extension Web3TokenReceiverViewController: UITableViewDelegate {
         case .addressBook:
             reporter.report(event: .sendRecipient, tags: ["type": "address_book"])
             let token = payment.token
-            let book = WalletAddressBookViewController(intent: .select(token: token, onSelect: { [payment] (address) in
+            let book = AddressBookViewController(intent: .pickUp(token: token, onSelect: { [payment] (address) in
                 self.dismiss(animated: true) {
                     let payment = Web3SendingTokenToAddressPayment(
                         payment: payment,

@@ -2,11 +2,9 @@ import Foundation
 import MixinServices
 
 struct AddressBookNetwork {
-    
     let chainID: String
     let name: String
-    let chain: Chain?
-    
+    let chain: Chain?    
 }
 
 extension AddressBookNetwork {

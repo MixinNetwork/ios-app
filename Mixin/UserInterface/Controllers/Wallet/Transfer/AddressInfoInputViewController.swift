@@ -63,8 +63,12 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
         title = switch intent {
         case .newAddress:
             switch inputContent {
-            case .destination, .memo, .tag:
+            case .destination:
                 R.string.localizable.add_address()
+            case .memo:
+                R.string.localizable.memo()
+            case .tag:
+                R.string.localizable.tag()
             case .label:
                 R.string.localizable.label()
             }

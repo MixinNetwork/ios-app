@@ -983,9 +983,7 @@
 "membership_plan" = "계획";
 "membership_prosperity" = "번영";
 "membership_prosperity_description" = "가족 사무실, 대기업 및 금융 기관에 가장 적합한 연중무휴 24시간 지원을 제공하는 전문 암호화폐 솔루션입니다.";
-"membership_renew_option_apple_pay_or_card_desc" = "Apple Pay, 신용카드 또는 직불카드로 플랜을 갱신하세요.";
 "membership_renew_option_crypto" = "암호화폐";
-"membership_renew_option_crypto_desc" = "USDT, USDC 또는 기타 암호화폐로 플랜을 갱신하세요.";
 "memo" = "메모";
 "memo_placeholder" = "메모를 입력하세요. 없는 경우 “다음”을 탭하세요.";
 "message_e2ee" = "이 대화의 메시지는 엔드투엔드 암호화됩니다. 자세한 내용을 보려면 탭하세요.";

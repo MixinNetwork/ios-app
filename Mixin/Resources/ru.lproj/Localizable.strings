@@ -983,9 +983,7 @@
 "membership_plan" = "План";
 "membership_prosperity" = "Процветание";
 "membership_prosperity_description" = "Профессиональные крипторешения с круглосуточной поддержкой, лучше всего подходят для семейных офисов, крупных корпораций и финансовых учреждений.";
-"membership_renew_option_apple_pay_or_card_desc" = "Используйте Apple Pay, кредитную или дебетовую карту, чтобы продлить план.";
 "membership_renew_option_crypto" = "Криптовалюта";
-"membership_renew_option_crypto_desc" = "Используйте USDT, USDC или другую криптовалюту, чтобы продлить план.";
 "memo" = "Памятка";
 "memo_placeholder" = "Введите памятку. Если его нет, просто нажмите «Далее».";
 "message_e2ee" = "Сообщения в этом чате полностью зашифрованы. Нажмите, чтобы узнать больше.";

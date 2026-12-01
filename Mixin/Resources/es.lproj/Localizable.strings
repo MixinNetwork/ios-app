@@ -983,9 +983,7 @@
 "membership_plan" = "Planificar";
 "membership_prosperity" = "Prosperidad";
 "membership_prosperity_description" = "Soluciones criptográficas profesionales con soporte 24 horas al día, 7 días a la semana, ideales para oficinas familiares, grandes corporaciones e instituciones financieras.";
-"membership_renew_option_apple_pay_or_card_desc" = "Utilice Apple Pay, tarjeta de crédito o débito para renovar su plan.";
 "membership_renew_option_crypto" = "Criptomonedas";
-"membership_renew_option_crypto_desc" = "Utilice USDT, USDC u otras criptomonedas para renovar su plan.";
 "memo" = "Memorándum";
 "memo_placeholder" = "Ingrese la nota. Si no hay ninguno, simplemente toque \"Siguiente\".";
 "message_e2ee" = "Los mensajes de esta conversación están encriptados de extremo a extremo, toca para obtener más información.";

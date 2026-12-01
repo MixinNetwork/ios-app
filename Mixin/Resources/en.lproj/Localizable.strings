@@ -983,9 +983,7 @@
 "membership_plan" = "Plan";
 "membership_prosperity" = "Prosperity";
 "membership_prosperity_description" = "Professional crypto solutions with 24/7 support, best for family offices, large corporations and financial institutions.";
-"membership_renew_option_apple_pay_or_card_desc" = "Use Apple Pay, credit or debit card to renew your plan.";
 "membership_renew_option_crypto" = "Crypto";
-"membership_renew_option_crypto_desc" = "Use USDT, USDC, or other crypto to renew your plan.";
 "memo" = "Memo";
 "memo_placeholder" = "Enter the Memo. If there isn’t one, just tap “Next”.";
 "message_e2ee" = "Messages in this conversation are end-to-end encrypted. Tap for more info.";

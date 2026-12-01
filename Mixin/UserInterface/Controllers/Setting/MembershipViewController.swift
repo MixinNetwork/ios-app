@@ -210,16 +210,17 @@ extension MembershipViewController: UITableViewDelegate {
 extension MembershipViewController: MembershipCell.Delegate {
     
     func membershipCellDidSelectRenewPlan(_ cell: MembershipCell) {
-        let selector = MembershipRenewalMethodViewController()
-        selector.onSelect = { [weak self] method in
-            switch method {
-            case .card:
-                self?.presentPlans()
-            case .crypto:
-                _ = UrlWindow.checkUrl(url: .renewSafePlan)
-            }
-        }
-        present(selector, animated: true)
+        let sheet = UIAlertController(title: R.string.localizable.renew_plan(), message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: R.string.localizable.wallet_buy_option_apple_pay_or_card(), style: .default) { [weak self] _ in
+            self?.presentPlans()
+        })
+        sheet.addAction(UIAlertAction(title: R.string.localizable.membership_renew_option_crypto(), style: .default) { _ in
+            _ = UrlWindow.checkUrl(url: .renewSafePlan)
+        })
+        sheet.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel))
+        sheet.popoverPresentationController?.sourceView = cell.renewPlanButton
+        sheet.popoverPresentationController?.sourceRect = cell.renewPlanButton.bounds
+        present(sheet, animated: true)
     }
     
     func membershipCellDidSelectViewPlan(_ cell: MembershipCell) {
@@ -230,54 +231,6 @@ extension MembershipViewController: MembershipCell.Delegate {
         let plan = SafeMembership.Plan(userMembershipPlan: plan)
         let plans = MembershipPlansViewController(selectedPlan: plan)
         present(plans, animated: true)
-    }
-    
-}
-
-private final class MembershipRenewalMethodViewController: PopupSelectorViewController, UITableViewDataSource, UITableViewDelegate {
-    
-    enum Method: Int, CaseIterable {
-        case card
-        case crypto
-    }
-    
-    var onSelect: ((Method) -> Void)?
-    
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        titleView.titleLabel.text = R.string.localizable.renew_plan()
-        titleView.titleStackView.alignment = .leading
-        tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 95
-        tableView.contentInset.bottom = 24
-        tableView.register(R.nib.buyTokenMethodCell)
-        tableView.dataSource = self
-        tableView.delegate = self
-    }
-    
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        Method.allCases.count
-    }
-    
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.buy_token_method, for: indexPath)!
-        cell.apyLabel.isHidden = true
-        switch Method.allCases[indexPath.row] {
-        case .card:
-            cell.iconImageView.image = R.image.buy_token_card()
-            cell.titleLabel.text = R.string.localizable.wallet_buy_option_apple_pay_or_card()
-            cell.subtitleLabel.text = R.string.localizable.membership_renew_option_apple_pay_or_card_desc()
-        case .crypto:
-            cell.iconImageView.image = R.image.membership_renew_crypto()
-            cell.titleLabel.text = R.string.localizable.membership_renew_option_crypto()
-            cell.subtitleLabel.text = R.string.localizable.membership_renew_option_crypto_desc()
-        }
-        return cell
-    }
-    
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        let method = Method.allCases[indexPath.row]
-        dismiss(animated: true) { [onSelect] in onSelect?(method) }
     }
     
 }

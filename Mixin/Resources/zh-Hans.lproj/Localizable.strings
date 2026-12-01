@@ -983,9 +983,7 @@
 "membership_plan" = "级别";
 "membership_prosperity" = "传世版";
 "membership_prosperity_description" = "提供专业的加密货币解决方案与 24/7 全天候支持，最适合家族办公室、大型企业和金融机构。";
-"membership_renew_option_apple_pay_or_card_desc" = "使用 Apple Pay、信用卡或借记卡续费会员。";
 "membership_renew_option_crypto" = "加密货币";
-"membership_renew_option_crypto_desc" = "使用 USDT、USDC 或其他加密货币续费会员。";
 "memo" = "备注";
 "memo_placeholder" = "输入地址备注（Memo），如果没有直接点下一步。";
 "message_e2ee" = "此对话中的消息使用端对端加密。点击了解更多。";

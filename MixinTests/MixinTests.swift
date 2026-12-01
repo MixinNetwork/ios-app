@@ -20,7 +20,7 @@ struct MixinTests {
         let nib = UINib(nibName: "MembershipCell", bundle: Bundle(for: MembershipCell.self))
         let cell = try #require(nib.instantiate(withOwner: nil).first as? MembershipCell)
         let day: TimeInterval = 24 * 60 * 60
-        for (remaining, renew, view) in [(14 * day, true, true), (-day, true, false), (15 * day, false, true)] {
+        for (remaining, renew, view) in [(14 * day, true, true), (-day, true, true), (15 * day, false, true)] {
             cell.load(plan: .elite, expiredAt: Date(timeIntervalSinceNow: remaining))
             #expect(cell.renewPlanButton.isHidden == !renew)
             #expect(cell.viewPlanButton.isHidden == !view)

@@ -52,7 +52,7 @@
                             </label>
                         </subviews>
                     </stackView>
-                    <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" spacing="12" translatesAutoresizingMaskIntoConstraints="NO" id="Pr8-nL-o2P">
+                    <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" spacing="10" translatesAutoresizingMaskIntoConstraints="NO" id="Pr8-nL-o2P">
                         <rect key="frame" x="16" y="125" width="303" height="44"/>
                         <subviews>
                             <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="xR6-8w-F2m">
@@ -65,7 +65,7 @@
                                     <backgroundConfiguration key="background" cornerRadius="12">
                                         <color key="backgroundColor" name="theme"/>
                                     </backgroundConfiguration>
-                                    <fontDescription key="titleFontDescription" type="system" weight="medium" pointSize="16"/>
+                                    <fontDescription key="titleFontDescription" type="system" weight="medium" pointSize="14"/>
                                     <color key="baseForegroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
                                 </buttonConfiguration>
                                 <connections>
@@ -82,7 +82,7 @@
                                     <backgroundConfiguration key="background" cornerRadius="12">
                                         <color key="backgroundColor" name="theme"/>
                                     </backgroundConfiguration>
-                                    <fontDescription key="titleFontDescription" type="system" weight="medium" pointSize="16"/>
+                                    <fontDescription key="titleFontDescription" type="system" weight="medium" pointSize="14"/>
                                     <color key="baseForegroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
                                 </buttonConfiguration>
                                 <connections>

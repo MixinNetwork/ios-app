@@ -54,9 +54,8 @@ final class MembershipCell: UITableViewCell {
         expirationLabel.text = expired ? R.string.localizable.expired_on(date) : R.string.localizable.expires_on(date)
         expirationLabel.textColor = showRenew ? R.color.error_red() : R.color.text_secondary()
         renewPlanButton.isHidden = !showRenew
-        viewPlanButton.isHidden = expired
         var attributes = AttributeContainer()
-        attributes.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 16, weight: .medium))
+        attributes.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 14, weight: .medium))
         attributes.foregroundColor = .white
         renewPlanButton.configuration?.attributedTitle = AttributedString(R.string.localizable.renew_plan(), attributes: attributes)
         attributes.foregroundColor = showRenew ? R.color.theme() : .white

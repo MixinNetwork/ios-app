@@ -83,7 +83,7 @@ final class MembershipViewController: UIViewController {
             }
             self.plan = plan
             expiredAt = membership.expiredAt
-            tableView.reloadSections(IndexSet(integer: Section.plan.rawValue), with: .none)
+            tableView.reloadData()
         }
     }
     
@@ -126,7 +126,7 @@ extension MembershipViewController: UITableViewDataSource {
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
         case .invite:
-            1
+            expiredAt > Date() ? 1 : 0
         case .plan:
             1
         case .invoices:
@@ -158,6 +158,17 @@ extension MembershipViewController: UITableViewDataSource {
                 let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.membership_invoice, for: indexPath)!
                 let order = orders[indexPath.row - 1]
                 cell.load(order: order)
+                let index = indexPath.row - 1
+                let date = DateFormatter.iso8601Full.date(from: order.createdAt)
+                let previousDate = index > 0 ? DateFormatter.iso8601Full.date(from: orders[index - 1].createdAt) : nil
+                if let date, previousDate.map({ Calendar.current.isDate($0, inSameDayAs: date) }) != true {
+                    cell.dateLabel.text = DateFormatter.dateSimple.string(from: date)
+                    cell.dateLabel.isHidden = false
+                }
+                if order.status.knownCase == .initial, order.stars > 0 {
+                    cell.starsCountLabel.text = "+\(order.stars)"
+                    cell.starsUnitLabel.text = order.stars == 1 ? R.string.localizable.star() : R.string.localizable.stars()
+                }
                 return cell
             default:
                 let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.membership_view_all_orders, for: indexPath)!

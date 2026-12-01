@@ -481,7 +481,7 @@
 "database_access" = "Acceso a la base de datos";
 "database_upgrade_tips" = "La base de datos se está actualizando, puede tardar varios minutos, no cierres esta aplicación.";
 "date" = "Fecha";
-"date_format_date" = "MMM dd, aaaa";
+"date_format_date" = "MMM dd, yyyy";
 "date_format_day" = "hh:mm un";
 "date_format_month" = "E, D MMM";
 "date_format_week_date" = "E, d MMM aaaa";

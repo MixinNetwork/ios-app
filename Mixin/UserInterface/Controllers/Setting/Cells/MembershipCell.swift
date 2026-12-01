@@ -50,7 +50,7 @@ final class MembershipCell: UITableViewCell {
         let date = DateFormatter.dateSimple.string(from: expiredAt)
         let remaining = expiredAt.timeIntervalSinceNow
         let expired = remaining <= 0
-        let showRenew = remaining <= 14 * 24 * 60 * 60
+        let showRenew = remaining <= User.Membership.renewalInterval
         expirationLabel.text = expired ? R.string.localizable.expired_on(date) : R.string.localizable.expires_on(date)
         expirationLabel.textColor = showRenew ? R.color.error_red() : R.color.text_secondary()
         renewPlanButton.isHidden = !showRenew

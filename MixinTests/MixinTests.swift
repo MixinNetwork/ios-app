@@ -27,6 +27,21 @@ struct MixinTests {
         }
     }
     
+    @Test func spanishDateFormatDate() throws {
+        let bundlePath = try #require(Bundle(for: MembershipCell.self).path(forResource: "es", ofType: "lproj"))
+        let bundle = try #require(Bundle(path: bundlePath))
+        let format = bundle.localizedString(forKey: "date_format_date", value: nil, table: nil)
+        #expect(format == "MMM dd, yyyy")
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "es")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = format
+        let date = try #require(ISO8601DateFormatter().date(from: "2026-12-01T00:00:00Z"))
+        let rendered = formatter.string(from: date)
+        #expect(rendered.contains("2026"))
+        #expect(!rendered.contains("a. m."))
+    }
+    
     @Test func testP2PKHDerivation() throws {
         let seed = Data(hexEncodedString: "67f93560761e20617de26e0cb84f7234aaf373ed2e66295c3d7397e6d7ebe882ea396d5d293808b0defd7edd2babd4c091ad942e6a9351e6d075a29d4df872af")!
         let key = try ExtendedKey(seed: seed, curve: .secp256k1)

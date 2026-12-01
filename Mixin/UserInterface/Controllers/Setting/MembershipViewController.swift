@@ -13,6 +13,7 @@ final class MembershipViewController: UIViewController {
     
     private var plan: User.Membership.Plan
     private var expiredAt: Date
+    private var isInviteSectionVisible: Bool
     private let headerReuseIdentifier = "h"
     private let maxOrdersCount = 8
     
@@ -22,6 +23,7 @@ final class MembershipViewController: UIViewController {
     init(plan: User.Membership.Plan, expiredAt: Date) {
         self.plan = plan
         self.expiredAt = expiredAt
+        self.isInviteSectionVisible = expiredAt > Date()
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -72,8 +74,17 @@ final class MembershipViewController: UIViewController {
             name: LoginManager.accountDidChangeNotification,
             object: nil,
         )
-        let reloadOrders = ReloadMembershipOrderJob()
-        ConcurrentJobQueue.shared.addJob(job: reloadOrders)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationWillEnterForeground(_:)),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil,
+        )
+    }
+    
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        refreshMembership()
     }
     
     @objc private func reloadMembership() {
@@ -83,8 +94,13 @@ final class MembershipViewController: UIViewController {
             }
             self.plan = plan
             expiredAt = membership.expiredAt
+            isInviteSectionVisible = expiredAt > Date()
             tableView.reloadData()
         }
+    }
+    
+    @objc private func applicationWillEnterForeground(_ notification: Notification) {
+        refreshMembership()
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
@@ -115,6 +131,13 @@ final class MembershipViewController: UIViewController {
         }
     }
     
+    private func refreshMembership() {
+        isInviteSectionVisible = expiredAt > Date()
+        tableView.reloadData()
+        ConcurrentJobQueue.shared.addJob(job: RefreshAccountJob())
+        ConcurrentJobQueue.shared.addJob(job: ReloadMembershipOrderJob())
+    }
+    
 }
 
 extension MembershipViewController: UITableViewDataSource {
@@ -126,7 +149,7 @@ extension MembershipViewController: UITableViewDataSource {
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
         case .invite:
-            expiredAt > Date() ? 1 : 0
+            isInviteSectionVisible ? 1 : 0
         case .plan:
             1
         case .invoices:
@@ -273,6 +296,8 @@ private final class MembershipRenewalMethodViewController: PopupSelectorViewCont
         titleView.backgroundColor = view.backgroundColor
         tableView.backgroundColor = view.backgroundColor
         tableViewTopConstraint.constant = 5
+        tableView.isScrollEnabled = true
+        tableView.alwaysBounceVertical = false
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 95
         tableView.contentInsetAdjustmentBehavior = .never

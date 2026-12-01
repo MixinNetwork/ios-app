@@ -1,4 +1,5 @@
 "about" = "关于";
+"about_network_fees" = "关于网络费";
 "access_contacts_hint" = "同步通讯录到 Mixin 发现更多好友";
 "access_dapps_defi_projects" = "访问 apps 或 DeFi 项目";
 "access_to_contacts" = "访问通讯录";
@@ -1068,7 +1069,8 @@
 "network_fee" = "网络费用";
 "network_fee_charged_by" = "网络费由 %@ 网络收取";
 "network_fee_description" = "网络费是区块链处理交易时产生的手续费，用于支付矿工或验证节点处理和确认交易的费用。";
-"network_fee_independent_of_amount" = "网络费与转账金额无关";
+"network_fee_independent_of_amount" = "网络费通常与转账金额无关，但可能随所需输入数量而变化";
+"network_fee_sponsored_description" = "代付交易中，所示费用支付给代付方，由代付方代你支付网络费";
 "network_type" = "网络类型";
 "never_auto_download" = "关闭";
 "new_chat" = "新聊天";

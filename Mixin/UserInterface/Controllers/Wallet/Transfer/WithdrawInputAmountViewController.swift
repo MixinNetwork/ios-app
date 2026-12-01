@@ -243,6 +243,7 @@ final class WithdrawInputAmountViewController: FeeRequiredInputAmountViewControl
                 }
             } catch MixinAPIResponseError.withdrawSuspended {
                 await MainActor.run {
+                    self.reviewButton.isBusy = false
                     let suspended = WalletHintViewController(content: .withdrawSuspended(token))
                     suspended.delegate = self
                     present(suspended, animated: true)

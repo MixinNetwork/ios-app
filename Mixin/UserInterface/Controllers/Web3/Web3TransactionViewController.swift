@@ -195,17 +195,21 @@ extension Web3TransactionViewController: UITableViewDataSource {
             }
             cell.delegate = self
             return cell
-        case let .fee(token, fiatMoney):
+        case let .fee(token, fiatMoney, kind):
             let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.auth_preview_info, for: indexPath)!
             cell.contentLeadingConstraint.constant = 20
             cell.contentTrailingConstraint.constant = 20
             cell.captionLabel.text = R.string.localizable.network_fee().uppercased()
             cell.primaryLabel.text = token
+            cell.infoButtonAccessibilityLabel = R.string.localizable.about_network_fees()
             cell.onInfo = { [weak self] in
                 guard let self else { return }
                 let chainName = Web3Chain.chain(chainID: transaction.chainID)?.name
                     ?? Web3ChainDAO.shared.chain(chainID: transaction.chainID)?.name
-                present(PopupAlertViewController.networkFee(chainName: chainName), animated: true)
+                present(
+                    PopupAlertViewController.networkFee(chainName: chainName, kind: kind),
+                    animated: true,
+                )
             }
             cell.secondaryLabel.isHidden = fiatMoney == nil
             cell.secondaryLabel.text = fiatMoney
@@ -356,7 +360,7 @@ extension Web3TransactionViewController {
         
         case plain(key: Key, value: String)
         case assetChanges([AssetChange])
-        case fee(token: String, fiatMoney: String?)
+        case fee(token: String, fiatMoney: String?, kind: PopupAlertViewController.NetworkFeeKind)
         case approval(token: any Token, amount: String)
         
         var allowsCopy: Bool {
@@ -546,10 +550,11 @@ extension Web3TransactionViewController {
                             format: .precision,
                             sign: .never,
                             symbol: .currencySymbol
-                        )
+                        ),
+                        kind: .sponsored,
                     )
                 } else {
-                    feeRow = .fee(token: feeAmount, fiatMoney: nil)
+                    feeRow = .fee(token: feeAmount, fiatMoney: nil, kind: .sponsored)
                 }
             } else if isPendingGaslessTransaction {
                 feeRow = nil
@@ -566,10 +571,11 @@ extension Web3TransactionViewController {
                         format: .precision,
                         sign: .never,
                         symbol: .currencySymbol
-                    )
+                    ),
+                    kind: .standard,
                 )
             } else {
-                feeRow = .fee(token: transaction.fee, fiatMoney: nil)
+                feeRow = .fee(token: transaction.fee, fiatMoney: nil, kind: .standard)
             }
         }
         

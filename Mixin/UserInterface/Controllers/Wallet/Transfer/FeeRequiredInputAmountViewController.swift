@@ -8,7 +8,10 @@ class FeeRequiredInputAmountViewController: TokenConsumingInputAmountViewControl
         case waived
     }
     
+    var networkFeeKind: PopupAlertViewController.NetworkFeeKind = .standard
+    
     private(set) weak var feeStackView: UIStackView?
+    private(set) weak var feeTitleButton: UIButton?
     private(set) weak var addFeeButton: UIButton?
     private(set) weak var feeActivityIndicator: ActivityIndicatorView?
     private(set) weak var feeWaivedButton: UIButton?
@@ -48,13 +51,22 @@ class FeeRequiredInputAmountViewController: TokenConsumingInputAmountViewControl
         titleConfiguration.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 4)
         let titleButton = UIButton(configuration: titleConfiguration)
         titleButton.addAction(UIAction { [weak self] _ in
-            self?.present(PopupAlertViewController.networkFee(chainName: chainName), animated: true)
+            guard let self else {
+                return
+            }
+            let alert = PopupAlertViewController.networkFee(
+                chainName: chainName,
+                kind: self.networkFeeKind,
+            )
+            self.present(alert, animated: true)
         }, for: .touchUpInside)
+        titleButton.isEnabled = false
         titleButton.tintColor = R.color.text_tertiary()
         titleButton.contentHorizontalAlignment = .leading
         titleButton.titleLabel?.adjustsFontSizeToFitWidth = true
         titleButton.titleLabel?.minimumScaleFactor = 0.5
         titleButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        self.feeTitleButton = titleButton
         
         let activityIndicator = ActivityIndicatorView()
         activityIndicator.style = .custom(diameter: 16, lineWidth: 2)
@@ -94,6 +106,7 @@ class FeeRequiredInputAmountViewController: TokenConsumingInputAmountViewControl
     }
     
     func updateFeeView(style: FeeStyle) {
+        feeTitleButton?.isEnabled = true
         switch style {
         case .normal:
             changeFeeButton?.configuration?.titleTextAttributesTransformer = feeAttributesTransformer

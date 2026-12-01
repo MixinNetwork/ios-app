@@ -3,10 +3,14 @@ import UIKit
 final class PopupAlertViewController: UIViewController {
     
     private let alertTitle: String
-    private var messageAlignment: NSTextAlignment = .center
     private let message: String
     private let buttonTitle: String
     private let presentationManager = PopupPresentationManager()
+    private let scrollView = UIScrollView()
+    private let descriptionLabel = UILabel()
+    
+    private var messageAlignment: NSTextAlignment = .center
+    private var scrollViewHeightConstraint: NSLayoutConstraint?
     
     init(
         title: String,
@@ -35,31 +39,52 @@ final class PopupAlertViewController: UIViewController {
         
         let titleLabel = UILabel()
         titleLabel.text = alertTitle
-        titleLabel.font = .scaledFont(ofSize: 22, weight: .semibold)
+        titleLabel.font = UIFontMetrics.default.scaledFont(
+            for: .systemFont(ofSize: 22, weight: .semibold),
+            compatibleWith: traitCollection,
+        )
         titleLabel.textColor = R.color.text()
         titleLabel.textAlignment = .center
         titleLabel.numberOfLines = 0
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.accessibilityTraits.insert(.header)
+        titleLabel.setContentHuggingPriority(.required, for: .vertical)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.alwaysBounceVertical = false
         
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = 1.5
         paragraph.alignment = messageAlignment
-        let descriptionLabel = UILabel()
         descriptionLabel.attributedText = NSAttributedString(
             string: message,
             attributes: [
-                .font: UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 14)),
+                .font: UIFontMetrics.default.scaledFont(
+                    for: .systemFont(ofSize: 14),
+                    compatibleWith: traitCollection,
+                ),
                 .foregroundColor: R.color.text_secondary()!,
                 .paragraphStyle: paragraph,
             ]
         )
         descriptionLabel.numberOfLines = 0
         descriptionLabel.adjustsFontForContentSizeCategory = true
+        descriptionLabel.translatesAutoresizingMaskIntoConstraints = false
+        descriptionLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        scrollView.addSubview(descriptionLabel)
+        NSLayoutConstraint.activate([
+            descriptionLabel.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            descriptionLabel.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            descriptionLabel.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            descriptionLabel.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            descriptionLabel.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+        ])
         
         var attributes = AttributeContainer()
         attributes.font = UIFontMetrics.default.scaledFont(
-            for: .systemFont(ofSize: 16, weight: .medium)
+            for: .systemFont(ofSize: 16, weight: .medium),
+            compatibleWith: traitCollection,
         )
         var configuration = UIButton.Configuration.filled()
         configuration.attributedTitle = AttributedString(buttonTitle, attributes: attributes)
@@ -74,31 +99,37 @@ final class PopupAlertViewController: UIViewController {
         )
         let button = UIButton(configuration: configuration)
         button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.setContentHuggingPriority(.required, for: .vertical)
+        button.setContentCompressionResistancePriority(.required, for: .vertical)
         button.addTarget(self, action: #selector(close(_:)), for: .touchUpInside)
         
-        for subview in [titleLabel, descriptionLabel, button] {
+        for subview in [titleLabel, scrollView, button] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
         let safeArea = view.safeAreaLayoutGuide
+        let scrollViewHeightConstraint = scrollView.heightAnchor.constraint(equalToConstant: 0)
+        scrollViewHeightConstraint.priority = .defaultHigh
+        self.scrollViewHeightConstraint = scrollViewHeightConstraint
+        let buttonSpacing = button.topAnchor.constraint(
+            equalTo: scrollView.bottomAnchor,
+            constant: 68,
+        )
+        buttonSpacing.priority = .defaultLow
         NSLayoutConstraint.activate([
             titleLabel.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 42),
             titleLabel.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 30),
             titleLabel.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -30),
-            descriptionLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
-            descriptionLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            descriptionLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
-            button.topAnchor.constraint(greaterThanOrEqualTo: descriptionLabel.bottomAnchor, constant: 10),
+            scrollView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
+            scrollView.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            scrollViewHeightConstraint,
+            button.topAnchor.constraint(greaterThanOrEqualTo: scrollView.bottomAnchor, constant: 10),
+            buttonSpacing,
             button.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 36),
             button.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -36),
             button.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -30),
         ])
-        let buttonSpacing = button.topAnchor.constraint(
-            equalTo: descriptionLabel.bottomAnchor,
-            constant: 68,
-        )
-        buttonSpacing.priority = .defaultLow
-        buttonSpacing.isActive = true
     }
     
     override func viewWillAppear(_ animated: Bool) {
@@ -124,6 +155,27 @@ final class PopupAlertViewController: UIViewController {
         guard let superview = view.superview else {
             return
         }
+        let contentWidth = if scrollView.bounds.width > 0 {
+            scrollView.bounds.width
+        } else {
+            superview.bounds.width - superview.safeAreaInsets.left - superview.safeAreaInsets.right - 60
+        }
+        guard contentWidth > 0 else {
+            return
+        }
+        let descriptionHeight = ceil(
+            descriptionLabel.systemLayoutSizeFitting(
+                CGSize(
+                    width: contentWidth,
+                    height: UIView.layoutFittingExpandedSize.height,
+                ),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel,
+            ).height
+        )
+        if scrollViewHeightConstraint?.constant != descriptionHeight {
+            scrollViewHeightConstraint?.constant = descriptionHeight
+        }
         let sizeToFit = CGSize(
             width: superview.bounds.width,
             height: UIView.layoutFittingExpandedSize.height,
@@ -144,12 +196,25 @@ final class PopupAlertViewController: UIViewController {
 
 extension PopupAlertViewController {
     
-    static func networkFee(chainName: String?) -> PopupAlertViewController {
+    enum NetworkFeeKind {
+        case standard
+        case sponsored
+    }
+    
+    static func networkFee(
+        chainName: String?,
+        kind: NetworkFeeKind,
+    ) -> PopupAlertViewController {
         var bullets: [String] = []
-        if let chainName, !chainName.isEmpty {
-            bullets.append(R.string.localizable.network_fee_charged_by(chainName))
+        switch kind {
+        case .standard:
+            if let chainName, !chainName.isEmpty {
+                bullets.append(R.string.localizable.network_fee_charged_by(chainName))
+            }
+            bullets.append(R.string.localizable.network_fee_independent_of_amount())
+        case .sponsored:
+            bullets.append(R.string.localizable.network_fee_sponsored_description())
         }
-        bullets.append(R.string.localizable.network_fee_independent_of_amount())
         let message = R.string.localizable.network_fee_description() + "\n\n"
             + bullets.map { "• " + $0 }.joined(separator: "\n")
         let alert = PopupAlertViewController(

@@ -1,4 +1,5 @@
 "about" = "Acerca de";
+"about_network_fees" = "Acerca de las comisiones de red";
 "access_contacts_hint" = "Mixin sincroniza tu libreta de direcciones con los servidores de Mixin para ayudarte a conectarte con otros usuarios de Mixin";
 "access_dapps_defi_projects" = "Acceda a aplicaciones y proyectos DeFi.";
 "access_to_contacts" = "Acceso a Contactos";
@@ -1068,7 +1069,8 @@
 "network_fee" = "Tarifa de red";
 "network_fee_charged_by" = "La red %@ cobra las comisiones de red.";
 "network_fee_description" = "Las comisiones de red son tarifas de transacción que se pagan a mineros o validadores por procesar y confirmar transacciones en la blockchain.";
-"network_fee_independent_of_amount" = "Las comisiones de red no dependen del importe de la transferencia.";
+"network_fee_independent_of_amount" = "Las comisiones de red generalmente no dependen del importe de la transferencia, pero pueden variar según el número de entradas requeridas.";
+"network_fee_sponsored_description" = "En las transacciones patrocinadas, la comisión mostrada se paga al patrocinador, quien paga la comisión de red en tu nombre.";
 "network_type" = "Tipo de red";
 "never_auto_download" = "Nunca";
 "new_chat" = "Nueva chat";

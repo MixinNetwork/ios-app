@@ -499,6 +499,7 @@ extension Web3TransferInputAmountViewController {
     }
     
     private func updateFeeDisplay(fee: Web3DisplayFee) {
+        networkFeeKind = fee.gasless ? .sponsored : .standard
         changeFeeButton?.configuration?.title = CurrencyFormatter.localizedString(
             from: fee.amount,
             format: .precision,

@@ -1,4 +1,5 @@
 "about" = "關於";
+"about_network_fees" = "關於網路費";
 "access_contacts_hint" = "同步通訊錄到 Mixin 發現更多好友";
 "access_dapps_defi_projects" = "訪問 apps 或 DeFi 專案";
 "access_to_contacts" = "訪問通訊錄";
@@ -1068,7 +1069,8 @@
 "network_fee" = "網路費用";
 "network_fee_charged_by" = "網路費由 %@ 網路收取";
 "network_fee_description" = "網路費是區塊鏈處理交易時產生的手續費，用於支付礦工或驗證節點處理和確認交易的費用。";
-"network_fee_independent_of_amount" = "網路費與轉帳金額無關";
+"network_fee_independent_of_amount" = "網路費通常與轉帳金額無關，但可能隨所需輸入數量而變化";
+"network_fee_sponsored_description" = "代付交易中，所示費用支付給代付方，由代付方代你支付網路費";
 "network_type" = "網路型別";
 "never_auto_download" = "關閉";
 "new_chat" = "新聊天";

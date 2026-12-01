@@ -1,4 +1,5 @@
 "about" = "Mixinについて";
+"about_network_fees" = "ネットワーク手数料について";
 "access_contacts_hint" = "MixinはあなたのアドレスをMixinサーバーに同期させ、Mixinユーザーを自動追加します";
 "access_dapps_defi_projects" = "アプリや DeFi プロジェクトにアクセスします。";
 "access_to_contacts" = "連絡先へのアクセス";
@@ -1068,7 +1069,8 @@
 "network_fee" = "ネットワーク料金";
 "network_fee_charged_by" = "ネットワーク手数料は %@ ネットワークによって徴収されます。";
 "network_fee_description" = "ネットワーク手数料は、ブロックチェーン上で取引を処理・承認するマイナーまたはバリデーターに支払われる手数料です。";
-"network_fee_independent_of_amount" = "ネットワーク手数料は送金額に関係ありません。";
+"network_fee_independent_of_amount" = "ネットワーク手数料は通常送金額に関係ありませんが、必要な入力数によって変動する場合があります。";
+"network_fee_sponsored_description" = "スポンサー取引では、表示された手数料はスポンサーに支払われ、スポンサーがあなたに代わってネットワーク手数料を支払います。";
 "network_type" = "ネットワークタイプ";
 "never_auto_download" = "しない";
 "new_chat" = "チャットを作成";

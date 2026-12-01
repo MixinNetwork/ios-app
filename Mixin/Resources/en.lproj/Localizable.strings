@@ -1,4 +1,5 @@
 "about" = "About";
+"about_network_fees" = "About network fees";
 "access_contacts_hint" = "Mixin syncs your address book with Mixin servers to help you connect with other Mixin users.";
 "access_dapps_defi_projects" = "Access apps and DeFi projects.";
 "access_to_contacts" = "Access to Contacts";
@@ -1068,7 +1069,8 @@
 "network_fee" = "Network Fee";
 "network_fee_charged_by" = "Network fees are charged by the %@ network.";
 "network_fee_description" = "Network fees are transaction fees paid to miners or validators for processing and confirming transactions on the blockchain.";
-"network_fee_independent_of_amount" = "Network fees are independent of the transfer amount.";
+"network_fee_independent_of_amount" = "Network fees are generally independent of the transfer amount, though they may vary depending on the number of inputs required.";
+"network_fee_sponsored_description" = "For sponsored transactions, the fee shown is paid to the sponsor, who pays the network fee on your behalf.";
 "network_type" = "Network Type";
 "never_auto_download" = "Never";
 "new_chat" = "New Chat";

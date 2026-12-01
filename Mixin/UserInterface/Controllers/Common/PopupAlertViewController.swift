@@ -3,6 +3,7 @@ import UIKit
 final class PopupAlertViewController: UIViewController {
     
     private let alertTitle: String
+    private var messageAlignment: NSTextAlignment = .center
     private let message: String
     private let buttonTitle: String
     private let presentationManager = PopupPresentationManager()
@@ -43,7 +44,7 @@ final class PopupAlertViewController: UIViewController {
         
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = 1.5
-        paragraph.alignment = .center
+        paragraph.alignment = messageAlignment
         let descriptionLabel = UILabel()
         descriptionLabel.attributedText = NSAttributedString(
             string: message,
@@ -142,6 +143,23 @@ final class PopupAlertViewController: UIViewController {
 }
 
 extension PopupAlertViewController {
+    
+    static func networkFee(chainName: String?) -> PopupAlertViewController {
+        var bullets: [String] = []
+        if let chainName, !chainName.isEmpty {
+            bullets.append(R.string.localizable.network_fee_charged_by(chainName))
+        }
+        bullets.append(R.string.localizable.network_fee_independent_of_amount())
+        let message = R.string.localizable.network_fee_description() + "\n\n"
+            + bullets.map { "• " + $0 }.joined(separator: "\n")
+        let alert = PopupAlertViewController(
+            title: R.string.localizable.network_fee(),
+            description: message,
+            buttonTitle: R.string.localizable.got_it(),
+        )
+        alert.messageAlignment = .natural
+        return alert
+    }
     
     static func perpsMargin() -> PopupAlertViewController {
         PopupAlertViewController(

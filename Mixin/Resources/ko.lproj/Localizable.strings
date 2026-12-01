@@ -1066,6 +1066,9 @@
 "network" = "네트워크";
 "network_connection_lost" = "네트워크 연결이 끊겼습니다. 네트워크를 확인하고 나중에 다시 시도하십시오.";
 "network_fee" = "네트워크 수수료";
+"network_fee_charged_by" = "네트워크 수수료는 %@ 네트워크에서 부과합니다.";
+"network_fee_description" = "네트워크 수수료는 블록체인에서 거래를 처리하고 확인하는 채굴자 또는 검증자에게 지불되는 거래 수수료입니다.";
+"network_fee_independent_of_amount" = "네트워크 수수료는 전송 금액과 관계없습니다.";
 "network_type" = "네트워크 유형";
 "never_auto_download" = "절대 안함";
 "new_chat" = "새 채팅";

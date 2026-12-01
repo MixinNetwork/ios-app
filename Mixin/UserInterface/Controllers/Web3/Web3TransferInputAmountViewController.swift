@@ -62,7 +62,7 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
         tokenIconView.setIcon(web3Token: payment.token)
         tokenNameLabel.text = payment.token.name
         tokenBalanceLabel.text = payment.token.localizedBalanceWithSymbol
-        addFeeView()
+        addFeeView(chainName: payment.chain.name)
         switch payment.chain.specification {
         case .bitcoin, .pearl:
             // Will reload later in `reloadviews(inputAmount:)`

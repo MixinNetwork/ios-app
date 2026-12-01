@@ -61,7 +61,7 @@ final class WithdrawInputAmountViewController: FeeRequiredInputAmountViewControl
         tokenNameLabel.text = tokenItem.name
         tokenBalanceLabel.text = tokenItem.localizedBalanceWithSymbol
         
-        addFeeView()
+        addFeeView(chainName: tokenItem.chain?.name ?? tokenItem.depositNetworkName)
         reloadWithdrawFee(with: tokenItem, destination: destination)
         
         reporter.report(event: .sendAmount)

@@ -1066,6 +1066,9 @@
 "network" = "网络";
 "network_connection_lost" = "网络连接超时，请检查网络稍后重试";
 "network_fee" = "网络费用";
+"network_fee_charged_by" = "网络费由 %@ 网络收取";
+"network_fee_description" = "网络费是区块链处理交易时产生的手续费，用于支付矿工或验证节点处理和确认交易的费用。";
+"network_fee_independent_of_amount" = "网络费与转账金额无关";
 "network_type" = "网络类型";
 "never_auto_download" = "关闭";
 "new_chat" = "新聊天";

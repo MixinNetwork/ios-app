@@ -1066,6 +1066,9 @@
 "network" = "Red";
 "network_connection_lost" = "Se ha perdido la conexión de red, verifica tu red e intenta nuevamente más tarde";
 "network_fee" = "Tarifa de red";
+"network_fee_charged_by" = "La red %@ cobra las comisiones de red.";
+"network_fee_description" = "Las comisiones de red son tarifas de transacción que se pagan a mineros o validadores por procesar y confirmar transacciones en la blockchain.";
+"network_fee_independent_of_amount" = "Las comisiones de red no dependen del importe de la transferencia.";
 "network_type" = "Tipo de red";
 "never_auto_download" = "Nunca";
 "new_chat" = "Nueva chat";

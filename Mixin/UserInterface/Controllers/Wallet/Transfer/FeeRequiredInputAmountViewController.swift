@@ -37,15 +37,24 @@ class FeeRequiredInputAmountViewController: TokenConsumingInputAmountViewControl
         return outgoing
     }
     
-    func addFeeView() {
-        let titleLabel = InsetLabel()
-        titleLabel.contentInset = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 0)
-        titleLabel.text = R.string.localizable.network_fee()
-        titleLabel.textColor = R.color.text_tertiary()
-        titleLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
-        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        titleLabel.adjustsFontSizeToFitWidth = true
-        titleLabel.minimumScaleFactor = 0.5
+    func addFeeView(chainName: String?) {
+        var titleConfiguration = UIButton.Configuration.plain()
+        titleConfiguration.title = R.string.localizable.network_fee()
+        titleConfiguration.titleLineBreakMode = .byTruncatingTail
+        titleConfiguration.titleTextAttributesTransformer = feeAttributesTransformer
+        titleConfiguration.image = UIImage(systemName: "info.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13))
+        titleConfiguration.imagePlacement = .trailing
+        titleConfiguration.imagePadding = 4
+        titleConfiguration.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 4)
+        let titleButton = UIButton(configuration: titleConfiguration)
+        titleButton.addAction(UIAction { [weak self] _ in
+            self?.present(PopupAlertViewController.networkFee(chainName: chainName), animated: true)
+        }, for: .touchUpInside)
+        titleButton.tintColor = R.color.text_tertiary()
+        titleButton.contentHorizontalAlignment = .leading
+        titleButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        titleButton.titleLabel?.minimumScaleFactor = 0.5
+        titleButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         
         let activityIndicator = ActivityIndicatorView()
         activityIndicator.style = .custom(diameter: 16, lineWidth: 2)
@@ -60,16 +69,19 @@ class FeeRequiredInputAmountViewController: TokenConsumingInputAmountViewControl
         config.imagePadding = 14
         config.titleTextAttributesTransformer = feeAttributesTransformer
         config.title = "0"
+        config.titleLineBreakMode = .byTruncatingTail
         config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 5, bottom: 7, trailing: 12)
         let changeFeeButton = UIButton(configuration: config)
         changeFeeButton.tintColor = R.color.icon_tint_tertiary()
         changeFeeButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        changeFeeButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        changeFeeButton.titleLabel?.minimumScaleFactor = 0.7
         changeFeeButton.alpha = 0
         changeFeeButton.addTarget(self, action: #selector(changeFee(_:)), for: .touchUpInside)
         self.changeFeeButton = changeFeeButton
         
         let feeStackView = UIStackView(
-            arrangedSubviews: [titleLabel, activityIndicator, changeFeeButton]
+            arrangedSubviews: [titleButton, UIView(), activityIndicator, changeFeeButton]
         )
         feeStackView.axis = .horizontal
         feeStackView.alignment = .center
@@ -107,7 +119,10 @@ class FeeRequiredInputAmountViewController: TokenConsumingInputAmountViewControl
                     action: #selector(presentCrossWalletTransactionFreeDescription(_:)),
                     for: .touchUpInside
                 )
-                feeStackView?.insertArrangedSubview(button, at: 2)
+                button.setContentHuggingPriority(.required, for: .horizontal)
+                if let feeStackView {
+                    feeStackView.insertArrangedSubview(button, at: feeStackView.arrangedSubviews.count - 1)
+                }
                 button.titleLabel?.adjustsFontForContentSizeCategory = true
                 feeWaivedButton = button
             }
@@ -131,11 +146,12 @@ extension FeeRequiredInputAmountViewController {
         if addFeeButton == nil {
             var config: UIButton.Configuration = .plain()
             config.baseBackgroundColor = .clear
+            config.titleLineBreakMode = .byTruncatingTail
             config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 5, bottom: 7, trailing: 5)
             let button = UIButton(configuration: config)
             button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
             button.addTarget(self, action: #selector(addFee(_:)), for: .touchUpInside)
-            feeStackView?.insertArrangedSubview(button, at: 1)
+            feeStackView?.insertArrangedSubview(button, at: 2)
             addFeeButton = button
         }
         addFeeButton?.configuration?.attributedTitle = AttributedString(

@@ -1066,6 +1066,9 @@
 "network" = "ネットワーク";
 "network_connection_lost" = "ネットワークが切断されました。確認してから再度接続してください";
 "network_fee" = "ネットワーク料金";
+"network_fee_charged_by" = "ネットワーク手数料は %@ ネットワークによって徴収されます。";
+"network_fee_description" = "ネットワーク手数料は、ブロックチェーン上で取引を処理・承認するマイナーまたはバリデーターに支払われる手数料です。";
+"network_fee_independent_of_amount" = "ネットワーク手数料は送金額に関係ありません。";
 "network_type" = "ネットワークタイプ";
 "never_auto_download" = "しない";
 "new_chat" = "チャットを作成";

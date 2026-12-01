@@ -1055,6 +1055,7 @@ public final class UserDatabase: Database {
                 sql: "INSERT OR IGNORE INTO properties (key, value, updated_at) VALUES (?, ?, ?)",
                 arguments: [PropertiesDAO.Key.addressLastUsedCutoff.rawValue, now, now]
             )
+            try AddressDAO.backfillLastUsedAt(db: db)
         }
         
         return migrator

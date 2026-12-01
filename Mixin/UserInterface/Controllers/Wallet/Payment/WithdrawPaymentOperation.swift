@@ -357,12 +357,6 @@ struct WithdrawPaymentOperation {
         if let addressID {
             AppGroupUserDefaults.Wallet.withdrawnAddressIds[addressID] = true
         }
-        AddressDAO.shared.markAddressUsed(
-            chainID: withdrawalToken.chainID,
-            destination: address.destination,
-            tag: address.tag,
-            usedAt: Date(),
-        )
     }
     
 }

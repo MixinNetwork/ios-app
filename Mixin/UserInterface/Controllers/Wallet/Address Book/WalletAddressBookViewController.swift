@@ -192,6 +192,15 @@ final class WalletAddressBookViewController: UIViewController {
                     supportedChainIDs: AddressBookNetwork.currentWalletChainIDs(),
                 ).map(\.chainID)
             }
+            let missingAssetIDs = AddressDAO.shared.missingWithdrawalAssetIDsBeforeCutoff()
+            if !missingAssetIDs.isEmpty {
+                switch SafeAPI.assets(ids: missingAssetIDs) {
+                case let .success(tokens):
+                    TokenDAO.shared.save(assets: tokens)
+                case let .failure(error):
+                    Logger.general.error(category: "AddressBook", message: "Failed to sync withdrawal tokens: \(error)")
+                }
+            }
             for chainID in syncingChainIDs {
                 AddressAPI.addresses(chainID: chainID) { result in
                     guard case let .success(addresses) = result else {

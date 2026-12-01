@@ -36,6 +36,15 @@ final class SyncSafeSnapshotJob: BaseJob {
                 result = SafeAPI.snapshots(offset: offset, limit: limit)
             }
         }
+        let missingAssetIDs = AddressDAO.shared.missingWithdrawalAssetIDsBeforeCutoff()
+        if !missingAssetIDs.isEmpty {
+            switch SafeAPI.assets(ids: missingAssetIDs) {
+            case let .success(tokens):
+                TokenDAO.shared.save(assets: tokens)
+            case let .failure(error):
+                Logger.general.error(category: "SyncSafeSnapshot", message: "Failed to sync withdrawal tokens: \(error)")
+            }
+        }
     }
     
 }

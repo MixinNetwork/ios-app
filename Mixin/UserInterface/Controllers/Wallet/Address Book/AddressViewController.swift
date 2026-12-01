@@ -79,16 +79,15 @@ final class AddressViewController: UIViewController {
             guard let self, let section = Section(rawValue: sectionIndex) else {
                 return nil
             }
-            let cardInsets = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 0, trailing: 20)
             switch section {
             case .info:
                 let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(62))
                 let item = NSCollectionLayoutItem(layoutSize: size)
                 let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
                 let infoSection = NSCollectionLayoutSection(group: group)
-                infoSection.contentInsets = cardInsets
+                infoSection.contentInsets = NSDirectionalEdgeInsets(top: 20, leading: 20, bottom: 10, trailing: 20)
                 let background = NSCollectionLayoutDecorationItem.background(elementKind: backgroundKind)
-                background.contentInsets = cardInsets
+                background.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 0, trailing: 20)
                 infoSection.decorationItems = [background]
                 return infoSection
             case .transactions:
@@ -343,12 +342,7 @@ extension AddressViewController: UICollectionViewDataSource {
                 for: indexPath,
             ) as! AddressBookInfoCell
             let item = infos[indexPath.item]
-            cell.configure(
-                title: item.title,
-                value: item.value,
-                isFirst: indexPath.item == 0,
-                isLast: indexPath.item == infos.count - 1,
-            )
+            cell.configure(title: item.title, value: item.value)
             return cell
         case .transactions:
             switch transactionItems[indexPath.item] {

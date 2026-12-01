@@ -4,7 +4,6 @@ final class AddressBookInfoCell: UICollectionViewCell {
     
     private weak var titleLabel: UILabel!
     private weak var valueLabel: UILabel!
-    private weak var stackView: UIStackView!
     
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -30,25 +29,15 @@ final class AddressBookInfoCell: UICollectionViewCell {
         }
         self.titleLabel = titleLabel
         self.valueLabel = valueLabel
-        self.stackView = stackView
     }
     
     required init?(coder: NSCoder) {
         fatalError("Storyboard/Xib not supported")
     }
     
-    func configure(
-        title: String,
-        value: String,
-        isFirst: Bool,
-        isLast: Bool,
-    ) {
+    func configure(title: String, value: String) {
         titleLabel.text = title.localizedUppercase
         valueLabel.text = value
-        stackView.snp.updateConstraints { make in
-            make.top.equalToSuperview().inset(isFirst ? 20 : 10)
-            make.bottom.equalToSuperview().inset(isLast ? 20 : 10)
-        }
     }
     
 }

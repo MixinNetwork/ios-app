@@ -1,6 +1,4 @@
 import UIKit
-import SDWebImage
-import MixinServices
 
 final class AddressBookNetworkSelectorViewController: PopupSearchableTableViewController {
     
@@ -29,7 +27,7 @@ final class AddressBookNetworkSelectorViewController: PopupSearchableTableViewCo
     override func viewDidLoad() {
         super.viewDidLoad()
         searchBoxView.textField.placeholder = R.string.localizable.name()
-        tableView.register(R.nib.currencyCell)
+        tableView.register(NetworkCell.self, forCellReuseIdentifier: NetworkCell.reuseIdentifier)
         tableView.dataSource = self
         tableView.delegate = self
         tableView.reloadData()
@@ -50,20 +48,12 @@ extension AddressBookNetworkSelectorViewController: UITableViewDataSource {
     }
     
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.currency, for: indexPath)!
+        let cell = tableView.dequeueReusableCell(
+            withIdentifier: NetworkCell.reuseIdentifier,
+            for: indexPath,
+        ) as! NetworkCell
         let network = networkModels[indexPath.row]
-        cell.iconImageView.contentMode = .scaleAspectFit
-        cell.iconImageView.layer.shadowOpacity = 0
-        cell.iconImageView.layer.cornerRadius = 21
-        cell.iconImageView.layer.masksToBounds = true
-        cell.iconImageView.sd_cancelCurrentImageLoad()
-        if let iconURL = network.chain?.iconUrl, let url = URL(string: iconURL) {
-            cell.iconImageView.sd_setImage(with: url, placeholderImage: nil, context: assetIconContext)
-        } else {
-            cell.iconImageView.image = R.image.unknown_session()
-        }
-        cell.codeLabel.text = network.name
-        cell.checkmarkImageView.isHidden = network.chainID != selectedChainID
+        cell.load(network: network, isChecked: network.chainID == selectedChainID)
         return cell
     }
     
@@ -74,6 +64,70 @@ extension AddressBookNetworkSelectorViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         onSelect?(networkModels[indexPath.row])
+    }
+    
+}
+
+extension AddressBookNetworkSelectorViewController {
+    
+    private final class NetworkCell: UITableViewCell {
+        
+        static let reuseIdentifier = "AddressBookNetworkCell"
+        
+        private weak var iconView: PlainTokenIconView!
+        private weak var nameLabel: UILabel!
+        private weak var checkmarkView: UIImageView!
+        
+        override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+            super.init(style: style, reuseIdentifier: reuseIdentifier)
+            backgroundColor = R.color.background()
+            selectionStyle = .none
+            
+            let iconView = PlainTokenIconView(frame: .zero)
+            iconView.contentMode = .scaleAspectFit
+            let nameLabel = UILabel()
+            nameLabel.font = .preferredFont(forTextStyle: .callout)
+            nameLabel.adjustsFontForContentSizeCategory = true
+            nameLabel.textColor = R.color.text()
+            nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let checkmarkView = UIImageView(image: R.image.setting.ic_checkmark())
+            checkmarkView.setContentHuggingPriority(.required, for: .horizontal)
+            
+            let stackView = UIStackView(arrangedSubviews: [iconView, nameLabel, checkmarkView])
+            stackView.alignment = .center
+            stackView.spacing = 16
+            contentView.addSubview(stackView)
+            stackView.snp.makeConstraints { make in
+                make.leading.trailing.equalToSuperview().inset(20)
+                make.top.bottom.equalToSuperview()
+            }
+            iconView.snp.makeConstraints { make in
+                make.size.equalTo(42)
+            }
+            self.iconView = iconView
+            self.nameLabel = nameLabel
+            self.checkmarkView = checkmarkView
+        }
+        
+        required init?(coder: NSCoder) {
+            fatalError("Storyboard is not supported")
+        }
+        
+        override func prepareForReuse() {
+            super.prepareForReuse()
+            iconView.prepareForReuse()
+        }
+        
+        func load(network: AddressBookNetwork, isChecked: Bool) {
+            if let iconURL = network.chain?.iconUrl, let url = URL(string: iconURL) {
+                iconView.setIcon(tokenIconURL: url)
+            } else {
+                iconView.image = R.image.unknown_session()
+            }
+            nameLabel.text = network.name
+            checkmarkView.isHidden = !isChecked
+        }
+        
     }
     
 }

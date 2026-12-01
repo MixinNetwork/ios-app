@@ -23,6 +23,7 @@ final class TradePricingModel {
         }
         set {
             _sendAmount = newValue
+            isReceiveAmountEdited = false
             let receiveAmount = calculateReceiveAmount()
             if _receiveAmount != receiveAmount {
                 _receiveAmount = receiveAmount
@@ -133,18 +134,22 @@ final class TradePricingModel {
         }
         set {
             _price = newValue
-            _displayPrice = displayPrice(price: _price, numraire: _displayPriceNumeraire)
+            var updates: [Update] = []
             
-            var updates: [Update] = [
-                .displayPrice(_displayPrice),
-                .priceEquation(priceEquation()),
-            ]
-            
-            let receiveAmount = calculateReceiveAmount()
-            if _receiveAmount != receiveAmount {
-                _receiveAmount = receiveAmount
-                updates.append(.receiveAmount(receiveAmount))
+            if isReceiveAmountEdited {
+                deriveSendAmount()
+                updates.append(.sendAmount(_sendAmount))
+            } else {
+                let receiveAmount = calculateReceiveAmount()
+                if _receiveAmount != receiveAmount {
+                    _receiveAmount = receiveAmount
+                    updates.append(.receiveAmount(receiveAmount))
+                }
             }
+            
+            _displayPrice = displayPrice(price: _price, numraire: _displayPriceNumeraire)
+            updates.append(.displayPrice(_displayPrice))
+            updates.append(.priceEquation(priceEquation()))
             
             delegate?.swapPricingModel(self, didUpdate: updates)
         }
@@ -189,16 +194,21 @@ final class TradePricingModel {
                 _price = nil
             }
             
-            let priceEquation = priceEquation()
-            var updates: [Update] = [
-                .priceEquation(priceEquation)
-            ]
+            var updates: [Update] = []
             
-            let receiveAmount = calculateReceiveAmount()
-            if _receiveAmount != receiveAmount {
-                _receiveAmount = receiveAmount
-                updates.append(.receiveAmount(receiveAmount))
+            if isReceiveAmountEdited {
+                // Keep the text being typed, the price equation shows the effective price
+                deriveSendAmount()
+                updates.append(.sendAmount(_sendAmount))
+            } else {
+                let receiveAmount = calculateReceiveAmount()
+                if _receiveAmount != receiveAmount {
+                    _receiveAmount = receiveAmount
+                    updates.append(.receiveAmount(receiveAmount))
+                }
             }
+            
+            updates.append(.priceEquation(priceEquation()))
             
             delegate?.swapPricingModel(self, didUpdate: updates)
         }
@@ -210,6 +220,17 @@ final class TradePricingModel {
             _receiveToken
         case .receive:
             _sendToken
+        }
+    }
+    
+    // Limit order requests serialize `expected_receive_amount` with at most 8 decimals
+    var receivePrecision: Int {
+        let internalPrecision = Int(MixinToken.internalPrecision)
+        return switch source {
+        case .web3:
+            min(_receiveToken?.decimals ?? internalPrecision, internalPrecision)
+        case .mixin, .other:
+            internalPrecision
         }
     }
     
@@ -229,6 +250,9 @@ final class TradePricingModel {
     private var _displayPriceNumeraire: ExchangeRateQuote.Numeraire = .send
     private var _displayPrice: String?
     
+    // Price changes keep an edited receive amount and derive the send amount from it
+    private var isReceiveAmountEdited = false
+    
     init(source: RouteTokenSource, sendAmount: Decimal? = nil) {
         self.source = source
         self._sendAmount = sendAmount
@@ -239,17 +263,18 @@ final class TradePricingModel {
         self._displayPrice = nil
     }
     
-    func editReceiveAmount(_ amount: Decimal?, sendPrecision: Int) {
+    func editReceiveAmount(_ amount: Decimal?) {
         _receiveAmount = amount
-        if let amount, amount > 0, let price, price > 0 {
-            var quotient = amount / price
-            var rounded: Decimal = 0
-            NSDecimalRound(&rounded, &quotient, sendPrecision, .down)
-            _sendAmount = rounded
-        } else {
-            _sendAmount = nil
+        isReceiveAmountEdited = true
+        let price = _price
+        deriveSendAmount()
+        var updates: [Update] = [.sendAmount(_sendAmount)]
+        if _price != price {
+            _displayPrice = displayPrice(price: _price, numraire: _displayPriceNumeraire)
+            updates.append(.displayPrice(_displayPrice))
+            updates.append(.priceEquation(priceEquation()))
         }
-        delegate?.swapPricingModel(self, didUpdate: [.sendAmount(_sendAmount)])
+        delegate?.swapPricingModel(self, didUpdate: updates)
     }
     
     func derivePrice(
@@ -337,6 +362,7 @@ final class TradePricingModel {
         _receiveAmount = nil
         _price = nil
         _displayPrice = nil
+        isReceiveAmountEdited = false
         let updates: [Update] = [
             .receiveAmount(nil),
             .displayPrice(nil),
@@ -356,17 +382,34 @@ final class TradePricingModel {
         let receiveAmount = sendAmount * price
         return withUnsafePointer(to: receiveAmount) { receiveAmount in
             var rounded: Decimal = 0
-            switch source {
-            case .web3:
-                if let receiveToken {
-                    NSDecimalRound(&rounded, receiveAmount, receiveToken.decimals, .down)
-                } else {
-                    fallthrough
-                }
-            case .mixin, .other:
-                NSDecimalRound(&rounded, receiveAmount, Int(MixinToken.internalPrecision), .down)
-            }
+            NSDecimalRound(&rounded, receiveAmount, receivePrecision, .down)
             return rounded
+        }
+    }
+    
+    // Rounding the send amount down shifts the price, keep `_price` matching the amounts ordered
+    private func deriveSendAmount() {
+        guard
+            let receiveAmount = _receiveAmount,
+            receiveAmount > 0,
+            let price = _price,
+            price > 0
+        else {
+            _sendAmount = nil
+            return
+        }
+        let sendPrecision = switch source {
+        case .web3:
+            _sendToken?.decimals ?? Int(MixinToken.internalPrecision)
+        case .mixin, .other:
+            Int(MixinToken.internalPrecision)
+        }
+        var quotient = receiveAmount / price
+        var sendAmount: Decimal = 0
+        NSDecimalRound(&sendAmount, &quotient, sendPrecision, .down)
+        _sendAmount = sendAmount
+        if sendAmount > 0 {
+            _price = receiveAmount / sendAmount
         }
     }
     

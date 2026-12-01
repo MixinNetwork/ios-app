@@ -436,7 +436,7 @@ class TradeSpotViewController: UIViewController {
     
     @objc private func receiveAmountEditingChanged(_ sender: UITextField) {
         let amount = sender.text.flatMap { Decimal(string: $0, locale: .current) }
-        pricingModel.editReceiveAmount(amount, sendPrecision: sendTokenPrecision)
+        pricingModel.editReceiveAmount(amount)
         reloadSections()
     }
     
@@ -941,6 +941,26 @@ extension TradeSpotViewController: UICollectionViewDelegate {
 
 extension TradeSpotViewController: UITextFieldDelegate {
     
+    static func isAmountInputAllowed(
+        _ text: String,
+        decimalSeparator: String,
+        precision: Int,
+    ) -> Bool {
+        let components = text.components(separatedBy: decimalSeparator)
+        // `Decimal(string:locale:)` stops at the first non-ASCII digit and silently truncates
+        guard components.allSatisfy({ $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) else {
+            return false
+        }
+        return switch components.count {
+        case 1:
+            true
+        case 2:
+            components[1].count <= precision
+        default:
+            false
+        }
+    }
+    
     func textField(
         _ textField: UITextField,
         shouldChangeCharactersIn range: NSRange,
@@ -950,10 +970,7 @@ extension TradeSpotViewController: UITextFieldDelegate {
         if textField == amountInputCell?.sendAmountTextField {
             precision = sendTokenPrecision
         } else if textField == amountInputCell?.receiveAmountTextField {
-            precision = switch tokenSource {
-            case .web3: receiveToken?.decimals ?? Int(MixinToken.internalPrecision)
-            case .mixin, .other: Int(MixinToken.internalPrecision)
-            }
+            precision = pricingModel.receivePrecision
         } else {
             return true
         }
@@ -962,16 +979,11 @@ extension TradeSpotViewController: UITextFieldDelegate {
         if newText.isEmpty {
             return true
         }
-        let components = newText.components(separatedBy: currentDecimalSeparator)
-        guard components.allSatisfy({ $0.allSatisfy(\.isNumber) }) else { return false }
-        return switch components.count {
-        case 1:
-            true
-        case 2:
-            components[1].count <= precision
-        default:
-            false
-        }
+        return Self.isAmountInputAllowed(
+            newText,
+            decimalSeparator: currentDecimalSeparator,
+            precision: precision,
+        )
     }
     
 }

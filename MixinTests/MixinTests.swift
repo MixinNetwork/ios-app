@@ -16,37 +16,129 @@ import TIP
 
 struct MixinTests {
     
+    private static func swapToken(decimals: Int) -> BalancedSwapToken {
+        BalancedSwapToken(
+            token: SwapToken(
+                address: "",
+                assetID: UUID().uuidString.lowercased(),
+                decimals: decimals,
+                name: "Token",
+                symbol: "TKN",
+                iconURL: "",
+                category: nil,
+                chain: SwapToken.Chain(
+                    chainID: nil,
+                    name: "Chain",
+                    symbol: "CHN",
+                    icon: "",
+                ),
+            ),
+            balance: 1,
+            usdPrice: 1,
+            isMalicious: false,
+        )
+    }
+    
     @Test func limitOrderAmountEditing() {
         let model = TradePricingModel(source: .mixin)
         model.price = 3
         model.sendAmount = 2
         #expect(model.receiveAmount == 6)
-        model.editReceiveAmount(1, sendPrecision: 8)
+        model.editReceiveAmount(1)
+        let sendAmount = Decimal(string: "0.33333333", locale: .enUSPOSIX)!
         #expect(model.receiveAmount == 1)
-        #expect(model.sendAmount == Decimal(string: "0.33333333", locale: .enUSPOSIX))
-        #expect(model.price == 3)
+        #expect(model.sendAmount == sendAmount)
+        #expect(model.price == 1 / sendAmount)
         model.displayPrice = "2"
-        #expect(model.receiveAmount == Decimal(string: "0.66666666", locale: .enUSPOSIX))
+        #expect(model.receiveAmount == 1)
+        #expect(model.sendAmount == 0.5)
         model.displayPriceNumeraire = .receive
         model.displayPrice = "4"
-        model.editReceiveAmount(2, sendPrecision: 8)
+        #expect(model.sendAmount == 4)
+        model.editReceiveAmount(2)
         #expect(model.sendAmount == 8)
         #expect(model.price == 0.25)
-        model.editReceiveAmount(nil, sendPrecision: 8)
+        model.sendAmount = 2
+        #expect(model.receiveAmount == 0.5)
+        model.displayPrice = "2"
+        #expect(model.sendAmount == 2)
+        #expect(model.receiveAmount == 1)
+        model.editReceiveAmount(nil)
         #expect(model.sendAmount == nil)
         #expect(model.receiveAmount == nil)
     }
     
-    @Test func limitOrderReceivePrecision() {
+    @Test @MainActor func limitOrderReceiveAmountMatchesRequestPrecision() {
         let model = TradePricingModel(source: .web3)
+        model.sendToken = Self.swapToken(decimals: 18)
+        model.receiveToken = Self.swapToken(decimals: 18)
+        model.price = 1
+        #expect(model.receivePrecision == 8)
+        #expect(
+            !TradeSpotViewController.isAmountInputAllowed(
+                "0.000000001",
+                decimalSeparator: ".",
+                precision: model.receivePrecision,
+            )
+        )
+        #expect(
+            TradeSpotViewController.isAmountInputAllowed(
+                "0.00000001",
+                decimalSeparator: ".",
+                precision: model.receivePrecision,
+            )
+        )
+        model.sendAmount = Decimal(string: "0.000000009", locale: .enUSPOSIX)
+        #expect(model.receiveAmount == 0)
+        model.sendAmount = Decimal(string: "0.000000019", locale: .enUSPOSIX)
+        let receiveAmount = Decimal(string: "0.00000001", locale: .enUSPOSIX)!
+        #expect(model.receiveAmount == receiveAmount)
+        #expect(TokenAmountFormatter.string(from: receiveAmount) == "0.00000001")
+        model.receiveToken = Self.swapToken(decimals: 6)
+        #expect(model.receivePrecision == 6)
+    }
+    
+    @Test func limitOrderEffectivePriceAfterRounding() {
+        let model = TradePricingModel(source: .web3)
+        model.sendToken = Self.swapToken(decimals: 6)
+        model.receiveToken = Self.swapToken(decimals: 6)
         model.price = 2
-        model.editReceiveAmount(0.000001, sendPrecision: 6)
-        #expect(model.sendAmount == 0)
-        model.editReceiveAmount(0.000001, sendPrecision: 18)
-        #expect(model.sendAmount == 0.0000005)
-        model.displayPrice = "0"
-        model.editReceiveAmount(1, sendPrecision: 18)
+        let receiveAmount = Decimal(string: "0.000003", locale: .enUSPOSIX)!
+        model.editReceiveAmount(receiveAmount)
+        #expect(model.sendAmount == Decimal(string: "0.000001", locale: .enUSPOSIX))
+        #expect(model.price == 3)
+        #expect(model.displayPrice == "3")
+        model.displayPrice = "2"
+        #expect(model.displayPrice == "2")
+        #expect(model.receiveAmount == receiveAmount)
+        #expect(model.sendAmount == Decimal(string: "0.000001", locale: .enUSPOSIX))
+        #expect(model.price == 3)
+    }
+    
+    @Test func limitOrderReceiveAmountKeptUntilPriceIsValid() {
+        let model = TradePricingModel(source: .mixin)
+        model.editReceiveAmount(5)
         #expect(model.sendAmount == nil)
+        model.displayPrice = "0"
+        #expect(model.receiveAmount == 5)
+        #expect(model.sendAmount == nil)
+        model.displayPrice = "2"
+        #expect(model.receiveAmount == 5)
+        #expect(model.sendAmount == 2.5)
+        model.price = 4
+        #expect(model.receiveAmount == 5)
+        #expect(model.sendAmount == 1.25)
+    }
+    
+    @Test @MainActor func amountInputRejectsNonASCIIDigits() {
+        let isAllowed = TradeSpotViewController.isAmountInputAllowed(_:decimalSeparator:precision:)
+        #expect(!isAllowed("1٢", ".", 8))
+        #expect(!isAllowed("١", ".", 8))
+        #expect(!isAllowed("1.5x", ".", 8))
+        #expect(!isAllowed("1.2.3", ".", 8))
+        #expect(!isAllowed("1.123456789", ".", 8))
+        #expect(isAllowed("12.34", ".", 8))
+        #expect(isAllowed("12,34", ",", 8))
     }
     
     @Test func testP2PKHDerivation() throws {

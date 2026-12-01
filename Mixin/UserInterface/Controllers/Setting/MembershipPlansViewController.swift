@@ -307,6 +307,7 @@ extension MembershipPlansViewController: UICollectionViewDataSource {
         case .benefits:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.membership_benefit, for: indexPath)!
             let benefit = selectedBenefits[indexPath.item]
+            cell.imageView.tintColor = R.color.text()
             cell.imageView.image = benefit.icon
             cell.titleLabel.text = benefit.title
             cell.descriptionLabel.attributedText = benefit.description
@@ -444,6 +445,14 @@ extension MembershipPlansViewController {
         static func benefits(detail: SafeMembership.PlanDetail) -> [Benefit] {
             var benefits = [
                 Benefit(
+                    icon: R.image.membership_benefit_card()!,
+                    title: R.string.localizable.member_title_mixin_card(),
+                    description: detail.plan == .basic
+                        ? R.string.localizable.membership_benefit_mixin_card_platinum()
+                        : R.string.localizable.membership_benefit_mixin_card_signature(),
+                    highlights: [],
+                ),
+                Benefit(
                     icon: R.image.membership_benefit_safe()!,
                     title: .mixinSafe,
                     description: R.string.localizable.membership_benefit_create_safe(detail.accountQuota),
@@ -489,6 +498,14 @@ extension MembershipPlansViewController {
                         title: R.string.localizable.free_recovery_service(),
                         description: R.string.localizable.membership_benefit_free_recovery_service(),
                         highlights: []
+                    )
+                )
+                benefits.append(
+                    Benefit(
+                        icon: R.image.membership_benefit_inheritance()!,
+                        title: R.string.localizable.free_inheritance_service(),
+                        description: R.string.localizable.membership_benefit_free_inheritance_service(),
+                        highlights: [],
                     )
                 )
             }

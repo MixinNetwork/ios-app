@@ -751,6 +751,7 @@
 "forward" = "Переслать";
 "fourth_pin_confirm_hint" = "Да, есть четвертое подтверждение PIN-кода, и я обещаю, что оно будет последним, чтобы убедиться, что вы запомнили свой PIN-код. PIN-код невозможно восстановить, если он утерян.";
 "free" = "БЕСПЛАТНО";
+"free_inheritance_service" = "Бесплатная служба наследования";
 "free_recovery_service" = "Бесплатная служба восстановления";
 "free_transfers_between_wallets_description" = "Бесплатные переводы между кошельками в течение ограниченного времени.";
 "free_transfers_between_wallets_title" = "Бесплатные переводы между кошельками";
@@ -966,11 +967,15 @@
 "max_removable" = "Максимально можно уменьшить на %@";
 "maximum_deposit" = "Максимальный депозит";
 "media" = "Медиа";
+"member_title_mixin_card" = "Mixin Card";
 "membership_advance" = "Дополнительно";
 "membership_advance_description" = "Используйте несколько ключей на нескольких устройствах, чтобы избежать единой точки сбоя и получить децентрализованную службу восстановления в случае потери ключа.";
 "membership_benefit_create_safe" = "Создать %d Mixin Safe.";
+"membership_benefit_free_inheritance_service" = "Воспользуйтесь службой наследования бесплатно.";
 "membership_benefit_free_recovery_service" = "Воспользуйтесь службой восстановления бесплатно.";
 "membership_benefit_get_stars" = "Получите звезды %d Mixin.";
+"membership_benefit_mixin_card_platinum" = "Бесплатная кредитная карта Visa Platinum";
+"membership_benefit_mixin_card_signature" = "Бесплатная кредитная карта Visa Signature";
 "membership_benefit_paid_recovery_service" = "Заплатите %d Mixin Stars, чтобы воспользоваться услугой восстановления.";
 "membership_benefit_safe_members" = "%1$d участников на один Mixin Safe, всего %2$d участников.";
 "membership_elite" = "Расширение";
@@ -978,6 +983,9 @@
 "membership_plan" = "План";
 "membership_prosperity" = "Процветание";
 "membership_prosperity_description" = "Профессиональные крипторешения с круглосуточной поддержкой, лучше всего подходят для семейных офисов, крупных корпораций и финансовых учреждений.";
+"membership_renew_option_apple_pay_or_card_desc" = "Используйте Apple Pay, кредитную или дебетовую карту, чтобы продлить план.";
+"membership_renew_option_crypto" = "Криптовалюта";
+"membership_renew_option_crypto_desc" = "Используйте USDT, USDC или другую криптовалюту, чтобы продлить план.";
 "memo" = "Памятка";
 "memo_placeholder" = "Введите памятку. Если его нет, просто нажмите «Далее».";
 "message_e2ee" = "Сообщения в этом чате полностью зашифрованы. Нажмите, чтобы узнать больше.";

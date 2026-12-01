@@ -16,6 +16,17 @@ import TIP
 
 struct MixinTests {
     
+    @Test @MainActor func membershipRenewalButtons() throws {
+        let nib = UINib(nibName: "MembershipCell", bundle: Bundle(for: MembershipCell.self))
+        let cell = try #require(nib.instantiate(withOwner: nil).first as? MembershipCell)
+        let day: TimeInterval = 24 * 60 * 60
+        for (remaining, renew, view) in [(14 * day, true, true), (-day, true, false), (15 * day, false, true)] {
+            cell.load(plan: .elite, expiredAt: Date(timeIntervalSinceNow: remaining))
+            #expect(cell.renewPlanButton.isHidden == !renew)
+            #expect(cell.viewPlanButton.isHidden == !view)
+        }
+    }
+    
     @Test func testP2PKHDerivation() throws {
         let seed = Data(hexEncodedString: "67f93560761e20617de26e0cb84f7234aaf373ed2e66295c3d7397e6d7ebe882ea396d5d293808b0defd7edd2babd4c091ad942e6a9351e6d075a29d4df872af")!
         let key = try ExtendedKey(seed: seed, curve: .secp256k1)

@@ -751,6 +751,7 @@
 "forward" = "Forward";
 "fourth_pin_confirm_hint" = "Yes, there is a fourth PIN confirmation, and I promise it's the last one to ensure you have remembered your PIN. The PIN is unrecoverable if lost.";
 "free" = "FREE";
+"free_inheritance_service" = "Free Inheritance Service";
 "free_recovery_service" = "Free Recovery Service";
 "free_transfers_between_wallets_description" = "Free transfers between wallets, for a limited time.";
 "free_transfers_between_wallets_title" = "Free transfers between wallets";
@@ -966,11 +967,15 @@
 "max_removable" = "Max removable %@";
 "maximum_deposit" = "Maximum Deposit";
 "media" = "Media";
+"member_title_mixin_card" = "Mixin Card";
 "membership_advance" = "Advance";
 "membership_advance_description" = "Use multiple keys on multiple devices to avoid single point of failure, and get decentralized recovery service in case of key loss.";
 "membership_benefit_create_safe" = "Create %d Safes.";
+"membership_benefit_free_inheritance_service" = "Use the inheritance service for free";
 "membership_benefit_free_recovery_service" = "Use the recovery service for free.";
 "membership_benefit_get_stars" = "Get %d Mixin Stars.";
+"membership_benefit_mixin_card_platinum" = "Free Visa Platinum credit card";
+"membership_benefit_mixin_card_signature" = "Free Visa Signature credit card";
 "membership_benefit_paid_recovery_service" = "Pay %d Mixin Stars to use the recovery service.";
 "membership_benefit_safe_members" = "%1$d members per Safe, %2$d members in total.";
 "membership_elite" = "Expansion";
@@ -978,6 +983,9 @@
 "membership_plan" = "Plan";
 "membership_prosperity" = "Prosperity";
 "membership_prosperity_description" = "Professional crypto solutions with 24/7 support, best for family offices, large corporations and financial institutions.";
+"membership_renew_option_apple_pay_or_card_desc" = "Use Apple Pay, credit or debit card to renew your plan.";
+"membership_renew_option_crypto" = "Crypto";
+"membership_renew_option_crypto_desc" = "Use USDT, USDC, or other crypto to renew your plan.";
 "memo" = "Memo";
 "memo_placeholder" = "Enter the Memo. If there isn’t one, just tap “Next”.";
 "message_e2ee" = "Messages in this conversation are end-to-end encrypted. Tap for more info.";

@@ -983,7 +983,9 @@
 "membership_plan" = "計画";
 "membership_prosperity" = "繁栄";
 "membership_prosperity_description" = "ファミリーオフィス、大企業、金融機関に最適な、年中無休のサポートを提供するプロフェッショナルな暗号ソリューション。";
+"membership_renew_option_apple_pay_or_card_desc" = "Apple Pay、クレジットカードまたはデビットカードでプランを更新します。";
 "membership_renew_option_crypto" = "仮想通貨";
+"membership_renew_option_crypto_desc" = "USDT、USDC、またはその他の仮想通貨でプランを更新します。";
 "memo" = "メモ";
 "memo_placeholder" = "メモを入力します。存在しない場合は、「次へ」をタップしてください。";
 "message_e2ee" = "チャットルームでのメッセージはE2Eで暗号化されています。詳細はタップしてください。";

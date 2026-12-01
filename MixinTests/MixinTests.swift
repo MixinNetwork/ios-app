@@ -16,6 +16,39 @@ import TIP
 
 struct MixinTests {
     
+    @Test func limitOrderAmountEditing() {
+        let model = TradePricingModel(source: .mixin)
+        model.price = 3
+        model.sendAmount = 2
+        #expect(model.receiveAmount == 6)
+        model.editReceiveAmount(1, sendPrecision: 8)
+        #expect(model.receiveAmount == 1)
+        #expect(model.sendAmount == Decimal(string: "0.33333333", locale: .enUSPOSIX))
+        #expect(model.price == 3)
+        model.displayPrice = "2"
+        #expect(model.receiveAmount == Decimal(string: "0.66666666", locale: .enUSPOSIX))
+        model.displayPriceNumeraire = .receive
+        model.displayPrice = "4"
+        model.editReceiveAmount(2, sendPrecision: 8)
+        #expect(model.sendAmount == 8)
+        #expect(model.price == 0.25)
+        model.editReceiveAmount(nil, sendPrecision: 8)
+        #expect(model.sendAmount == nil)
+        #expect(model.receiveAmount == nil)
+    }
+    
+    @Test func limitOrderReceivePrecision() {
+        let model = TradePricingModel(source: .web3)
+        model.price = 2
+        model.editReceiveAmount(0.000001, sendPrecision: 6)
+        #expect(model.sendAmount == 0)
+        model.editReceiveAmount(0.000001, sendPrecision: 18)
+        #expect(model.sendAmount == 0.0000005)
+        model.displayPrice = "0"
+        model.editReceiveAmount(1, sendPrecision: 18)
+        #expect(model.sendAmount == nil)
+    }
+    
     @Test func testP2PKHDerivation() throws {
         let seed = Data(hexEncodedString: "67f93560761e20617de26e0cb84f7234aaf373ed2e66295c3d7397e6d7ebe882ea396d5d293808b0defd7edd2babd4c091ad942e6a9351e6d075a29d4df872af")!
         let key = try ExtendedKey(seed: seed, curve: .secp256k1)

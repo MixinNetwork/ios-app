@@ -434,6 +434,12 @@ class TradeSpotViewController: UIViewController {
         startQuoteRequesterIfAvailable()
     }
     
+    @objc private func receiveAmountEditingChanged(_ sender: UITextField) {
+        let amount = sender.text.flatMap { Decimal(string: $0, locale: .current) }
+        pricingModel.editReceiveAmount(amount, sendPrecision: sendTokenPrecision)
+        reloadSections()
+    }
+    
     @objc func changeSendToken(_ sender: Any) {
         
     }
@@ -715,6 +721,16 @@ extension TradeSpotViewController {
                     for: .editingChanged
                 )
                 cell.sendAmountTextField.delegate = self
+                if mode == .advanced {
+                    let field = cell.receiveAmountTextField!
+                    field.isUserInteractionEnabled = true
+                    field.keyboardType = .decimalPad
+                    field.delegate = self
+                    field.addTarget(self, action: #selector(receiveAmountEditingChanged(_:)), for: .editingChanged)
+                    let accessory = TradeInputAccessoryView(frame: inputAccessoryView.frame)
+                    accessory.onDone = { [weak field] in field?.resignFirstResponder() }
+                    field.inputAccessoryView = accessory
+                }
                 cell.sendTokenButton.addTarget(
                     self,
                     action: #selector(changeSendToken(_:)),
@@ -930,7 +946,15 @@ extension TradeSpotViewController: UITextFieldDelegate {
         shouldChangeCharactersIn range: NSRange,
         replacementString string: String
     ) -> Bool {
-        guard textField == amountInputCell?.sendAmountTextField else {
+        let precision: Int
+        if textField == amountInputCell?.sendAmountTextField {
+            precision = sendTokenPrecision
+        } else if textField == amountInputCell?.receiveAmountTextField {
+            precision = switch tokenSource {
+            case .web3: receiveToken?.decimals ?? Int(MixinToken.internalPrecision)
+            case .mixin, .other: Int(MixinToken.internalPrecision)
+            }
+        } else {
             return true
         }
         let newText = ((textField.text ?? "") as NSString)
@@ -939,11 +963,12 @@ extension TradeSpotViewController: UITextFieldDelegate {
             return true
         }
         let components = newText.components(separatedBy: currentDecimalSeparator)
+        guard components.allSatisfy({ $0.allSatisfy(\.isNumber) }) else { return false }
         return switch components.count {
         case 1:
             true
         case 2:
-            components[1].count <= sendTokenPrecision
+            components[1].count <= precision
         default:
             false
         }
@@ -956,6 +981,8 @@ extension TradeSpotViewController: TradePricingModel.Delegate {
     func swapPricingModel(_ model: TradePricingModel, didUpdate updates: [TradePricingModel.Update]) {
         for update in updates {
             switch update {
+            case .sendAmount(let amount):
+                amountInputCell?.updateSendAmountTextField(amount: amount)
             case .receiveAmount(let amount):
                 amountInputCell?.updateReceiveAmountTextField(amount: amount)
             case .displayPrice(let text):
@@ -985,7 +1012,7 @@ extension TradeSpotViewController: TradePricingModel.Delegate {
                     reviewButton.isEnabled = false
                 } else {
                     reviewButton.setTitle(R.string.localizable.review(), for: .normal)
-                    reviewButton.isEnabled = model.receiveAmount != nil
+                    reviewButton.isEnabled = sendAmount > 0 && (model.receiveAmount ?? 0) > 0
                 }
             } else {
                 reviewButton.setTitle(R.string.localizable.review(), for: .normal)

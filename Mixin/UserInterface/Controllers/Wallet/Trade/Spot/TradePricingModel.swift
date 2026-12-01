@@ -4,6 +4,7 @@ import MixinServices
 final class TradePricingModel {
     
     enum Update {
+        case sendAmount(Decimal?)
         case receiveAmount(Decimal?)
         case displayPrice(String?)
         case priceToken(BalancedSwapToken?)
@@ -173,6 +174,7 @@ final class TradePricingModel {
             _displayPrice
         }
         set {
+            _displayPrice = newValue
             if let newValue,
                let price = Decimal(string: newValue, locale: .current),
                price != 0
@@ -235,6 +237,19 @@ final class TradePricingModel {
         self._receiveToken = nil
         self._price = nil
         self._displayPrice = nil
+    }
+    
+    func editReceiveAmount(_ amount: Decimal?, sendPrecision: Int) {
+        _receiveAmount = amount
+        if let amount, amount > 0, let price, price > 0 {
+            var quotient = amount / price
+            var rounded: Decimal = 0
+            NSDecimalRound(&rounded, &quotient, sendPrecision, .down)
+            _sendAmount = rounded
+        } else {
+            _sendAmount = nil
+        }
+        delegate?.swapPricingModel(self, didUpdate: [.sendAmount(_sendAmount)])
     }
     
     func derivePrice(

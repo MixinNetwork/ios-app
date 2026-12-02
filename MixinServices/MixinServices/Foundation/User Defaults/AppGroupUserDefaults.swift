@@ -146,6 +146,9 @@ extension AppGroupUserDefaults {
     @Default(namespace: nil, key: "account_verification_intent", defaultValue: nil)
     public static var accountVerificationIntent: Int?
     
+    @Default(namespace: nil, key: "pending_apps_flyer_deeplink", defaultValue: nil)
+    public static var pendingAppsFlyerDeeplink: String?
+    
     @Default(namespace: nil, key: "apps_flyer_ref_code", defaultValue: nil)
     public static var appsFlyerReferralCode: String?
     

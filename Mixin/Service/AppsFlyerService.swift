@@ -68,6 +68,12 @@ final class AppsFlyerService: NSObject {
             }
             do {
                 try await AppsFlyerLib.shared().start()
+                if let deeplink = AppGroupUserDefaults.pendingAppsFlyerDeeplink {
+                    AppGroupUserDefaults.pendingAppsFlyerDeeplink = nil
+                    if let url = URL(string: deeplink), url.host?.lowercased() == oneLinkHost {
+                        AppsFlyerLib.shared().handleUniversalLink(url)
+                    }
+                }
             } catch {
                 let nsError = error as NSError
                 if nsError.domain == "com.appsflyer.sdk.event" && nsError.code == 10 {
@@ -117,18 +123,29 @@ final class AppsFlyerService: NSObject {
         guard url.host?.lowercased() == oneLinkHost else {
             return false
         }
-        AppsFlyerLib.shared().handleOpen(url, options: nil)
-        return true
+        if hasConfigured {
+            AppsFlyerLib.shared().handleOpen(url, options: nil)
+            return true
+        } else {
+            AppGroupUserDefaults.pendingAppsFlyerDeeplink = url.absoluteString
+            return true
+        }
     }
     
     // A nil result lets the scene route activities that do not belong to AppsFlyer.
     func handleUserActivity(_ userActivity: NSUserActivity) -> Bool? {
         if userActivity.activityType == NSUserActivityTypeBrowsingWeb,
-           userActivity.webpageURL?.host?.lowercased() == oneLinkHost
+           let url = userActivity.webpageURL,
+           url.host?.lowercased() == oneLinkHost
         {
-            AppsFlyerLib.shared().continue(userActivity, restorationHandler: nil)
+            if hasConfigured {
+                return AppsFlyerLib.shared().continue(userActivity, restorationHandler: nil)
+            } else {
+                AppGroupUserDefaults.pendingAppsFlyerDeeplink = url.absoluteString
+                return true
+            }
         } else {
-            nil
+            return nil
         }
     }
     

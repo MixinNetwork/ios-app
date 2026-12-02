@@ -1852,6 +1852,10 @@
 		C0DE00101600000000000002 /* PerpsPositionValueTextField.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00101600000000000001 /* PerpsPositionValueTextField.swift */; };
 		C0DE11030000000000000002 /* PerpsProCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE11030000000000000001 /* PerpsProCell.swift */; };
 		C764FAFA5AF64A85A5824F01 /* PopupAlertViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C764FAFA5AF64A85A5824F02 /* PopupAlertViewController.swift */; };
+		D0CA00010000000000000002 /* CandleChartViewportState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA00010000000000000001 /* CandleChartViewportState.swift */; };
+		D0CA00010000000000000004 /* PriceRangeAnimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA00010000000000000003 /* PriceRangeAnimator.swift */; };
+		D0CA00010000000000000006 /* CandleChartGestureRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA00010000000000000005 /* CandleChartGestureRecognizer.swift */; };
+		D0CA00010000000000000008 /* CandlePriceFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA00010000000000000007 /* CandlePriceFormatter.swift */; };
 		D3769BAA3010000000000001 /* ShareCardImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3769BAA3010000000000002 /* ShareCardImage.swift */; };
 		DF03C88B1FF3A58C00C1ED6B /* GroupInviteCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF03C88A1FF3A58C00C1ED6B /* GroupInviteCell.swift */; };
 		DF03C88D1FF4D9A100C1ED6B /* RegenerateGroupIconJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF03C88C1FF4D9A100C1ED6B /* RegenerateGroupIconJob.swift */; };
@@ -3933,6 +3937,10 @@
 		C0DE11030000000000000001 /* PerpsProCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerpsProCell.swift; sourceTree = "<group>"; };
 		C764FAFA5AF64A85A5824F02 /* PopupAlertViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PopupAlertViewController.swift; sourceTree = "<group>"; };
 		C7FEF05A2A554FAC90DA5985 /* StickersEditingCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StickersEditingCell.xib; sourceTree = "<group>"; };
+		D0CA00010000000000000001 /* CandleChartViewportState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CandleChartViewportState.swift; sourceTree = "<group>"; };
+		D0CA00010000000000000003 /* PriceRangeAnimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PriceRangeAnimator.swift; sourceTree = "<group>"; };
+		D0CA00010000000000000005 /* CandleChartGestureRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CandleChartGestureRecognizer.swift; sourceTree = "<group>"; };
+		D0CA00010000000000000007 /* CandlePriceFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CandlePriceFormatter.swift; sourceTree = "<group>"; };
 		D0F5AB57642D4A2184DC1DFC /* ModernSegmentCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModernSegmentCell.swift; sourceTree = "<group>"; };
 		D3769BAA3010000000000002 /* ShareCardImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareCardImage.swift; sourceTree = "<group>"; };
 		DF03C88A1FF3A58C00C1ED6B /* GroupInviteCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupInviteCell.swift; sourceTree = "<group>"; };
@@ -5057,6 +5065,10 @@
 				94073A09305910B9004767E3 /* PerpPositionAdjustmentIntroductionCell.swift */,
 				940739AA3057D81F004767E3 /* PerpPositionAdjustmentSelectorViewController.swift */,
 				941C768B2F5F1FA0005B70A9 /* CandlestickChartView.swift */,
+				D0CA00010000000000000001 /* CandleChartViewportState.swift */,
+				D0CA00010000000000000003 /* PriceRangeAnimator.swift */,
+				D0CA00010000000000000005 /* CandleChartGestureRecognizer.swift */,
+				D0CA00010000000000000007 /* CandlePriceFormatter.swift */,
 				940FC5212F5031D7000C4260 /* PerpetualMarketPriceCell.xib */,
 				940FC5202F5031D7000C4260 /* PerpetualMarketPriceCell.swift */,
 				940CA18F2F59593500914435 /* PerpetualMarketInfoCell.xib */,
@@ -9009,6 +9021,10 @@
 				7B04142B240FA09F00BE8D73 /* LocationCell.swift in Sources */,
 				949114BF2F0B9C7300B16A16 /* SyncWeb3OutputJob.swift in Sources */,
 				941C768C2F5F1FA5005B70A9 /* CandlestickChartView.swift in Sources */,
+				D0CA00010000000000000002 /* CandleChartViewportState.swift in Sources */,
+				D0CA00010000000000000004 /* PriceRangeAnimator.swift in Sources */,
+				D0CA00010000000000000006 /* CandleChartGestureRecognizer.swift in Sources */,
+				D0CA00010000000000000008 /* CandlePriceFormatter.swift in Sources */,
 				7B869C72202D7FC8009930BA /* NumberPadButton.swift in Sources */,
 				94FCC9182FD6889900AA6AA7 /* MixinTokensViewController.swift in Sources */,
 				DF03C88B1FF3A58C00C1ED6B /* GroupInviteCell.swift in Sources */,

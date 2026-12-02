@@ -139,11 +139,13 @@ final class OnboardingViewController: UIViewController {
     }
     
     @IBAction func signUp(_ sender: Any) {
+        AppsFlyerService.shared.configure()
         let intro = CreateAccountIntroductionViewController(signUpSource: "landing")
         present(intro, animated: true)
     }
     
     @IBAction func signIn(_ sender: Any) {
+        AppsFlyerService.shared.configure()
         let methods = SignInMethodSelectorViewController()
         navigationController?.pushViewController(methods, animated: true)
         Logger.login.info(category: "Onboarding", message: "Sign in")

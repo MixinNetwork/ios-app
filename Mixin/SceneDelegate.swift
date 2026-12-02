@@ -1,5 +1,4 @@
 import UIKit
-import AppsFlyerLib
 import MixinServices
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
@@ -392,8 +391,7 @@ extension SceneDelegate {
     
     @discardableResult
     private func handleURL(_ url: URL, from source: UrlWindow.Source) -> Bool {
-        if url.host?.lowercased() == "mixin.onelink.me" {
-            AppsFlyerLib.shared().handleOpen(url, options: nil)
+        if AppsFlyerService.shared.handleURL(url) {
             return true
         }
         guard LoginManager.shared.isLoggedIn else {
@@ -409,10 +407,8 @@ extension SceneDelegate {
     
     @discardableResult
     private func handleUserActivity(_ userActivity: NSUserActivity) -> Bool {
-        if userActivity.activityType == NSUserActivityTypeBrowsingWeb,
-           userActivity.webpageURL?.host?.lowercased() == "mixin.onelink.me"
-        {
-            return AppsFlyerLib.shared().continue(userActivity, restorationHandler: nil)
+        if let handled = AppsFlyerService.shared.handleUserActivity(userActivity) {
+            return handled
         }
         guard LoginManager.shared.isLoggedIn else {
             return false

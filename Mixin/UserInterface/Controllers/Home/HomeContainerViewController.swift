@@ -97,7 +97,7 @@ final class HomeContainerViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(presentAppsFlyerReferralCodeIfNeeded),
-            name: AppDelegate.didResolveDeepLinkNotification,
+            name: AppsFlyerService.didResolveDeepLinkNotification,
             object: nil
         )
         sessionReporter.reportIfOutdated()
@@ -196,12 +196,7 @@ final class HomeContainerViewController: UIViewController {
         guard !isCheckingAppsFlyerReferral else {
             return
         }
-        guard let code = AppGroupUserDefaults.appsFlyerReferralCode, !code.isEmpty else {
-            return
-        }
-        if let savedAt = AppGroupUserDefaults.appsFlyerReferralCodeSavedAt, -savedAt.timeIntervalSinceNow > 7 * .day {
-            AppGroupUserDefaults.appsFlyerReferralCode = nil
-            AppGroupUserDefaults.appsFlyerReferralCodeSavedAt = nil
+        guard let code = AppsFlyerService.shared.pendingReferralCode() else {
             return
         }
         isCheckingAppsFlyerReferral = true
@@ -213,8 +208,7 @@ final class HomeContainerViewController: UIViewController {
             switch result {
             case let .success(referral):
                 if referral.hasBeenInvited {
-                    AppGroupUserDefaults.appsFlyerReferralCode = nil
-                    AppGroupUserDefaults.appsFlyerReferralCodeSavedAt = nil
+                    AppsFlyerService.shared.clearPendingReferralCode()
                 } else if self.isViewLoaded, self.view.window != nil, self.presentedViewController == nil {
                     let input = InputReferralCodeViewController(code: code, source: .deeplink)
                     self.present(input, animated: true)

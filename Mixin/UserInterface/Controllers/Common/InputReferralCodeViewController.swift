@@ -123,8 +123,7 @@ final class InputReferralCodeViewController: UIViewController {
         }
         errorDescriptionLabel.isHidden = true
         isBusy = true
-        AppGroupUserDefaults.appsFlyerReferralCode = nil
-        AppGroupUserDefaults.appsFlyerReferralCodeSavedAt = nil
+        AppsFlyerService.shared.clearPendingReferralCode()
         Task { [weak self] in
             do {
                 let info = try await ReferralAPI.referralCodeInfo(code: code)
@@ -169,8 +168,7 @@ final class InputReferralCodeViewController: UIViewController {
     
     @IBAction func close(_ sender: Any) {
         presentingViewController?.dismiss(animated: true)
-        AppGroupUserDefaults.appsFlyerReferralCode = nil
-        AppGroupUserDefaults.appsFlyerReferralCodeSavedAt = nil
+        AppsFlyerService.shared.clearPendingReferralCode()
     }
     
     @objc private func detectCode() {

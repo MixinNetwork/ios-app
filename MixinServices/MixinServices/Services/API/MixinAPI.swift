@@ -65,12 +65,13 @@ extension MixinAPI {
             throw MixinAPIError.invalidPath
         }
         return try await withCheckedThrowingContinuation { continuation in
-            request(makeRequest: { (session) -> DataRequest in
+            request(makeRequest: { (session, interceptor) -> DataRequest in
                 session.request(
                     url,
                     method: method,
                     parameters: parameters,
                     encoder: JSONParameterEncoder.default,
+                    interceptor: interceptor,
                     requestModifier: { options.apply(to: &$0) },
                 )
             }, options: options, isAsync: true, queue: queue, completion: { result in
@@ -95,12 +96,13 @@ extension MixinAPI {
             }
             return nil
         }
-        return request(makeRequest: { (session) -> DataRequest in
+        return request(makeRequest: { (session, interceptor) -> DataRequest in
             session.request(
                 url,
                 method: method,
                 parameters: parameters,
                 encoder: JSONParameterEncoder.default,
+                interceptor: interceptor,
                 requestModifier: { options.apply(to: &$0) },
             )
         }, options: options, isAsync: true, queue: queue, completion: completion)
@@ -119,12 +121,13 @@ extension MixinAPI {
             throw MixinAPIError.invalidPath
         }
         return try await withCheckedThrowingContinuation { continuation in
-            request(makeRequest: { (session) -> DataRequest in
+            request(makeRequest: { (session, interceptor) -> DataRequest in
                 session.request(
                     url,
                     method: method,
                     parameters: parameters,
                     encoding: JSONEncoding.default,
+                    interceptor: interceptor,
                     requestModifier: { options.apply(to: &$0) },
                 )
             }, options: options, isAsync: true, queue: queue, completion: { result in
@@ -149,12 +152,13 @@ extension MixinAPI {
             }
             return nil
         }
-        return request(makeRequest: { (session) -> DataRequest in
+        return request(makeRequest: { (session, interceptor) -> DataRequest in
             session.request(
                 url,
                 method: method,
                 parameters: parameters,
                 encoding: JSONEncoding.default,
+                interceptor: interceptor,
                 requestModifier: { options.apply(to: &$0) },
             )
         }, options: options, isAsync: true, queue: queue, completion: completion)
@@ -170,8 +174,14 @@ extension MixinAPI {
         guard let url = url(with: path) else {
             return .failure(.invalidPath)
         }
-        return request(makeRequest: { (session) -> DataRequest in
-            session.request(url, method: method, parameters: parameters, encoder: JSONParameterEncoder.default) { (request) in
+        return request(makeRequest: { (session, interceptor) -> DataRequest in
+            session.request(
+                url,
+                method: method,
+                parameters: parameters,
+                encoder: JSONParameterEncoder.default,
+                interceptor: interceptor,
+            ) { (request) in
                 request.timeoutInterval = requestTimeout
             }
         }, debugDescription: path)
@@ -187,8 +197,14 @@ extension MixinAPI {
         guard let url = url(with: path) else {
             return .failure(.invalidPath)
         }
-        return request(makeRequest: { (session) -> DataRequest in
-            session.request(url, method: method, parameters: parameters, encoding: JSONEncoding.default) { (request) in
+        return request(makeRequest: { (session, interceptor) -> DataRequest in
+            session.request(
+                url,
+                method: method,
+                parameters: parameters,
+                encoding: JSONEncoding.default,
+                interceptor: interceptor,
+            ) { (request) in
                 request.timeoutInterval = requestTimeout
             }
         }, debugDescription: path)
@@ -211,9 +227,8 @@ extension MixinAPI {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 10
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let tokenInterceptor = AccessTokenInterceptor()
         let redirector = Redirector(behavior: .doNotFollow)
-        let session = Alamofire.Session(configuration: config, interceptor: tokenInterceptor, redirectHandler: redirector)
+        let session = Alamofire.Session(configuration: config, redirectHandler: redirector)
         return session
     }()
     
@@ -223,7 +238,7 @@ extension MixinAPI {
     }
     
     private static func request<Response>(
-        makeRequest: @escaping (Alamofire.Session) -> DataRequest,
+        makeRequest: @escaping (Alamofire.Session, AccessTokenInterceptor) -> DataRequest,
         debugDescription: String
     ) -> MixinAPI.Result<Response> {
         let semaphore = DispatchSemaphore(value: 0)
@@ -246,7 +261,7 @@ extension MixinAPI {
     
     @discardableResult
     private static func request<Response>(
-        makeRequest: @escaping (Alamofire.Session) -> DataRequest,
+        makeRequest: @escaping (Alamofire.Session, AccessTokenInterceptor) -> DataRequest,
         options: Options,
         isAsync: Bool,
         queue: DispatchQueue = .main,
@@ -271,7 +286,13 @@ extension MixinAPI {
                 ]
                 Logger.general.info(category: "MixinAPI", message: "Request signing timeout", userInfo: info)
                 if !options.contains(.disableRetryOnRequestSigningTimeout) {
-                    request(makeRequest: makeRequest, options: options, isAsync: isAsync, completion: completion)
+                    request(
+                        makeRequest: makeRequest,
+                        options: options,
+                        isAsync: isAsync,
+                        queue: queue,
+                        completion: completion,
+                    )
                 } else {
                     completion(.failure(.requestSigningTimeout))
                 }
@@ -291,7 +312,7 @@ extension MixinAPI {
             }
         }
         
-        return makeRequest(session)
+        return makeRequest(session, AccessTokenInterceptor(requestTime: requestTime))
             .validate(statusCode: 200...299)
             .responseData(queue: queue, completionHandler: { (response) in
                 let requestId = response.request?.value(forHTTPHeaderField: "x-request-id") ?? ""

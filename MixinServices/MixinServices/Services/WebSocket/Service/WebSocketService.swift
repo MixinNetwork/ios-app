@@ -82,17 +82,18 @@ public final class WebSocketService {
             self.host = MixinHost.webSocket
             self.updateStatus(.connecting)
             
+            let now = Date()
             var request = URLRequest(url: url)
             request.timeoutInterval = 10
-            request.allHTTPHeaderFields = RequestSigning.signedHeaders(for: request)
+            request.allHTTPHeaderFields = RequestSigning.signedHeaders(for: request, requestTime: now)
             let subprotocol = isAppExtension ? "Mixin-Notification-Extension-1" : "Mixin-Blaze-1"
             request.setValue(
                 subprotocol,
                 forHTTPHeaderField: "Sec-WebSocket-Protocol"
             )
             
-            self.lastConnectionDate = Date()
-            self.handshakeSigningDate = Date()
+            self.lastConnectionDate = now
+            self.handshakeSigningDate = now
             self.connection.connect(request: request)
         }
     }

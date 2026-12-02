@@ -296,7 +296,7 @@ extension MixinAPI {
                 } else {
                     completion(.failure(.requestSigningTimeout))
                 }
-            } else if abs(serverTime.timeIntervalSinceNow) > 5 * .minute {
+            } else if abs(serverTime.timeIntervalSinceNow) > 1 * .minute {
                 AppGroupUserDefaults.isClockSkewed = true
                 DispatchQueue.main.async {
                     WebSocketService.shared.disconnect()

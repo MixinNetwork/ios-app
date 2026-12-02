@@ -45,7 +45,7 @@ class FeeRequiredInputAmountViewController: TokenConsumingInputAmountViewControl
         titleConfiguration.title = R.string.localizable.network_fee()
         titleConfiguration.titleLineBreakMode = .byTruncatingTail
         titleConfiguration.titleTextAttributesTransformer = feeAttributesTransformer
-        titleConfiguration.image = UIImage(systemName: "info.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13))
+        titleConfiguration.image = R.image.info()
         titleConfiguration.imagePlacement = .trailing
         titleConfiguration.imagePadding = 4
         titleConfiguration.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 4)
@@ -61,7 +61,6 @@ class FeeRequiredInputAmountViewController: TokenConsumingInputAmountViewControl
             self.present(alert, animated: true)
         }, for: .touchUpInside)
         titleButton.isEnabled = false
-        titleButton.tintColor = R.color.text_tertiary()
         titleButton.contentHorizontalAlignment = .leading
         titleButton.titleLabel?.adjustsFontSizeToFitWidth = true
         titleButton.titleLabel?.minimumScaleFactor = 0.5

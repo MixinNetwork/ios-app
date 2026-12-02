@@ -368,8 +368,8 @@ extension WebSocketService: WebSocketConnectionDelegate {
         }
         if let serverTime, serverTime > 0 {
             let signingDate = handshakeSigningDate
-            let date = Date(timeIntervalSince1970: serverTime / 1_000_000_000)
-            if abs(date.timeIntervalSince(signingDate)) > 300 {
+            let serverDate = Date(timeIntervalSince1970: serverTime / 1_000_000_000)
+            if abs(serverDate.timeIntervalSince(signingDate)) > 1 * .minute {
                 if -signingDate.timeIntervalSinceNow > 60 {
                     reconnect(shouldCloseExistingConnection: true)
                 } else {

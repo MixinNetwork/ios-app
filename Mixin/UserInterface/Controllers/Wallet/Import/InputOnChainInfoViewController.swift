@@ -6,11 +6,7 @@ class InputOnChainInfoViewController: UIViewController {
     
     @IBOutlet weak var contentView: UIView!
     @IBOutlet weak var contentStackView: UIStackView!
-    @IBOutlet weak var networkSelectorBackgroundView: UIView!
-    @IBOutlet weak var networkTitleLabel: UILabel!
-    @IBOutlet weak var networkNameLabel: UILabel!
-    @IBOutlet weak var selectNetworkDisclosureImageView: UIImageView!
-    @IBOutlet weak var selectNetworkButton: MenuTriggerButton!
+    @IBOutlet weak var networkSelectorView: NetworkSelectorView!
     @IBOutlet weak var inputBackgroundView: UIView!
     @IBOutlet weak var inputTextView: UITextView!
     @IBOutlet weak var inputPlaceholderLabel: InsetLabel!
@@ -58,12 +54,9 @@ class InputOnChainInfoViewController: UIViewController {
         contentHeightConstraint = contentView.heightAnchor.constraint(equalTo: contentLayoutGuide.heightAnchor, multiplier: 1)
         contentHeightConstraint.isActive = true
         
-        for view: UIView in [networkSelectorBackgroundView, inputBackgroundView] {
-            view.layer.cornerRadius = 8
-            view.layer.masksToBounds = true
-        }
-        networkTitleLabel.text = R.string.localizable.network()
-        selectNetworkButton.showsMenuAsPrimaryAction = true
+        inputBackgroundView.layer.cornerRadius = 8
+        inputBackgroundView.layer.masksToBounds = true
+        networkSelectorView.addTarget(self, action: #selector(selectNetwork(_:)), for: .touchUpInside)
         reloadViews(chain: selectedChain)
         inputTextView.textContainerInset = .zero
         inputTextView.textContainer.lineFragmentPadding = 0
@@ -126,14 +119,7 @@ class InputOnChainInfoViewController: UIViewController {
     }
     
     func reloadViews(chain: Web3Chain) {
-        networkNameLabel.text = chain.name
-        selectNetworkButton.menu = UIMenu(children: Web3Chain.all.map { chain in
-            UIAction(
-                title: chain.name,
-                state: chain == selectedChain ? .on : .off,
-                handler: { [weak self] _ in self?.selectedChain = chain }
-            )
-        })
+        networkSelectorView.name = chain.name
     }
     
     func detectInput() {
@@ -142,6 +128,28 @@ class InputOnChainInfoViewController: UIViewController {
     
     @objc private func presentCustomerService(_ sender: Any) {
         CustomerServiceViewController.invoke(reportingTags: ["source": "input_private_key"])
+    }
+    
+    @objc private func selectNetwork(_ sender: Any) {
+        let chains = ChainDAO.shared.chains(chainIDs: Web3Chain.all.map(\.chainID))
+        let networks = Web3Chain.all.map { chain in
+            AddressBookNetwork(
+                chainID: chain.chainID,
+                name: chain.name,
+                chain: chains[chain.chainID],
+            )
+        }
+        let selector = AddressBookNetworkSelectorViewController(
+            networks: networks,
+            selectedChainID: selectedChain.chainID,
+        )
+        selector.onSelect = { [weak self] network in
+            self?.dismiss(animated: true)
+            if let chain = Web3Chain.all.first(where: { $0.chainID == network.chainID }) {
+                self?.selectedChain = chain
+            }
+        }
+        present(selector, animated: true)
     }
     
     @objc private func rearrangeInputButtons(_ sender: Any) {

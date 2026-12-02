@@ -21,6 +21,12 @@ final class SyncSafeSnapshotJob: BaseJob {
                 if let offset {
                     try PropertiesDAO.shared.set(offset, forKey: .snapshotOffset, db: db)
                 }
+                try AddressDAO.shared.backfillLastUsedAt(
+                    withdrawalSnapshotIDs: snapshots.compactMap { snapshot in
+                        snapshot.withdrawal == nil ? nil : snapshot.id
+                    },
+                    db: db
+                )
             }
             if snapshots.count < limit {
                 Logger.general.debug(category: "SyncSafeSnapshot", message: "Sync finished")
@@ -28,6 +34,15 @@ final class SyncSafeSnapshotJob: BaseJob {
             } else {
                 Logger.general.debug(category: "SyncSafeSnapshot", message: "Sync from initial offset: \(offset ?? "(null)")")
                 result = SafeAPI.snapshots(offset: offset, limit: limit)
+            }
+        }
+        let missingAssetIDs = AddressDAO.shared.missingWithdrawalAssetIDsBeforeCutoff()
+        if !missingAssetIDs.isEmpty {
+            switch SafeAPI.assets(ids: missingAssetIDs) {
+            case let .success(tokens):
+                TokenDAO.shared.save(assets: tokens)
+            case let .failure(error):
+                Logger.general.error(category: "SyncSafeSnapshot", message: "Failed to sync withdrawal tokens: \(error)")
             }
         }
     }

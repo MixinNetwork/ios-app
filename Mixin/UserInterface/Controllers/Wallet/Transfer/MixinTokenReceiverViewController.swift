@@ -31,7 +31,8 @@ final class MixinTokenReceiverViewController: TokenReceiverViewController {
             title: R.string.localizable.send(),
             wallet: .privacy
         )
-        headerView.load(token: token)
+        headerView.loadTokenSummaryView().load(token: token)
+        layoutTableHeaderView()
         
         tableView.dataSource = self
         tableView.delegate = self
@@ -188,8 +189,7 @@ extension MixinTokenReceiverViewController: UITableViewDelegate {
             selector.delegate = self
             present(selector, animated: true)
         case .addressBook:
-            let book = AddressBookViewController(token: token)
-            book.onSelect = { [token] (address) in
+            let book = AddressBookViewController(intent: .pickUp(token: token, onSelect: { [token] (address) in
                 self.dismiss(animated: true) {
                     reporter.report(event: .sendRecipient, tags: ["type": "address_book"])
                     let inputAmount = WithdrawInputAmountViewController(
@@ -198,7 +198,7 @@ extension MixinTokenReceiverViewController: UITableViewDelegate {
                     )
                     self.navigationController?.pushViewController(inputAmount, animated: true)
                 }
-            }
+            }))
             present(book, animated: true)
         }
     }

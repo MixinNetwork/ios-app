@@ -18,6 +18,8 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     
     private lazy var tagRegex = try? NSRegularExpression(pattern: "^[0-9]+$")
     
+    private var switchableNetworks: [AddressBookNetwork] = []
+    
     private init(token: ValuableOnChainToken, intent: Intent, inputContent: InputContent) {
         self.token = token
         self.intent = intent
@@ -30,8 +32,13 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
         fatalError("Storyboard not supported")
     }
     
-    static func newAddress(token: ValuableOnChainToken) -> AddressInfoInputViewController {
-        AddressInfoInputViewController(token: token, intent: .newAddress, inputContent: .destination)
+    static func newAddress(
+        token: ValuableOnChainToken,
+        switchableNetworks: [AddressBookNetwork],
+    ) -> AddressInfoInputViewController {
+        let controller = AddressInfoInputViewController(token: token, intent: .newAddress, inputContent: .destination)
+        controller.switchableNetworks = switchableNetworks
+        return controller
     }
     
     // Returns non-nil result if memo/tag is needed
@@ -56,7 +63,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
         case .newAddress:
             switch inputContent {
             case .destination:
-                R.string.localizable.address()
+                R.string.localizable.add_address()
             case .memo:
                 R.string.localizable.memo()
             case .tag:
@@ -68,28 +75,97 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
             R.string.localizable.send()
         }
         
-        scrollView.addSubview(headerView)
+        let formStackView = UIStackView(arrangedSubviews: [headerView])
+        formStackView.axis = .vertical
+        formStackView.spacing = 10
+        scrollView.addSubview(formStackView)
         scrollView.alwaysBounceVertical = true
         scrollView.keyboardDismissMode = .onDrag
-        headerView.snp.makeConstraints { make in
-            make.edges.equalTo(scrollView.contentLayoutGuide)
+        formStackView.snp.makeConstraints { make in
+            make.top.leading.trailing.equalTo(scrollView.contentLayoutGuide)
+            make.bottom.equalTo(scrollView.contentLayoutGuide).inset(11)
             make.width.equalTo(scrollView.frameLayoutGuide)
         }
-        headerView.load(token: token)
+        headerView.contentBottomConstraint.constant = 0
         headerView.delegate = self
+        if case .newAddress = intent {
+            headerView.contentTopConstraint.constant = 10
+        }
         headerView.textView.becomeFirstResponder()
+        let networkName = AddressBookNetwork.name(chainID: token.chainID, chain: token.chain)
         switch inputContent {
         case .destination:
             reporter.report(event: .addAddressStart)
+            switch intent {
+            case .newAddress:
+                let networkSelector = headerView.loadNetworkSelectorView()
+                networkSelector.name = networkName
+                networkSelector.isEnabled = !switchableNetworks.isEmpty
+                networkSelector.addTarget(self, action: #selector(switchNetwork(_:)), for: .touchUpInside)
+            case .oneTimeWithdraw:
+                headerView.loadTokenSummaryView().load(token: token)
+            }
         case let .memo(destination), let .tag(destination):
             reporter.report(event: .addAddressMemo)
-            headerView.addAddressView { label in
-                label.text = destination
+            switch intent {
+            case .newAddress:
+                formStackView.addArrangedSubview(makeInfoView(
+                    title: R.string.localizable.network(),
+                    content: networkName,
+                    iconURL: token.chain?.iconUrl,
+                    minimumSpacing: 16,
+                ))
+                formStackView.addArrangedSubview(makeInfoView(
+                    title: R.string.localizable.address(),
+                    content: destination,
+                    iconURL: nil,
+                    minimumSpacing: 68,
+                ))
+            case .oneTimeWithdraw:
+                headerView.loadTokenSummaryView().load(token: token)
+                
+                let titleLabel = UILabel()
+                titleLabel.textColor = R.color.text_tertiary()
+                titleLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
+                titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+                titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+                titleLabel.text = R.string.localizable.address()
+                
+                let addressLabel = UILabel()
+                addressLabel.textColor = R.color.text_tertiary()
+                addressLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
+                addressLabel.numberOfLines = 0
+                addressLabel.textAlignment = .right
+                addressLabel.lineBreakMode = .byCharWrapping
+                addressLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                addressLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                addressLabel.text = destination
+                
+                let addressView = UIStackView(arrangedSubviews: [titleLabel, addressLabel])
+                addressView.axis = .horizontal
+                addressView.alignment = .top
+                addressView.spacing = 16
+                addressView.isLayoutMarginsRelativeArrangement = true
+                addressView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
+                formStackView.addArrangedSubview(addressView)
             }
         case let .label(address):
             reporter.report(event: .addAddressLabel)
-            headerView.addAddressView { label in
-                label.text = address.destination
+            formStackView.addArrangedSubview(makeInfoView(
+                title: R.string.localizable.network(),
+                content: networkName,
+                iconURL: token.chain?.iconUrl,
+                minimumSpacing: 16,
+            ))
+            formStackView.addArrangedSubview(makeInfoView(
+                title: R.string.localizable.address(),
+                content: address.destination,
+                iconURL: nil,
+                minimumSpacing: 68,
+            ))
+            if !address.tag.isEmpty {
+                let title = token.usesTag ? R.string.localizable.tag() : R.string.localizable.memo()
+                formStackView.addArrangedSubview(makeInfoView(title: title, content: address.tag, iconURL: nil, minimumSpacing: 16))
             }
         }
         switch inputContent {
@@ -109,12 +185,31 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
         nextButton.setTitle(R.string.localizable.next(), for: .normal)
         nextButton.style = .filled
         nextButton.applyDefaultContentInsets()
+        if case .newAddress = intent {
+            nextButton.titleLabel?.setFont(scaledFor: .systemFont(ofSize: 16), adjustForContentSize: true)
+            nextButton.contentEdgeInsets = UIEdgeInsets(top: 11, left: 0, bottom: 12, right: 0)
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(keyboardWillHide(_:)),
             name: UIResponder.keyboardWillHideNotification,
             object: nil
         )
+        if !switchableNetworks.isEmpty {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(reloadSwitchableNetworks),
+                name: ChainDAO.chainsDidChangeNotification,
+                object: nil,
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(reloadSwitchableNetworks),
+                name: Web3AddressDAO.addressDidChangeNotification,
+                object: nil,
+            )
+            reloadSwitchableNetworks()
+        }
     }
     
     override func layout(for keyboardFrame: CGRect) {
@@ -225,9 +320,53 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
         }
     }
     
+    @objc private func switchNetwork(_ sender: Any) {
+        guard !switchableNetworks.isEmpty else {
+            return
+        }
+        let selector = AddressBookNetworkSelectorViewController(
+            networks: switchableNetworks,
+            selectedChainID: token.chainID
+        )
+        selector.onSelect = { [weak self, token] network in
+            self?.dismiss(animated: true)
+            guard network.chainID != token.chainID else {
+                return
+            }
+            AddressBookTokenLoader.load(assetID: network.chainID, chain: network.chain) { token in
+                guard let self, let navigationController = self.navigationController else {
+                    return
+                }
+                let input: AddressInfoInputViewController = .newAddress(
+                    token: token,
+                    switchableNetworks: self.switchableNetworks,
+                )
+                var viewControllers = navigationController.viewControllers
+                if let index = viewControllers.firstIndex(of: self) {
+                    viewControllers[index] = input
+                    navigationController.setViewControllers(viewControllers, animated: false)
+                }
+            }
+        }
+        present(selector, animated: true)
+    }
+    
     @objc private func keyboardWillHide(_ notification: Notification) {
         stackViewBottomConstraint.constant = 0
         view.layoutIfNeeded()
+    }
+    
+    @objc private func reloadSwitchableNetworks() {
+        DispatchQueue.global().async { [weak self] in
+            let networks = AddressBookNetwork.all(
+                chains: ChainDAO.shared.allChains(),
+                supportedChainIDs: AddressBookNetwork.currentWalletChainIDs(),
+            )
+            DispatchQueue.main.async {
+                self?.switchableNetworks = networks
+                self?.headerView.loadNetworkSelectorView().isEnabled = !networks.isEmpty
+            }
+        }
     }
     
     private func pushNext(inputContent: InputContent) {
@@ -237,6 +376,57 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
             inputContent: inputContent
         )
         navigationController?.pushViewController(next, animated: true)
+    }
+    
+    private func makeInfoView(
+        title: String,
+        content: String,
+        iconURL: String?,
+        minimumSpacing: CGFloat,
+    ) -> UIStackView {
+        let titleLabel = UILabel()
+        titleLabel.textColor = R.color.text_tertiary()
+        titleLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
+        titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        titleLabel.text = title
+        
+        let contentLabel = UILabel()
+        contentLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
+        contentLabel.numberOfLines = 0
+        contentLabel.textAlignment = .right
+        contentLabel.lineBreakMode = .byCharWrapping
+        contentLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        contentLabel.text = content
+        
+        contentLabel.textColor = R.color.text_secondary()
+        contentLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        
+        let contentStackView = UIStackView(arrangedSubviews: [contentLabel])
+        contentStackView.axis = .horizontal
+        contentStackView.alignment = .center
+        contentStackView.spacing = 4
+        if let iconURL {
+            let iconView = PlainTokenIconView(frame: .zero)
+            iconView.setIcon(urlString: iconURL)
+            iconView.snp.makeConstraints { make in
+                make.width.height.equalTo(20)
+            }
+            contentStackView.insertArrangedSubview(iconView, at: 0)
+        } else {
+            contentLabel.snp.makeConstraints { make in
+                make.width.lessThanOrEqualTo(200)
+            }
+        }
+        
+        let stackView = UIStackView(arrangedSubviews: [titleLabel, contentStackView])
+        stackView.axis = .horizontal
+        stackView.distribution = .equalSpacing
+        stackView.spacing = minimumSpacing
+        stackView.isLayoutMarginsRelativeArrangement = true
+        stackView.alignment = iconURL == nil ? .top : .center
+        stackView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 28, bottom: 0, trailing: 28)
+        return stackView
     }
     
 }

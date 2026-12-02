@@ -735,6 +735,21 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
         
     }
     
+    @MainActor
+    override func transferDidSucceed() {
+        let chainID = payment.chain.chainID
+        let destination = payment.toAddress
+        let usedAt = Date()
+        DispatchQueue.global().async {
+            AddressDAO.shared.markAddressUsed(
+                chainID: chainID,
+                destination: destination,
+                tag: "",
+                usedAt: usedAt,
+            )
+        }
+    }
+    
     @MainActor func load(fee: Fee) {
         guard fee.selected.gasless else {
             // Native tx requires `evmFee`

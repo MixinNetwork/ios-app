@@ -6,6 +6,8 @@ class TransactionHistoryFilterView: UIView {
     let label = UILabel()
     let button = UIButton()
     
+    private(set) weak var dropdownImageView: UIImageView!
+    
     private let outlineColor = R.color.outline_primary()!
     
     override init(frame: CGRect) {
@@ -46,10 +48,11 @@ class TransactionHistoryFilterView: UIView {
         contentStackView.addArrangedSubview(label)
         contentStackView.setCustomSpacing(6, after: label)
         
-        let imageView = UIImageView(image: R.image.arrow_down_compact())
-        imageView.tintColor = R.color.icon_tint_tertiary()
-        imageView.contentMode = .center
-        contentStackView.addArrangedSubview(imageView) 
+        let dropdownImageView = UIImageView(image: R.image.arrow_down_compact())
+        dropdownImageView.tintColor = R.color.icon_tint_tertiary()
+        dropdownImageView.contentMode = .center
+        contentStackView.addArrangedSubview(dropdownImageView)
+        self.dropdownImageView = dropdownImageView
         
         button.backgroundColor = .clear
         button.showsMenuAsPrimaryAction = true

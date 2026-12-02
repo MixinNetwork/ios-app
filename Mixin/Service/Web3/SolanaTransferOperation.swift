@@ -573,6 +573,21 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
         
     }
     
+    @MainActor
+    override func transferDidSucceed() {
+        let chainID = payment.chain.chainID
+        let destination = payment.toAddress
+        let usedAt = Date()
+        DispatchQueue.global().async {
+            AddressDAO.shared.markAddressUsed(
+                chainID: chainID,
+                destination: destination,
+                tag: "",
+                usedAt: usedAt,
+            )
+        }
+    }
+    
     @MainActor func load(
         fee: Fee,
         receiverAccountExists: Bool?,

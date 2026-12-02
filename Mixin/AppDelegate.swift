@@ -225,8 +225,8 @@ extension AppDelegate {
         }
         AppGroupUserDefaults.User.updateLastUpdateOrInstallDateIfNeeded()
         if let account = LoginManager.shared.account {
-            reporter.registerUserInformation(account: account)
             AppsFlyerService.shared.configure()
+            reporter.registerUserInformation(account: account)
         }
         MixinServices.printSignalLog = { (message: UnsafePointer<Int8>!) -> Void in
             let log = String(cString: message)

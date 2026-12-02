@@ -18,8 +18,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     
     private lazy var tagRegex = try? NSRegularExpression(pattern: "^[0-9]+$")
     
-    // Non-nil when the network can be switched before inputting the destination
-    private var switchableNetworks: [AddressBookNetwork]?
+    private var switchableNetworks: [AddressBookNetwork] = []
     
     private init(token: ValuableOnChainToken, intent: Intent, inputContent: InputContent) {
         self.token = token
@@ -35,7 +34,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     
     static func newAddress(
         token: ValuableOnChainToken,
-        switchableNetworks: [AddressBookNetwork]?,
+        switchableNetworks: [AddressBookNetwork],
     ) -> AddressInfoInputViewController {
         let controller = AddressInfoInputViewController(token: token, intent: .newAddress, inputContent: .destination)
         controller.switchableNetworks = switchableNetworks
@@ -101,7 +100,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
             case .newAddress:
                 let networkSelector = headerView.loadNetworkSelectorView()
                 networkSelector.name = networkName
-                networkSelector.isEnabled = switchableNetworks != nil
+                networkSelector.isEnabled = !switchableNetworks.isEmpty
                 networkSelector.addTarget(self, action: #selector(switchNetwork(_:)), for: .touchUpInside)
             case .oneTimeWithdraw:
                 headerView.loadTokenSummaryView().load(token: token)
@@ -196,7 +195,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
             name: UIResponder.keyboardWillHideNotification,
             object: nil
         )
-        if switchableNetworks != nil {
+        if !switchableNetworks.isEmpty {
             NotificationCenter.default.addObserver(
                 self,
                 selector: #selector(reloadSwitchableNetworks),
@@ -322,11 +321,11 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     }
     
     @objc private func switchNetwork(_ sender: Any) {
-        guard let networks = switchableNetworks else {
+        guard !switchableNetworks.isEmpty else {
             return
         }
         let selector = AddressBookNetworkSelectorViewController(
-            networks: networks,
+            networks: switchableNetworks,
             selectedChainID: token.chainID
         )
         selector.onSelect = { [weak self, token] network in
@@ -340,7 +339,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
                 }
                 let input: AddressInfoInputViewController = .newAddress(
                     token: token,
-                    switchableNetworks: self.switchableNetworks ?? networks,
+                    switchableNetworks: self.switchableNetworks,
                 )
                 var viewControllers = navigationController.viewControllers
                 if let index = viewControllers.firstIndex(of: self) {
@@ -358,9 +357,6 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     }
     
     @objc private func reloadSwitchableNetworks() {
-        guard switchableNetworks != nil else {
-            return
-        }
         DispatchQueue.global().async { [weak self] in
             let networks = AddressBookNetwork.all(
                 chains: ChainDAO.shared.allChains(),
@@ -368,6 +364,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
             )
             DispatchQueue.main.async {
                 self?.switchableNetworks = networks
+                self?.headerView.loadNetworkSelectorView().isEnabled = !networks.isEmpty
             }
         }
     }

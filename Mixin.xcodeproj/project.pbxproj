@@ -1803,7 +1803,6 @@
 		94FB8E0D2D1ACB32002DCA20 /* TradeTokenCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94FB8E0C2D1ACB32002DCA20 /* TradeTokenCell.xib */; };
 		94FB8E0E2D1ACB32002DCA20 /* TradeTokenCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FB8E0B2D1ACB32002DCA20 /* TradeTokenCell.swift */; };
 		94FBD61C3098588B007CFDB8 /* EVMTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FBD61B3098588A007CFDB8 /* EVMTests.swift */; };
-		94FBD61E3098588C007CFDB8 /* AddressLastUsedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FBD61D3098588C007CFDB8 /* AddressLastUsedTests.swift */; };
 		94FBD6C630999A87007CFDB8 /* TradeTitleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FBD6C530999A83007CFDB8 /* TradeTitleView.swift */; };
 		94FBD6F53099A879007CFDB8 /* TradeMoreMenuViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FBD6F43099A879007CFDB8 /* TradeMoreMenuViewController.swift */; };
 		94FBD7093099B0CA007CFDB8 /* PerpsProCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94FBD7083099B0CA007CFDB8 /* PerpsProCell.xib */; };
@@ -3905,7 +3904,6 @@
 		94FB8E0B2D1ACB32002DCA20 /* TradeTokenCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TradeTokenCell.swift; sourceTree = "<group>"; };
 		94FB8E0C2D1ACB32002DCA20 /* TradeTokenCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = TradeTokenCell.xib; sourceTree = "<group>"; };
 		94FBD61B3098588A007CFDB8 /* EVMTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EVMTests.swift; sourceTree = "<group>"; };
-		94FBD61D3098588C007CFDB8 /* AddressLastUsedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressLastUsedTests.swift; sourceTree = "<group>"; };
 		94FBD6C530999A83007CFDB8 /* TradeTitleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TradeTitleView.swift; sourceTree = "<group>"; };
 		94FBD6F43099A879007CFDB8 /* TradeMoreMenuViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TradeMoreMenuViewController.swift; sourceTree = "<group>"; };
 		94FBD7083099B0CA007CFDB8 /* PerpsProCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = PerpsProCell.xib; sourceTree = "<group>"; };
@@ -5935,7 +5933,6 @@
 			children = (
 				94ED30692E269B4E00B99837 /* MixinTests.swift */,
 				94FBD61B3098588A007CFDB8 /* EVMTests.swift */,
-				94FBD61D3098588C007CFDB8 /* AddressLastUsedTests.swift */,
 			);
 			path = MixinTests;
 			sourceTree = "<group>";
@@ -9565,7 +9562,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				94FBD61C3098588B007CFDB8 /* EVMTests.swift in Sources */,
-				94FBD61E3098588C007CFDB8 /* AddressLastUsedTests.swift in Sources */,
 				94ED306B2E269B4F00B99837 /* MixinTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

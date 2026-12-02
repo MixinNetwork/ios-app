@@ -277,7 +277,7 @@ final class AddressBookViewController: UIViewController {
             }
         case let .pickUp(token, _):
             presentingViewController?.dismiss(animated: true) {
-                let input: AddressInfoInputViewController = .newAddress(token: token, switchableNetworks: nil)
+                let input: AddressInfoInputViewController = .newAddress(token: token, switchableNetworks: [])
                 UIApplication.shared.homeNavigationController?.pushViewController(input, animated: true)
             }
         }

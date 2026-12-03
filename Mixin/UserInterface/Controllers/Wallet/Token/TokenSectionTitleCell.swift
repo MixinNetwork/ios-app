@@ -7,7 +7,6 @@ final class TokenSectionTitleCell: UICollectionViewCell {
     
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = R.color.background()
         
         let label = UILabel()
         label.textColor = R.color.text()

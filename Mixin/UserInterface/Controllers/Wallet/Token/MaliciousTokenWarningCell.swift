@@ -1,6 +1,6 @@
 import UIKit
 
-final class MaliciousTokenWarningCollectionViewCell: UICollectionViewCell {
+final class MaliciousTokenWarningCell: UICollectionViewCell {
     
     override init(frame: CGRect) {
         super.init(frame: frame)

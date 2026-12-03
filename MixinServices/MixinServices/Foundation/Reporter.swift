@@ -27,6 +27,11 @@ open class Reporter {
         case addPhoneVerifyPIN  = "add_phone_verify_pin"
         case addPhoneEnd        = "add_phone_end"
         
+        case referralStart      = "referral_start"
+        case referralInput      = "referral_input"
+        case referralPreview    = "referral_preview"
+        case referralEnd        = "referral_end"
+        
         case tradeSpotStart         = "trade_spot_start"
         case tradeSpotEnd           = "trade_spot_end"
         case tradeSpotTokenSelect   = "trade_spot_token_select"

@@ -7,6 +7,8 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
     private let precentage: String
     private let inviter: UserItem
     
+    private var reportingStatus = "cancel"
+    
     init(code: String, precentage: String, inviter: UserItem) {
         self.code = code
         self.precentage = precentage
@@ -16,6 +18,10 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
     
     required init?(coder: NSCoder) {
         fatalError("Storyboard not supported")
+    }
+    
+    deinit {
+        reporter.report(event: .referralEnd, tags: ["status": reportingStatus])
     }
     
     override func viewDidLoad() {
@@ -35,6 +41,8 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
         ])
         
         trayView?.backgroundColor = R.color.background_quaternary()
+        
+        reporter.report(event: .referralPreview)
     }
     
     override func loadTableView() {
@@ -86,6 +94,7 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
                     action: #selector(close(_:))
                 )
                 self.trayView?.backgroundColor = R.color.background_quaternary()
+                self.reportingStatus = "success"
             case .failure(let error):
                 self.tableHeaderView.setIcon(progress: .failure)
                 self.layoutTableHeaderView(
@@ -107,6 +116,7 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
                         title: R.string.localizable.got_it(),
                         action: #selector(close(_:))
                     )
+                    self.reportingStatus = "error"
                 }
                 self.trayView?.backgroundColor = R.color.background_quaternary()
             }

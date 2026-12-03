@@ -200,6 +200,7 @@ extension AppDelegate {
         UIApplication.shared.unregisterForRemoteNotifications()
         
         Analytics.setUserID(nil)
+        AppsFlyerService.shared.clearPendingReferralCode()
         AppsFlyerService.shared.setCustomerUserID(nil)
     }
     

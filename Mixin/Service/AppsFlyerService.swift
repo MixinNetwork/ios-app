@@ -20,14 +20,14 @@ final class AppsFlyerService: NSObject {
         guard !hasConfigured else {
             return
         }
-        AppsFlyerLib.shared().deepLinkDelegate = self
-        AppsFlyerLib.shared().deepLinkTimeout = UInt(10 * MSEC_PER_SEC)
         if let key = MixinKeys.appsFlyer {
             AppsFlyerLib.shared().initialize(devKey: key, appId: appStoreAppID)
         } else {
             assertionFailure("Missing AppsFlyer key")
         }
         AppsFlyerLib.shared().delegate = self
+        AppsFlyerLib.shared().deepLinkDelegate = self
+        AppsFlyerLib.shared().deepLinkTimeout = UInt(10 * MSEC_PER_SEC)
         AppsFlyerLib.shared().registerSessionReadyListener {
             Logger.general.info(category: "AppsFlyer", message: "Session ready")
             self.startIfReady()

@@ -425,11 +425,7 @@ extension WebSocketService: WebSocketConnectionDelegate {
             return
         }
         requestManager.resolve(with: message)
-        if let error = message.error {
-            if case .unauthorized = error, message.action == BlazeMessageAction.error.rawValue, !AppGroupUserDefaults.isClockSkewed {
-                LoginManager.shared.logout(reason: "WS access unauthorized: \(message.id)")
-            }
-        } else if message.data != nil {
+        if message.data != nil {
             if message.isReceiveMessageAction() {
                 ReceiveMessageService.shared.receiveMessage(blazeMessage: message)
             } else {

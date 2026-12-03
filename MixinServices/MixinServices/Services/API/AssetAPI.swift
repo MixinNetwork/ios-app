@@ -39,7 +39,6 @@ public final class AssetAPI: MixinAPI {
         static func search(keyword: String) -> String? {
             return "/network/assets/search/\(keyword)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
         }
-        static let top = "/network/assets/top?kind=NORMAL"
         
         static let chains = "/network/chains"
         static func chain(chainId: String) -> String {
@@ -84,16 +83,6 @@ public final class AssetAPI: MixinAPI {
         request(method: .get, path: Path.pendingDeposits(assetId: assetId, destination: destination, tag: tag), completion: completion)
     }
     
-    public static func search(keyword: String) -> MixinAPI.Result<[MixinToken]>  {
-        guard let url = Path.search(keyword: keyword) else {
-            return .success([])
-        }
-        let result: MixinAPI.Result<[DisplayMixinToken]> = request(method: .get, path: url)
-        return result.map { tokens in
-            tokens.map(\.asToken).filter(\.isDisplayable)
-        }
-    }
-    
     public static func search(
         keyword: String,
         queue: DispatchQueue,
@@ -115,10 +104,6 @@ public final class AssetAPI: MixinAPI {
             }
             completion(tokenResult)
         }
-    }
-    
-    public static func topAssets(completion: @escaping (MixinAPI.Result<[TopAsset]>) -> Void) {
-        request(method: .get, path: Path.top, completion: completion)
     }
     
     public static func ticker(asset: String, offset: String, completion: @escaping (MixinAPI.Result<TickerResponse>) -> Void) {

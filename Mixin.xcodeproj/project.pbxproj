@@ -77,7 +77,6 @@
 		7B0B01961FEA628F000EEE4F /* StrangerHintView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 7B0B01951FEA628F000EEE4F /* StrangerHintView.xib */; };
 		7B0B01981FEA63FA000EEE4F /* StrangerHintView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0B01971FEA63FA000EEE4F /* StrangerHintView.swift */; };
 		7B0BE46021A5630500B91A1E /* CompactAssetCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0BE45F21A5630500B91A1E /* CompactAssetCell.swift */; };
-		7B0BE46421A59AE400B91A1E /* RefreshTopAssetsJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0BE46321A59AE400B91A1E /* RefreshTopAssetsJob.swift */; };
 		7B0D6AD920D0CB1400C2672E /* HittestBypassWrapperView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0D6AD820D0CB1400C2672E /* HittestBypassWrapperView.swift */; };
 		7B11788C2293D53B000F934E /* BalanceInputAccessoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B11788B2293D53B000F934E /* BalanceInputAccessoryView.swift */; };
 		7B11788E2293D55C000F934E /* BalanceInputAccessoryView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 7B11788D2293D55C000F934E /* BalanceInputAccessoryView.xib */; };
@@ -2156,7 +2155,6 @@
 		7B0B01951FEA628F000EEE4F /* StrangerHintView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StrangerHintView.xib; sourceTree = "<group>"; };
 		7B0B01971FEA63FA000EEE4F /* StrangerHintView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrangerHintView.swift; sourceTree = "<group>"; };
 		7B0BE45F21A5630500B91A1E /* CompactAssetCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompactAssetCell.swift; sourceTree = "<group>"; };
-		7B0BE46321A59AE400B91A1E /* RefreshTopAssetsJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefreshTopAssetsJob.swift; sourceTree = "<group>"; };
 		7B0D6AD820D0CB1400C2672E /* HittestBypassWrapperView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HittestBypassWrapperView.swift; sourceTree = "<group>"; };
 		7B11788B2293D53B000F934E /* BalanceInputAccessoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BalanceInputAccessoryView.swift; sourceTree = "<group>"; };
 		7B11788D2293D55C000F934E /* BalanceInputAccessoryView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = BalanceInputAccessoryView.xib; sourceTree = "<group>"; };
@@ -7142,7 +7140,6 @@
 				7BAB5D3D20C520F2009F4EE6 /* AudioUploadJob.swift */,
 				DF1A9A7F1FF25DB600A95188 /* RequestInAppNotificationJob.swift */,
 				DF0A0A5D24476EA000378B4F /* RefreshOffsetJob.swift */,
-				7B0BE46321A59AE400B91A1E /* RefreshTopAssetsJob.swift */,
 				DF2819742014669E001EE5FA /* RefreshAccountJob.swift */,
 				F812895A30D780F10012C402 /* CheckTIPCountersJob.swift */,
 				946E9F192AEF88DF0077CD7A /* RecoverRawTransactionJob.swift */,
@@ -8882,7 +8879,6 @@
 				7B9916D421945A6800C11401 /* AssetCell.swift in Sources */,
 				7BAD3339216E1DFA006C0309 /* RTCSessionDescription+JSON.swift in Sources */,
 				7BCEAA762350A20600F07635 /* SharedMediaDataTableViewController.swift in Sources */,
-				7B0BE46421A59AE400B91A1E /* RefreshTopAssetsJob.swift in Sources */,
 				7BC1466F230D12B70060FE19 /* CurrencyCell.swift in Sources */,
 				94F267C12E12DDBE00A8A1E0 /* AddWalletMethodSelectorViewController.swift in Sources */,
 				7CB0955B26CF4DDC0049F4C7 /* PinMessageCell.swift in Sources */,

@@ -226,23 +226,6 @@ public final class UserDatabase: Database {
             .init(key: .lastUseAt, constraints: "TEXT"),
             .init(key: .albumId, constraints: "TEXT")
         ]),
-        ColumnMigratableTableDefinition<TopAsset>(constraints: nil, columns: [
-            .init(key: .assetId, constraints: "TEXT PRIMARY KEY"),
-            .init(key: .type, constraints: "TEXT NOT NULL"),
-            .init(key: .symbol, constraints: "TEXT NOT NULL"),
-            .init(key: .name, constraints: "TEXT NOT NULL"),
-            .init(key: .iconUrl, constraints: "TEXT NOT NULL"),
-            .init(key: .balance, constraints: "TEXT NOT NULL"),
-            .init(key: .destination, constraints: "TEXT"),
-            .init(key: .tag, constraints: "TEXT"),
-            .init(key: .priceBtc, constraints: "TEXT NOT NULL"),
-            .init(key: .priceUsd, constraints: "TEXT NOT NULL"),
-            .init(key: .changeUsd, constraints: "TEXT NOT NULL"),
-            .init(key: .chainId, constraints: "TEXT NOT NULL"),
-            .init(key: .confirmations, constraints: "INTEGER NOT NULL"),
-            .init(key: .assetKey, constraints: "TEXT"),
-            .init(key: .reserve, constraints: "TEXT"),
-        ]),
         ColumnMigratableTableDefinition<Trace>(constraints: nil, columns: [
             .init(key: .traceId, constraints: "TEXT PRIMARY KEY"),
             .init(key: .assetId, constraints: "TEXT NOT NULL"),
@@ -496,14 +479,6 @@ public final class UserDatabase: Database {
             if !assetsColumns.contains("tag") {
                 try db.execute(sql: "ALTER TABLE assets ADD COLUMN tag TEXT")
             }
-            
-            let topAssetsColumns = try TableInfo.fetchAll(db, sql: "PRAGMA table_info(top_assets)").map(\.name)
-            if !topAssetsColumns.contains("destination") {
-                try db.execute(sql: "ALTER TABLE top_assets ADD COLUMN destination TEXT")
-            }
-            if !topAssetsColumns.contains("tag") {
-                try db.execute(sql: "ALTER TABLE top_assets ADD COLUMN tag TEXT")
-            }
         }
         
         migrator.registerMigration("drop_drigger") { db in
@@ -556,11 +531,6 @@ public final class UserDatabase: Database {
             let assetColumns = try TableInfo.fetchAll(db, sql: "PRAGMA table_info(assets)").map(\.name)
             if !assetColumns.contains("withdrawal_memo_possibility") {
                 try db.execute(sql: "ALTER TABLE assets ADD COLUMN withdrawal_memo_possibility TEXT")
-            }
-            
-            let topAssetColumns = try TableInfo.fetchAll(db, sql: "PRAGMA table_info(top_assets)").map(\.name)
-            if !topAssetColumns.contains("withdrawal_memo_possibility") {
-                try db.execute(sql: "ALTER TABLE top_assets ADD COLUMN withdrawal_memo_possibility TEXT")
             }
         }
         
@@ -1041,6 +1011,10 @@ public final class UserDatabase: Database {
                 try db.execute(sql: "UPDATE jobs SET blaze_message = ? WHERE job_id = ?",
                                arguments: [JSONEncoder.default.encode(blazeMessage), job.jobId])
             }
+        }
+        
+        migrator.registerMigration("drop_top_assets") { db in
+            try db.execute(sql: "DROP TABLE IF EXISTS top_assets")
         }
         
         return migrator

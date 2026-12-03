@@ -993,7 +993,6 @@
 		944124A92E715CF600705462 /* EnableNotificationHeaderView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 944124A82E715CF600705462 /* EnableNotificationHeaderView.xib */; };
 		9441E1EB2E8570C200526B0D /* InputReferralCodeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9441E1E92E8570C200526B0D /* InputReferralCodeViewController.swift */; };
 		9441E1EC2E8570C200526B0D /* InputReferralCodeView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 9441E1EA2E8570C200526B0D /* InputReferralCodeView.xib */; };
-		94425FE72DD498FB003F46DF /* MaliciousTokenWarningCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94425FE42DD498FB003F46DF /* MaliciousTokenWarningCell.swift */; };
 		944263832DD64337003F46DF /* Web3ReputationPickerActionCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 944263822DD64337003F46DF /* Web3ReputationPickerActionCell.xib */; };
 		944263B42DD648AD003F46DF /* Web3ReputationPickerActionCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944263B32DD648AB003F46DF /* Web3ReputationPickerActionCell.swift */; };
 		944263CE2DD6CB98003F46DF /* Web3ReputationOptionCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944263CD2DD6CB98003F46DF /* Web3ReputationOptionCell.swift */; };
@@ -1698,7 +1697,7 @@
 		94E682E92E603B38003304DF /* DepositTaggingEntryCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94E682E72E603B38003304DF /* DepositTaggingEntryCell.xib */; };
 		94E6831F2E6194CC003304DF /* DepositInfoCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E6831D2E6194CC003304DF /* DepositInfoCell.swift */; };
 		94E683202E6194CC003304DF /* DepositInfoCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94E6831E2E6194CC003304DF /* DepositInfoCell.xib */; };
-		94E7F0D630A2A49100C35288 /* MaliciousTokenWarningCollectionViewCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCollectionViewCell.swift */; };
+		94E7F0D630A2A49100C35288 /* MaliciousTokenWarningCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCell.swift */; };
 		94E7F19830A308F000C35288 /* WalletSearchResultCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94E7F19730A308F000C35288 /* WalletSearchResultCell.xib */; };
 		94E82DBC2BB54A1C00092249 /* LoadingIndicatorTableFooterView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94E82DBB2BB54A1C00092249 /* LoadingIndicatorTableFooterView.xib */; };
 		94E9504E2E10082A000AEFE5 /* BuyTokenWebViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E9504D2E10082A000AEFE5 /* BuyTokenWebViewController.swift */; };
@@ -3075,7 +3074,6 @@
 		944124A82E715CF600705462 /* EnableNotificationHeaderView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = EnableNotificationHeaderView.xib; sourceTree = "<group>"; };
 		9441E1E92E8570C200526B0D /* InputReferralCodeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputReferralCodeViewController.swift; sourceTree = "<group>"; };
 		9441E1EA2E8570C200526B0D /* InputReferralCodeView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = InputReferralCodeView.xib; sourceTree = "<group>"; };
-		94425FE42DD498FB003F46DF /* MaliciousTokenWarningCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaliciousTokenWarningCell.swift; sourceTree = "<group>"; };
 		944263822DD64337003F46DF /* Web3ReputationPickerActionCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = Web3ReputationPickerActionCell.xib; sourceTree = "<group>"; };
 		944263B32DD648AB003F46DF /* Web3ReputationPickerActionCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Web3ReputationPickerActionCell.swift; sourceTree = "<group>"; };
 		944263CD2DD6CB98003F46DF /* Web3ReputationOptionCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Web3ReputationOptionCell.swift; sourceTree = "<group>"; };
@@ -3793,7 +3791,7 @@
 		94E682E72E603B38003304DF /* DepositTaggingEntryCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = DepositTaggingEntryCell.xib; sourceTree = "<group>"; };
 		94E6831D2E6194CC003304DF /* DepositInfoCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepositInfoCell.swift; sourceTree = "<group>"; };
 		94E6831E2E6194CC003304DF /* DepositInfoCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = DepositInfoCell.xib; sourceTree = "<group>"; };
-		94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCollectionViewCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaliciousTokenWarningCollectionViewCell.swift; sourceTree = "<group>"; };
+		94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaliciousTokenWarningCell.swift; sourceTree = "<group>"; };
 		94E7F19730A308F000C35288 /* WalletSearchResultCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = WalletSearchResultCell.xib; sourceTree = "<group>"; };
 		94E82DBB2BB54A1C00092249 /* LoadingIndicatorTableFooterView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = LoadingIndicatorTableFooterView.xib; sourceTree = "<group>"; };
 		94E9504D2E10082A000AEFE5 /* BuyTokenWebViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuyTokenWebViewController.swift; sourceTree = "<group>"; };
@@ -6058,7 +6056,7 @@
 				940D10AF2C5C9A930071E36D /* TokenBalanceCell.swift */,
 				A115D0000000000000000002 /* TokenSectionTitleCell.swift */,
 				A115D0000000000000000004 /* TokenTransactionDateHeaderView.swift */,
-				94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCollectionViewCell.swift */,
+				94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCell.swift */,
 				945138B72C6622F600839CBB /* TokenMarketCell.xib */,
 				945138B62C6622F600839CBB /* TokenMarketCell.swift */,
 				940D10B42C5CC3380071E36D /* NoTransactionIndicatorCell.xib */,
@@ -6647,7 +6645,6 @@
 				944263CD2DD6CB98003F46DF /* Web3ReputationOptionCell.swift */,
 				94D07AFE2DF1883D00FDF38E /* MaliciousWarningView.xib */,
 				94D07AF62DF1882C00FDF38E /* MaliciousWarningView.swift */,
-				94425FE42DD498FB003F46DF /* MaliciousTokenWarningCell.swift */,
 				94B820682E00613100D580C9 /* AddTokenMethodCell.xib */,
 				94B820672E00613100D580C9 /* AddTokenMethodCell.swift */,
 				94F268872E16754A00A8A1E0 /* TokenProportionRepresentableCell.swift */,
@@ -9032,7 +9029,6 @@
 				94D0A0082E72000400ACC49B /* RecentMarketSearchCell.swift in Sources */,
 				94D0A0022E72000100ACC49B /* SearchMarketRecommendationViewController.swift in Sources */,
 				94D0A0042E72000200ACC49B /* SearchMarketResultsViewController.swift in Sources */,
-				94425FE72DD498FB003F46DF /* MaliciousTokenWarningCell.swift in Sources */,
 				7B9F06C620A9858D0095A51B /* VideoMessageViewModel.swift in Sources */,
 				942FB8972C8AE09000C8025C /* ShareInscriptionViewController.swift in Sources */,
 				7BD3860424DC56DA00A3035C /* UNNotificationConstants.swift in Sources */,
@@ -9208,7 +9204,7 @@
 				94AC15602C3D77CD0029E1AB /* AppButtonGroupView.swift in Sources */,
 				94ECE1BF2FFF9D80000F434E /* SignInWithBIP39MnemonicsViewController.swift in Sources */,
 				946BBA8830244FA70080D43D /* MarketLayout.swift in Sources */,
-				94E7F0D630A2A49100C35288 /* MaliciousTokenWarningCollectionViewCell.swift in Sources */,
+				94E7F0D630A2A49100C35288 /* MaliciousTokenWarningCell.swift in Sources */,
 				7B441ADC24CAE1B80067231A /* StreamId.swift in Sources */,
 				9458A0762CC8EA2F00A51154 /* PopupTitledWebViewController.swift in Sources */,
 				E0E3301F23962B2100276746 /* EditFavoriteAppsHeaderView.swift in Sources */,

@@ -116,7 +116,7 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
                         title: R.string.localizable.got_it(),
                         action: #selector(close(_:))
                     )
-                    self.reportingStatus = "\(error)"
+                    self.reportingStatus = "error"
                 }
                 self.trayView?.backgroundColor = R.color.background_quaternary()
             }

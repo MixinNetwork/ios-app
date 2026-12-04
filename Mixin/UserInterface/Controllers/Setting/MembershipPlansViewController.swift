@@ -18,6 +18,7 @@ final class MembershipPlansViewController: UIViewController {
     
     private var selectedIndex: Int
     private var currentPlan: SafeMembership.Plan?
+    private var canRenewCurrentPlan = false
     private var pendingOrder: MembershipOrder?
     private var isPayingPendingOrder = false
     
@@ -141,6 +142,12 @@ final class MembershipPlansViewController: UIViewController {
             name: LoginManager.accountDidChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(reloadCurrentPlan),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil,
+        )
         reloadCurrentPlan()
         NotificationCenter.default.addObserver(
             self,
@@ -159,7 +166,7 @@ final class MembershipPlansViewController: UIViewController {
     @IBAction func performAction(_ sender: Any) {
         if let order = pendingOrder {
             view(order: order)
-        } else if selectedPlanDetails?.plan == currentPlan {
+        } else if selectedPlanDetails?.plan == currentPlan, !canRenewCurrentPlan {
             actionButton.layer.addShakeAnimation()
         } else if let detail = selectedPlanDetails, products[detail.appleSubscriptionID] != nil {
             buy(detail: detail)
@@ -176,11 +183,16 @@ final class MembershipPlansViewController: UIViewController {
         guard let account = LoginManager.shared.account else {
             return
         }
-        DispatchQueue.main.async {
-            self.currentPlan = if let plan = account.membership?.unexpiredPlan {
-                SafeMembership.Plan(userMembershipPlan: plan)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                return
+            }
+            if let membership = account.membership, let plan = membership.unexpiredPlan {
+                self.currentPlan = SafeMembership.Plan(userMembershipPlan: plan)
+                self.canRenewCurrentPlan = membership.expiredAt.timeIntervalSinceNow <= User.Membership.renewalInterval
             } else {
-                nil
+                self.currentPlan = nil
+                self.canRenewCurrentPlan = false
             }
             self.updateActionButton(observer: .global)
         }
@@ -307,6 +319,7 @@ extension MembershipPlansViewController: UICollectionViewDataSource {
         case .benefits:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.membership_benefit, for: indexPath)!
             let benefit = selectedBenefits[indexPath.item]
+            cell.imageView.tintColor = R.color.text()
             cell.imageView.image = benefit.icon
             cell.titleLabel.text = benefit.title
             cell.descriptionLabel.attributedText = benefit.description
@@ -444,6 +457,14 @@ extension MembershipPlansViewController {
         static func benefits(detail: SafeMembership.PlanDetail) -> [Benefit] {
             var benefits = [
                 Benefit(
+                    icon: R.image.membership_benefit_card()!,
+                    title: R.string.localizable.member_title_mixin_card(),
+                    description: detail.plan == .basic
+                        ? R.string.localizable.membership_benefit_mixin_card_platinum()
+                        : R.string.localizable.membership_benefit_mixin_card_signature(),
+                    highlights: [],
+                ),
+                Benefit(
                     icon: R.image.membership_benefit_safe()!,
                     title: .mixinSafe,
                     description: R.string.localizable.membership_benefit_create_safe(detail.accountQuota),
@@ -489,6 +510,14 @@ extension MembershipPlansViewController {
                         title: R.string.localizable.free_recovery_service(),
                         description: R.string.localizable.membership_benefit_free_recovery_service(),
                         highlights: []
+                    )
+                )
+                benefits.append(
+                    Benefit(
+                        icon: R.image.membership_benefit_inheritance()!,
+                        title: R.string.localizable.free_inheritance_service(),
+                        description: R.string.localizable.membership_benefit_free_inheritance_service(),
+                        highlights: [],
                     )
                 )
             }
@@ -609,7 +638,7 @@ extension MembershipPlansViewController {
                 actionButton.configuration = configuration
                 actionButton.isUserInteractionEnabled = false
             } else if let detail = selectedPlanDetails {
-                if detail.plan == currentPlan {
+                if detail.plan == currentPlan, !canRenewCurrentPlan {
                     showActionView(showVerifyPaymentLabel: false)
                     titleAttributes.foregroundColor = .white
                     configuration.attributedTitle = AttributedString(
@@ -627,8 +656,13 @@ extension MembershipPlansViewController {
                 } else if let product = products[detail.appleSubscriptionID] {
                     showActionView(showVerifyPaymentLabel: false)
                     titleAttributes.foregroundColor = .white
+                    let title = if detail.plan == currentPlan {
+                        R.string.localizable.renew_plan()
+                    } else {
+                        R.string.localizable.upgrade_plan_for(product.displayPrice)
+                    }
                     configuration.attributedTitle = AttributedString(
-                        R.string.localizable.upgrade_plan_for(product.displayPrice),
+                        title,
                         attributes: titleAttributes
                     )
                     configuration.background.backgroundColor = R.color.theme()

@@ -481,7 +481,7 @@
 "database_access" = "Acceso a la base de datos";
 "database_upgrade_tips" = "La base de datos se está actualizando, puede tardar varios minutos, no cierres esta aplicación.";
 "date" = "Fecha";
-"date_format_date" = "MMM dd, aaaa";
+"date_format_date" = "MMM dd, yyyy";
 "date_format_day" = "hh:mm un";
 "date_format_month" = "E, D MMM";
 "date_format_week_date" = "E, d MMM aaaa";
@@ -751,6 +751,7 @@
 "forward" = "Reenviar";
 "fourth_pin_confirm_hint" = "Sí, hay una cuarta confirmación de PIN y le prometo que es la última para asegurarse de que has recordado tu PIN. El PIN es irrecuperable si se pierde.";
 "free" = "GRATIS";
+"free_inheritance_service" = "Servicio de herencia gratuito";
 "free_recovery_service" = "Servicio de recuperación gratuito";
 "free_transfers_between_wallets_description" = "Transferencias gratuitas entre billeteras, por tiempo limitado.";
 "free_transfers_between_wallets_title" = "Transferencias gratuitas entre billeteras";
@@ -970,11 +971,15 @@
 "max_removable" = "Máximo reducible %@";
 "maximum_deposit" = "Depósito máximo";
 "media" = "Medios de comunicación";
+"member_title_mixin_card" = "Mixin Card";
 "membership_advance" = "Avanzado";
 "membership_advance_description" = "Utilice varias claves en varios dispositivos para evitar un único punto de falla y obtenga un servicio de recuperación descentralizado en caso de pérdida de la clave.";
 "membership_benefit_create_safe" = "Crear %d Mixin Safe.";
+"membership_benefit_free_inheritance_service" = "Utilice el servicio de herencia de forma gratuita.";
 "membership_benefit_free_recovery_service" = "Utilice el servicio de recuperación de forma gratuita.";
 "membership_benefit_get_stars" = "Obtén %d Mixin estrellas.";
+"membership_benefit_mixin_card_platinum" = "Tarjeta de crédito Visa Platinum gratuita";
+"membership_benefit_mixin_card_signature" = "Tarjeta de crédito Visa Signature gratuita";
 "membership_benefit_paid_recovery_service" = "Paga %d Mixin estrellas para usar el servicio de recuperación.";
 "membership_benefit_safe_members" = "%1$d miembros por Mixin Safe, %2$d miembros en total.";
 "membership_elite" = "Expansión";
@@ -982,6 +987,9 @@
 "membership_plan" = "Planificar";
 "membership_prosperity" = "Prosperidad";
 "membership_prosperity_description" = "Soluciones criptográficas profesionales con soporte 24 horas al día, 7 días a la semana, ideales para oficinas familiares, grandes corporaciones e instituciones financieras.";
+"membership_renew_option_apple_pay_or_card_desc" = "Utilice Apple Pay, tarjeta de crédito o débito para renovar su plan.";
+"membership_renew_option_crypto" = "Criptomonedas";
+"membership_renew_option_crypto_desc" = "Utilice USDT, USDC u otras criptomonedas para renovar su plan.";
 "memo" = "Memorándum";
 "memo_placeholder" = "Ingrese la nota. Si no hay ninguno, simplemente toque \"Siguiente\".";
 "message_e2ee" = "Los mensajes de esta conversación están encriptados de extremo a extremo, toca para obtener más información.";

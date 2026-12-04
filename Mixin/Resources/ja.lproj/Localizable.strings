@@ -751,6 +751,7 @@
 "forward" = "転送";
 "fourth_pin_confirm_hint" = "最終確認：PINコードを確実に記憶してください。ウォレットを失った場合、復元することはできません";
 "free" = "無料";
+"free_inheritance_service" = "無料相続サービス";
 "free_recovery_service" = "無料復旧サービス";
 "free_transfers_between_wallets_description" = "期間限定でウォレット間の送金が無料になります。";
 "free_transfers_between_wallets_title" = "ウォレット間の無料送金";
@@ -970,11 +971,15 @@
 "max_removable" = "最大減少量 %@";
 "maximum_deposit" = "最大入金額";
 "media" = "メディア";
+"member_title_mixin_card" = "Mixin Card";
 "membership_advance" = "前進";
 "membership_advance_description" = "複数のデバイスで複数のキーを使用して単一障害点を回避し、キーの紛失時に分散復旧サービスを利用します。";
 "membership_benefit_create_safe" = "%d個のMixin Safeを作成";
+"membership_benefit_free_inheritance_service" = "相続サービスを無料でご利用ください。";
 "membership_benefit_free_recovery_service" = "無料で復旧サービスをご利用ください。";
 "membership_benefit_get_stars" = "%d Mixin スターを獲得します。";
+"membership_benefit_mixin_card_platinum" = "無料のVisa Platinumクレジットカード";
+"membership_benefit_mixin_card_signature" = "無料のVisa Signatureクレジットカード";
 "membership_benefit_paid_recovery_service" = "%d Mixin Stars に支払います。";
 "membership_benefit_safe_members" = "Mixin Safeごとに%1$d人、合計%2$d人。";
 "membership_elite" = "拡張";
@@ -982,6 +987,9 @@
 "membership_plan" = "計画";
 "membership_prosperity" = "繁栄";
 "membership_prosperity_description" = "ファミリーオフィス、大企業、金融機関に最適な、年中無休のサポートを提供するプロフェッショナルな暗号ソリューション。";
+"membership_renew_option_apple_pay_or_card_desc" = "Apple Pay、クレジットカードまたはデビットカードでプランを更新します。";
+"membership_renew_option_crypto" = "仮想通貨";
+"membership_renew_option_crypto_desc" = "USDT、USDC、またはその他の仮想通貨でプランを更新します。";
 "memo" = "メモ";
 "memo_placeholder" = "メモを入力します。存在しない場合は、「次へ」をタップしてください。";
 "message_e2ee" = "チャットルームでのメッセージはE2Eで暗号化されています。詳細はタップしてください。";

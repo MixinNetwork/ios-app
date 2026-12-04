@@ -52,33 +52,55 @@
                             </label>
                         </subviews>
                     </stackView>
-                    <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="QKT-ac-mW5">
+                    <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" spacing="10" translatesAutoresizingMaskIntoConstraints="NO" id="Pr8-nL-o2P">
                         <rect key="frame" x="16" y="125" width="303" height="44"/>
-                        <constraints>
-                            <constraint firstAttribute="height" constant="44" id="rW7-Kw-wO3"/>
-                        </constraints>
-                        <state key="normal" title="Button"/>
-                        <buttonConfiguration key="configuration" style="plain" title="View Plan" cornerStyle="fixed">
-                            <backgroundConfiguration key="background" cornerRadius="12">
-                                <color key="backgroundColor" name="theme"/>
-                            </backgroundConfiguration>
-                            <fontDescription key="titleFontDescription" type="system" weight="medium" pointSize="16"/>
-                            <color key="baseForegroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
-                        </buttonConfiguration>
-                        <connections>
-                            <action selector="viewPlan:" destination="KGk-i7-Jjw" eventType="touchUpInside" id="yoH-Ng-23C"/>
-                        </connections>
-                    </button>
+                        <subviews>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="xR6-8w-F2m">
+                                <rect key="frame" x="16" y="125" width="303" height="44"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" priority="999" constant="44" id="Sw7-2E-vcc"/>
+                                </constraints>
+                                <state key="normal" title="Button"/>
+                                <buttonConfiguration key="configuration" style="plain" title="Renew Plan" cornerStyle="fixed">
+                                    <backgroundConfiguration key="background" cornerRadius="12">
+                                        <color key="backgroundColor" name="theme"/>
+                                    </backgroundConfiguration>
+                                    <fontDescription key="titleFontDescription" type="system" weight="medium" pointSize="14"/>
+                                    <color key="baseForegroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                                </buttonConfiguration>
+                                <connections>
+                                    <action selector="renewPlan:" destination="KGk-i7-Jjw" eventType="touchUpInside" id="tW3-v7-e8V"/>
+                                </connections>
+                            </button>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="QKT-ac-mW5">
+                                <rect key="frame" x="16" y="125" width="303" height="44"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" priority="999" constant="44" id="rW7-Kw-wO3"/>
+                                </constraints>
+                                <state key="normal" title="Button"/>
+                                <buttonConfiguration key="configuration" style="plain" title="View Plan" cornerStyle="fixed">
+                                    <backgroundConfiguration key="background" cornerRadius="12">
+                                        <color key="backgroundColor" name="theme"/>
+                                    </backgroundConfiguration>
+                                    <fontDescription key="titleFontDescription" type="system" weight="medium" pointSize="14"/>
+                                    <color key="baseForegroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                                </buttonConfiguration>
+                                <connections>
+                                    <action selector="viewPlan:" destination="KGk-i7-Jjw" eventType="touchUpInside" id="yoH-Ng-23C"/>
+                                </connections>
+                            </button>
+                        </subviews>
+                    </stackView>
                 </subviews>
                 <color key="backgroundColor" name="background"/>
                 <constraints>
-                    <constraint firstItem="QKT-ac-mW5" firstAttribute="leading" secondItem="H2p-sc-9uM" secondAttribute="leading" constant="16" id="AjM-nE-TmQ"/>
+                    <constraint firstItem="Pr8-nL-o2P" firstAttribute="leading" secondItem="H2p-sc-9uM" secondAttribute="leading" constant="16" id="AjM-nE-TmQ"/>
                     <constraint firstAttribute="trailing" secondItem="Bzb-hJ-si1" secondAttribute="trailing" constant="16" id="LWz-bE-Thg"/>
                     <constraint firstItem="Bzb-hJ-si1" firstAttribute="top" secondItem="H2p-sc-9uM" secondAttribute="top" constant="20" id="QAo-AX-RoU"/>
                     <constraint firstItem="Bzb-hJ-si1" firstAttribute="leading" secondItem="H2p-sc-9uM" secondAttribute="leading" constant="16" id="Y0H-HR-ldU"/>
-                    <constraint firstAttribute="trailing" secondItem="QKT-ac-mW5" secondAttribute="trailing" constant="16" id="cZN-r6-XYN"/>
-                    <constraint firstItem="QKT-ac-mW5" firstAttribute="top" secondItem="Bzb-hJ-si1" secondAttribute="bottom" constant="20" id="g8e-1X-iB9"/>
-                    <constraint firstAttribute="bottom" secondItem="QKT-ac-mW5" secondAttribute="bottom" constant="20" id="kut-9g-Uz2"/>
+                    <constraint firstAttribute="trailing" secondItem="Pr8-nL-o2P" secondAttribute="trailing" constant="16" id="cZN-r6-XYN"/>
+                    <constraint firstItem="Pr8-nL-o2P" firstAttribute="top" secondItem="Bzb-hJ-si1" secondAttribute="bottom" constant="20" id="g8e-1X-iB9"/>
+                    <constraint firstAttribute="bottom" secondItem="Pr8-nL-o2P" secondAttribute="bottom" constant="20" id="kut-9g-Uz2"/>
                 </constraints>
             </tableViewCellContentView>
             <connections>
@@ -88,6 +110,7 @@
                 <outlet property="membershipLabel" destination="hxO-pP-AvG" id="j1D-rA-jf1"/>
                 <outlet property="membershipStackView" destination="K8N-MP-hoF" id="hkH-66-TQa"/>
                 <outlet property="titleLabel" destination="fqY-LJ-0qm" id="wyE-mT-dsN"/>
+                <outlet property="renewPlanButton" destination="xR6-8w-F2m" id="Ma2-Su-Km2"/>
                 <outlet property="viewPlanButton" destination="QKT-ac-mW5" id="VuH-3b-BgT"/>
             </connections>
             <point key="canvasLocation" x="138.1679389312977" y="41.197183098591552"/>

@@ -65,6 +65,7 @@ final class SafeSnapshotViewController: TransactionViewController {
             wallet: .privacy
         )
         tableView.tableHeaderView = tableHeaderView
+        tableView.register(R.nib.paymentUserGroupCell)
         tableView.dataSource = self
         tableView.delegate = self
         if snapshot.isInscription {
@@ -255,26 +256,17 @@ extension SafeSnapshotViewController {
         
     }
     
-    private class Row {
+    private struct Row {
         
-        struct Style: OptionSet {
-            
-            let rawValue: Int
-            
-            static let unavailable = Style(rawValue: 1 << 0)
-            static let disclosureIndicator = Style(rawValue: 1 << 1)
-            
+        enum Value {
+            case plain(String)
+            case unavailable(String)
+            case disclosureIndicator(String)
+            case user(UserItem)
         }
         
         let key: SnapshotKey
-        let value: String
-        let style: Style
-        
-        init(key: SnapshotKey, value: String, style: Style = []) {
-            self.key = key
-            self.value = value
-            self.style = style
-        }
+        let value: Value
         
     }
     
@@ -287,17 +279,51 @@ extension SafeSnapshotViewController: UITableViewDataSource {
     }
     
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.snapshot_column, for: indexPath)!
         let row = rows[indexPath.row]
-        cell.titleLabel.text = row.key.localized.localizedUppercase
-        cell.subtitleLabel.text = row.value
-        if row.style.contains(.unavailable) {
-            cell.subtitleLabel.textColor = R.color.text_tertiary()!
-        } else {
+        let title = row.key.localized.localizedUppercase
+        switch row.value {
+        case let .plain(text):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: R.reuseIdentifier.snapshot_column,
+                for: indexPath
+            )!
+            cell.titleLabel.text = title
+            cell.subtitleLabel.text = text
             cell.subtitleLabel.textColor = R.color.text()
+            cell.disclosureIndicatorImageView.isHidden = true
+            return cell
+        case let .unavailable(text):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: R.reuseIdentifier.snapshot_column,
+                for: indexPath
+            )!
+            cell.titleLabel.text = title
+            cell.subtitleLabel.text = text
+            cell.subtitleLabel.textColor = R.color.text_tertiary()
+            cell.disclosureIndicatorImageView.isHidden = true
+            return cell
+        case let .disclosureIndicator(text):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: R.reuseIdentifier.snapshot_column,
+                for: indexPath
+            )!
+            cell.titleLabel.text = title
+            cell.subtitleLabel.text = text
+            cell.subtitleLabel.textColor = R.color.text()
+            cell.disclosureIndicatorImageView.isHidden = false
+            return cell
+        case let .user(user):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: R.reuseIdentifier.payment_user_group,
+                for: indexPath
+            )!
+            cell.captionLabel.text = title
+            cell.contentLeadingConstraint.constant = 20
+            cell.contentTrailingConstraint.constant = 20
+            cell.contentStackView.isUserInteractionEnabled = false // The table view handles selection and copying.
+            cell.reloadUsers(with: [user], checkmarkCondition: .never)
+            return cell
         }
-        cell.disclosureIndicatorImageView.isHidden = !row.style.contains(.disclosureIndicator)
-        return cell
     }
     
 }
@@ -340,8 +366,13 @@ extension SafeSnapshotViewController: UITableViewDelegate {
     }
     
     func tableView(_ tableView: UITableView, performAction action: Selector, forRowAt indexPath: IndexPath, withSender sender: Any?) {
-        UIPasteboard.general.string = rows[indexPath.row].value
-        showAutoHiddenHud(style: .notification, text: R.string.localizable.copied())
+        switch rows[indexPath.row].value {
+        case let .plain(text), let .unavailable(text), let .disclosureIndicator(text):
+            UIPasteboard.general.string = text
+            showAutoHiddenHud(style: .notification, text: R.string.localizable.copied())
+        case .user:
+            break
+        }
     }
     
 }
@@ -407,83 +438,65 @@ extension SafeSnapshotViewController {
             if var completed = snapshot.confirmations {
                 completed = min(token.confirmations, completed)
                 let value = R.string.localizable.pending_confirmations(completed, token.confirmations)
-                rows.append(Row(key: .depositProgress, value: value))
+                rows.append(Row(key: .depositProgress, value: .plain(value)))
             }
         } else {
-            rows.append(Row(key: .transactionID, value: snapshot.id))
-            rows.append(Row(key: .transactionHash, value: snapshot.transactionHash))
+            rows.append(Row(key: .transactionID, value: .plain(snapshot.id)))
+            rows.append(Row(key: .transactionHash, value: .plain(snapshot.transactionHash)))
         }
         
         if let deposit = snapshot.deposit {
-            let style: Row.Style
-            let sender: String
-            if deposit.sender.isEmpty {
-                sender = .notApplicable
-                style = .unavailable
+            let sender: Row.Value = if deposit.sender.isEmpty {
+                .unavailable(.notApplicable)
             } else {
-                sender = deposit.sender
-                style = []
+                .plain(deposit.sender)
             }
-            rows.append(Row(key: .sender, value: sender, style: style))
-            rows.append(Row(key: .depositHash, value: deposit.hash))
+            rows.append(Row(key: .sender, value: sender))
+            rows.append(Row(key: .depositHash, value: .plain(deposit.hash)))
         } else if let withdrawal = snapshot.withdrawal {
-            let receiver: String
-            let receiverStyle: Row.Style
-            if withdrawal.receiver.isEmpty {
-                receiver = .notApplicable
-                receiverStyle = .unavailable
+            let receiver: Row.Value = if withdrawal.receiver.isEmpty {
+                .unavailable(.notApplicable)
             } else {
-                receiver = withdrawal.receiver
-                receiverStyle = []
+                .plain(withdrawal.receiver)
             }
-            rows.append(Row(key: .receiver, value: receiver, style: receiverStyle))
+            rows.append(Row(key: .receiver, value: receiver))
             
-            let withdrawalHash: String
-            let withdrawalStyle: Row.Style
-            if withdrawal.hash.isEmpty {
-                withdrawalHash = R.string.localizable.withdrawal_pending()
-                withdrawalStyle = .unavailable
+            let withdrawalHash: Row.Value = if withdrawal.hash.isEmpty {
+                .unavailable(R.string.localizable.withdrawal_pending())
             } else {
-                withdrawalHash = withdrawal.hash
-                withdrawalStyle = []
+                .plain(withdrawal.hash)
             }
-            rows.append(Row(key: .withdrawalHash, value: withdrawalHash, style: withdrawalStyle))
+            rows.append(Row(key: .withdrawalHash, value: withdrawalHash))
         } else {
             if let inscriptionHash = snapshot.inscriptionHash {
-                rows.append(Row(key: .inscriptionHash, value: inscriptionHash))
+                rows.append(Row(key: .inscriptionHash, value: .plain(inscriptionHash)))
                 if let inscription = inscription {
-                    rows.append(Row(key: .collectionName, value: inscription.collectionName))
-                    rows.append(Row(key: .id, value: inscription.sequenceRepresentation))
+                    rows.append(Row(key: .collectionName, value: .plain(inscription.collectionName)))
+                    rows.append(Row(key: .id, value: .plain(inscription.sequenceRepresentation)))
                 }
             }
-            let style: Row.Style
-            let opponentName: String
-            if let name = snapshot.opponentFullname {
-                opponentName = name
-                style = []
+            let key: SnapshotKey = snapshot.amount.hasMinusPrefix ? .receiver : .sender
+            if let userID = snapshot.opponentUserID,
+               !userID.isEmpty,
+               let user = UserDAO.shared.getUser(userId: userID)
+            {
+                rows.append(Row(key: key, value: .user(user)))
+            } else if let name = snapshot.opponentFullname {
+                rows.append(Row(key: key, value: .plain(name)))
             } else {
-                opponentName = .notApplicable
-                style = .unavailable
-            }
-            if snapshot.amount.hasMinusPrefix {
-                rows.append(Row(key: .receiver, value: opponentName, style: style))
-            } else {
-                rows.append(Row(key: .sender, value: opponentName, style: style))
+                rows.append(Row(key: key, value: .unavailable(.notApplicable)))
             }
         }
         if !snapshot.memo.isEmpty {
-            let style: Row.Style
-            let value: String
-            if let utf8DecodedMemo = snapshot.utf8DecodedMemo {
-                style = .disclosureIndicator
-                value = utf8DecodedMemo
+            let value: Row.Value = if let utf8DecodedMemo = snapshot.utf8DecodedMemo {
+                .disclosureIndicator(utf8DecodedMemo)
             } else {
-                style = []
-                value = snapshot.memo
+                .plain(snapshot.memo)
             }
-            rows.append(Row(key: .memo, value: value, style: style))
+            rows.append(Row(key: .memo, value: value))
         }
-        rows.append(Row(key: .createdAt, value: DateFormatter.dateFull.string(from: snapshot.createdAt.toUTCDate())))
+        let date = DateFormatter.dateFull.string(from: snapshot.createdAt.toUTCDate())
+        rows.append(Row(key: .createdAt, value: .plain(date)))
         self.rows = rows
         tableView.reloadData()
     }

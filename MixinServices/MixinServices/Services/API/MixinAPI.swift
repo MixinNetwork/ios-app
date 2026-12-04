@@ -280,7 +280,7 @@ extension MixinAPI {
             signingTime: Date?,
         ) -> MixinAPIError? {
             let error = responseTimeError(
-                serverTimeHeader: response?.value(forHTTPHeaderField: "x-server-time"),
+                xServerTime: response?.value(forHTTPHeaderField: "x-server-time"),
                 requireServerTime: requireServerTime,
                 signingTime: signingTime,
                 responseTime: Date(),
@@ -407,7 +407,7 @@ extension MixinAPI {
     }
     
     static func responseTimeError(
-        serverTimeHeader: String?,
+        xServerTime: String?,
         requireServerTime: Bool,
         signingTime: Date?,
         responseTime: Date,
@@ -415,9 +415,7 @@ extension MixinAPI {
         if let signingTime, abs(responseTime.timeIntervalSince(signingTime)) > .clockSkewTolerance {
             return .requestSigningTimeout
         }
-        guard let serverTimeHeader,
-              let nanoseconds = TimeInterval(serverTimeHeader), nanoseconds.isFinite, nanoseconds > 0
-        else {
+        guard let xServerTime, let nanoseconds = TimeInterval(xServerTime), nanoseconds.isFinite, nanoseconds > 0 else {
             return requireServerTime ? .response(.internalServerError) : nil
         }
         let serverTime = Date(timeIntervalSince1970: nanoseconds / TimeInterval(NSEC_PER_SEC))

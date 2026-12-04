@@ -361,32 +361,33 @@ extension WebSocketService: WebSocketConnectionDelegate {
     
     func webSocketConnectionDidOpen(
         _ connection: WebSocketConnection,
-        serverTime: Double?,
+        xServerTime: String?,
     ) {
         guard status == .connecting else {
             return
         }
-        if let serverTime, serverTime > 0 {
-            let signingDate = handshakeSigningDate
-            let serverDate = Date(timeIntervalSince1970: serverTime / 1_000_000_000)
-            if abs(serverDate.timeIntervalSince(signingDate)) > .clockSkewTolerance {
-                if -signingDate.timeIntervalSinceNow > .clockSkewTolerance {
-                    reconnect(shouldCloseExistingConnection: true)
-                } else {
-                    AppGroupUserDefaults.isClockSkewed = true
-                    disconnect()
-                    NotificationCenter.default.post(
-                        onMainThread: MixinService.clockSkewDetectedNotification,
-                        object: self
-                    )
-                }
-                return
-            }
+        let error = MixinAPI.responseTimeError(
+            xServerTime: xServerTime,
+            requireServerTime: false,
+            signingTime: handshakeSigningDate,
+            responseTime: Date(),
+        )
+        switch error {
+        case .none:
+            updateStatus(.connected)
+            ReceiveMessageService.shared.processReceiveMessages()
+            requestListPendingMessages()
+            ConcurrentJobQueue.shared.resume()
+        case .clockSkewDetected:
+            AppGroupUserDefaults.isClockSkewed = true
+            disconnect()
+            NotificationCenter.default.post(
+                onMainThread: MixinService.clockSkewDetectedNotification,
+                object: self,
+            )
+        default:
+            reconnect(shouldCloseExistingConnection: true)
         }
-        updateStatus(.connected)
-        ReceiveMessageService.shared.processReceiveMessages()
-        requestListPendingMessages()
-        ConcurrentJobQueue.shared.resume()
     }
     
     func webSocketConnection(

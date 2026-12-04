@@ -8,4 +8,6 @@ public extension TimeInterval {
     public static let week: TimeInterval = 7 * .day
     public static let month: TimeInterval = 30 * .day
     
+    internal static let clockSkewTolerance: TimeInterval = .minute
+    
 }

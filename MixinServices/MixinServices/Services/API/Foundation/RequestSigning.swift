@@ -14,13 +14,13 @@ enum RequestSigning {
         }
     }
     
-    static func signedHeaders(for request: URLRequest) -> [String: String] {
+    static func signedHeaders(for request: URLRequest, requestTime: Date) -> [String: String] {
         var headers = Self.baseHeaders
-        let requestId = request.value(forHTTPHeaderField: "X-Request-Id") ?? UUID().uuidString.lowercased()
-        if let signedToken = Self.signedToken(request: request, requestId: requestId) {
+        let requestID = request.value(forHTTPHeaderField: "X-Request-Id") ?? UUID().uuidString.lowercased()
+        if let signedToken = Self.signedToken(request: request, requestID: requestID, requestTime: requestTime) {
             headers["Authorization"] = signedToken
         }
-        headers["X-Request-Id"] = requestId
+        headers["X-Request-Id"] = requestID
         return headers
     }
     
@@ -41,7 +41,11 @@ extension RequestSigning {
     
     private static var cachedEdDSAPrivateKey: Ed25519PrivateKey?
     
-    private static func signedToken(request: URLRequest, requestId: String) -> String? {
+    private static func signedToken(
+        request: URLRequest,
+        requestID: String,
+        requestTime: Date,
+    ) -> String? {
         guard let account = LoginManager.shared.account else {
             return nil
         }
@@ -51,13 +55,12 @@ extension RequestSigning {
         guard let key = edDSAPrivateKey else {
             return nil
         }
-        let date = Date()
         let claims = JWT.Claims(
             uid: account.userID,
             sid: account.sessionID,
-            iat: date,
-            exp: date.addingTimeInterval(5 * .minute),
-            jti: requestId,
+            iat: requestTime,
+            exp: requestTime.addingTimeInterval(5 * .minute),
+            jti: requestID,
             sig: sig,
             scp: "FULL"
         )

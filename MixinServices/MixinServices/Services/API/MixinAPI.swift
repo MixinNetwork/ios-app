@@ -274,26 +274,30 @@ extension MixinAPI {
         let requestTime = Date()
         let host = MixinHost.http
         
-        func serverTimeError(in response: HTTPURLResponse?, requireServerTime: Bool) -> MixinAPIError? {
-            guard let header = response?.value(forHTTPHeaderField: "x-server-time"),
-                  let nanoseconds = TimeInterval(header), nanoseconds.isFinite, nanoseconds > 0
-            else {
-                return requireServerTime ? .response(.internalServerError) : nil
+        func serverTimeError(
+            in response: HTTPURLResponse?,
+            requireServerTime: Bool,
+            signingTime: Date?,
+        ) -> MixinAPIError? {
+            let error = responseTimeError(
+                serverTimeHeader: response?.value(forHTTPHeaderField: "x-server-time"),
+                requireServerTime: requireServerTime,
+                signingTime: signingTime,
+                responseTime: Date(),
+            )
+            if case .clockSkewDetected? = error {
+                AppGroupUserDefaults.isClockSkewed = true
+                DispatchQueue.main.async {
+                    WebSocketService.shared.disconnect()
+                    NotificationCenter.default.post(name: MixinService.clockSkewDetectedNotification, object: self)
+                }
             }
-            let serverTime = Date(timeIntervalSince1970: nanoseconds / TimeInterval(NSEC_PER_SEC))
-            guard abs(serverTime.timeIntervalSinceNow) > .clockSkewTolerance else {
-                return nil
-            }
-            AppGroupUserDefaults.isClockSkewed = true
-            DispatchQueue.main.async {
-                WebSocketService.shared.disconnect()
-                NotificationCenter.default.post(name: MixinService.clockSkewDetectedNotification, object: self)
-            }
-            return .clockSkewDetected
+            return error
         }
         
         func handleDeauthorization(requestID: String, response: HTTPURLResponse?) {
-            if abs(requestTime.timeIntervalSinceNow) > .clockSkewTolerance {
+            switch serverTimeError(in: response, requireServerTime: true, signingTime: requestTime) {
+            case .requestSigningTimeout?:
                 let info: Logger.UserInfo = [
                     "options": options,
                     "interval": requestTime.timeIntervalSinceNow,
@@ -301,20 +305,23 @@ extension MixinAPI {
                     "url": response?.url?.path ?? ""
                 ]
                 Logger.general.info(category: "MixinAPI", message: "Request signing timeout", userInfo: info)
-                if !options.contains(.disableRetryOnRequestSigningTimeout) {
-                    request(
-                        makeRequest: makeRequest,
-                        options: options,
-                        isAsync: isAsync,
-                        queue: queue,
-                        completion: completion,
-                    )
-                } else {
+                if options.contains(.disableRetryOnRequestSigningTimeout) {
+                    completion(.failure(.requestSigningTimeout))
+                    return
+                }
+                let retry = request(
+                    makeRequest: makeRequest,
+                    options: options + [.disableRetryOnRequestSigningTimeout],
+                    isAsync: isAsync,
+                    queue: queue,
+                    completion: completion,
+                )
+                if retry == nil {
                     completion(.failure(.requestSigningTimeout))
                 }
-            } else if let error = serverTimeError(in: response, requireServerTime: true) {
+            case let error?:
                 completion(.failure(error))
-            } else {
+            case nil:
                 completion(.failure(.response(.unauthorized)))
                 reporter.report(error: MixinServicesError.logout(isAsyncRequest: true))
                 LoginManager.shared.logout(
@@ -327,7 +334,11 @@ extension MixinAPI {
             .validate(statusCode: 200...299)
             .responseData(queue: queue, completionHandler: { (response) in
                 if options.contains(.validateServerTime),
-                   let error = serverTimeError(in: response.response, requireServerTime: response.error == nil)
+                   let error = serverTimeError(
+                       in: response.response,
+                       requireServerTime: response.error == nil,
+                       signingTime: nil,
+                   )
                 {
                     completion(.failure(error))
                     return
@@ -393,6 +404,30 @@ extension MixinAPI {
                     completion(.failure(.httpTransport(error)))
                 }
             })
+    }
+    
+    static func responseTimeError(
+        serverTimeHeader: String?,
+        requireServerTime: Bool,
+        signingTime: Date?,
+        responseTime: Date,
+    ) -> MixinAPIError? {
+        if let signingTime, abs(responseTime.timeIntervalSince(signingTime)) > .clockSkewTolerance {
+            return .requestSigningTimeout
+        }
+        guard let serverTimeHeader,
+              let nanoseconds = TimeInterval(serverTimeHeader), nanoseconds.isFinite, nanoseconds > 0
+        else {
+            return requireServerTime ? .response(.internalServerError) : nil
+        }
+        let serverTime = Date(timeIntervalSince1970: nanoseconds / TimeInterval(NSEC_PER_SEC))
+        if abs(serverTime.timeIntervalSince(responseTime)) > .clockSkewTolerance {
+            return .clockSkewDetected
+        }
+        if let signingTime, abs(serverTime.timeIntervalSince(signingTime)) > .clockSkewTolerance {
+            return .requestSigningTimeout
+        }
+        return nil
     }
     
     private static func shouldToggleServer(for error: AFError) -> Bool {

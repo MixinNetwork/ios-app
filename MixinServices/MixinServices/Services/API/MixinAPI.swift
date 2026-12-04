@@ -12,6 +12,7 @@ open class MixinAPI {
         case requestID(String)
         case timeoutInterval(TimeInterval)
         case rawResponseObject
+        case validateServerTime
     }
     
     public typealias Options = [Option]
@@ -273,11 +274,26 @@ extension MixinAPI {
         let requestTime = Date()
         let host = MixinHost.http
         
+        func serverTimeError(in response: HTTPURLResponse?, requireServerTime: Bool) -> MixinAPIError? {
+            guard let header = response?.value(forHTTPHeaderField: "x-server-time"),
+                  let nanoseconds = TimeInterval(header), nanoseconds.isFinite, nanoseconds > 0
+            else {
+                return requireServerTime ? .response(.internalServerError) : nil
+            }
+            let serverTime = Date(timeIntervalSince1970: nanoseconds / TimeInterval(NSEC_PER_SEC))
+            guard abs(serverTime.timeIntervalSinceNow) > .clockSkewTolerance else {
+                return nil
+            }
+            AppGroupUserDefaults.isClockSkewed = true
+            DispatchQueue.main.async {
+                WebSocketService.shared.disconnect()
+                NotificationCenter.default.post(name: MixinService.clockSkewDetectedNotification, object: self)
+            }
+            return .clockSkewDetected
+        }
+        
         func handleDeauthorization(requestID: String, response: HTTPURLResponse?) {
-            let xServerTime = TimeInterval(response?.value(forHTTPHeaderField: "x-server-time") ?? "0") ?? 0
-            let serverTimeIntervalSince1970 = xServerTime / TimeInterval(NSEC_PER_SEC)
-            let serverTime = Date(timeIntervalSince1970: serverTimeIntervalSince1970)
-            if abs(requestTime.timeIntervalSinceNow) > .minute {
+            if abs(requestTime.timeIntervalSinceNow) > .clockSkewTolerance {
                 let info: Logger.UserInfo = [
                     "options": options,
                     "interval": requestTime.timeIntervalSinceNow,
@@ -296,13 +312,8 @@ extension MixinAPI {
                 } else {
                     completion(.failure(.requestSigningTimeout))
                 }
-            } else if abs(serverTime.timeIntervalSinceNow) > 1 * .minute {
-                AppGroupUserDefaults.isClockSkewed = true
-                DispatchQueue.main.async {
-                    WebSocketService.shared.disconnect()
-                    NotificationCenter.default.post(name: MixinService.clockSkewDetectedNotification, object: self)
-                }
-                completion(.failure(.clockSkewDetected))
+            } else if let error = serverTimeError(in: response, requireServerTime: true) {
+                completion(.failure(error))
             } else {
                 completion(.failure(.response(.unauthorized)))
                 reporter.report(error: MixinServicesError.logout(isAsyncRequest: true))
@@ -315,6 +326,12 @@ extension MixinAPI {
         return makeRequest(session, AccessTokenInterceptor(requestTime: requestTime))
             .validate(statusCode: 200...299)
             .responseData(queue: queue, completionHandler: { (response) in
+                if options.contains(.validateServerTime),
+                   let error = serverTimeError(in: response.response, requireServerTime: response.error == nil)
+                {
+                    completion(.failure(error))
+                    return
+                }
                 let requestId = response.request?.value(forHTTPHeaderField: "x-request-id") ?? ""
                 let path = response.request?.url?.path ?? "(null)"
                 
@@ -408,7 +425,7 @@ fileprivate extension Collection where Element == MixinAPI.Option {
     fileprivate func apply(to request: inout URLRequest) {
         for option in self {
             switch option {
-            case .authIndependent, .disableRetryOnRequestSigningTimeout, .rawResponseObject:
+            case .authIndependent, .disableRetryOnRequestSigningTimeout, .rawResponseObject, .validateServerTime:
                 break
             case let .requestID(requestID):
                 request.setValue(requestID, forHTTPHeaderField: "X-Request-Id")

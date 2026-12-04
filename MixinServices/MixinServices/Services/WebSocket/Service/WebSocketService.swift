@@ -369,8 +369,8 @@ extension WebSocketService: WebSocketConnectionDelegate {
         if let serverTime, serverTime > 0 {
             let signingDate = handshakeSigningDate
             let serverDate = Date(timeIntervalSince1970: serverTime / 1_000_000_000)
-            if abs(serverDate.timeIntervalSince(signingDate)) > 1 * .minute {
-                if -signingDate.timeIntervalSinceNow > 60 {
+            if abs(serverDate.timeIntervalSince(signingDate)) > .clockSkewTolerance {
+                if -signingDate.timeIntervalSinceNow > .clockSkewTolerance {
                     reconnect(shouldCloseExistingConnection: true)
                 } else {
                     AppGroupUserDefaults.isClockSkewed = true

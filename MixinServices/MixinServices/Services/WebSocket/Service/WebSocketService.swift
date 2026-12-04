@@ -366,11 +366,16 @@ extension WebSocketService: WebSocketConnectionDelegate {
         guard status == .connecting else {
             return
         }
+        let responseTime = Date()
+        if abs(responseTime.timeIntervalSince(handshakeSigningDate)) > .clockSkewTolerance {
+            reconnect(shouldCloseExistingConnection: true)
+            return
+        }
         let error = MixinAPI.responseTimeError(
             xServerTime: xServerTime,
             requireServerTime: false,
-            signingTime: handshakeSigningDate,
-            responseTime: Date(),
+            signingTime: nil,
+            responseTime: responseTime,
         )
         switch error {
         case .none:

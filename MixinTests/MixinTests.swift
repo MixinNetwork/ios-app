@@ -19,11 +19,23 @@ struct MixinTests {
     @Test @MainActor func membershipRenewalButtons() throws {
         let nib = UINib(nibName: "MembershipCell", bundle: Bundle(for: MembershipCell.self))
         let cell = try #require(nib.instantiate(withOwner: nil).first as? MembershipCell)
+        let expectedFont = UIFontMetrics.default.scaledFont(
+            for: .systemFont(ofSize: 14, weight: .medium)
+        )
+        for button in [cell.renewPlanButton!, cell.viewPlanButton!] {
+            let configuration = try #require(button.configuration)
+            #expect(configuration.background.cornerRadius == 12)
+            #expect(configuration.contentInsets == NSDirectionalEdgeInsets(top: 14, leading: 0, bottom: 14, trailing: 0))
+            let title = try #require(configuration.attributedTitle)
+            #expect(title.runs.first?.uiKit.font == expectedFont)
+        }
         let day: TimeInterval = 24 * 60 * 60
         for (remaining, renew, view) in [(14 * day, true, true), (-day, true, true), (15 * day, false, true)] {
             cell.load(plan: .elite, expiredAt: Date(timeIntervalSinceNow: remaining))
             #expect(cell.renewPlanButton.isHidden == !renew)
             #expect(cell.viewPlanButton.isHidden == !view)
+            #expect(cell.viewPlanButton.configuration?.baseForegroundColor == (renew ? R.color.theme() : .white))
+            #expect(cell.viewPlanButton.configuration?.baseBackgroundColor == (renew ? R.color.background_quaternary() : R.color.theme()))
         }
     }
     

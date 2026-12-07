@@ -33,6 +33,16 @@ final class MembershipCell: UITableViewCell {
         renewPlanButton.titleLabel?.adjustsFontForContentSizeCategory = true
         viewPlanButton.titleLabel?.adjustsFontForContentSizeCategory = true
         titleLabel.text = R.string.localizable.membership_plan()
+        renewPlanButton.configuration?.attributedTitle = AttributedString(
+            string: R.string.localizable.renew_plan(),
+            scalingByFontSize: 14,
+            weight: .medium
+        )
+        viewPlanButton.configuration?.attributedTitle = AttributedString(
+            string: R.string.localizable.view_plan(),
+            scalingByFontSize: 14,
+            weight: .medium
+        )
     }
     
     func load(plan: User.Membership.Plan, expiredAt: Date) {
@@ -54,13 +64,8 @@ final class MembershipCell: UITableViewCell {
         expirationLabel.text = expired ? R.string.localizable.expired_on(date) : R.string.localizable.expires_on(date)
         expirationLabel.textColor = showRenew ? R.color.error_red() : R.color.text_secondary()
         renewPlanButton.isHidden = !showRenew
-        var attributes = AttributeContainer()
-        attributes.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 14, weight: .medium))
-        attributes.foregroundColor = .white
-        renewPlanButton.configuration?.attributedTitle = AttributedString(R.string.localizable.renew_plan(), attributes: attributes)
-        attributes.foregroundColor = showRenew ? R.color.theme() : .white
-        viewPlanButton.configuration?.background.backgroundColor = showRenew ? R.color.background_secondary() : R.color.theme()
-        viewPlanButton.configuration?.attributedTitle = AttributedString(R.string.localizable.view_plan(), attributes: attributes)
+        viewPlanButton.configuration?.baseForegroundColor = showRenew ? R.color.theme() : .white
+        viewPlanButton.configuration?.baseBackgroundColor = showRenew ? R.color.background_quaternary() : R.color.theme()
     }
     
     @IBAction func renewPlan(_ sender: Any) {

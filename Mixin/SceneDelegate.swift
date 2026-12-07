@@ -391,6 +391,9 @@ extension SceneDelegate {
     
     @discardableResult
     private func handleURL(_ url: URL, from source: UrlWindow.Source) -> Bool {
+        if AppsFlyerService.shared.handleURL(url) {
+            return true
+        }
         guard LoginManager.shared.isLoggedIn else {
             return false
         }
@@ -404,6 +407,9 @@ extension SceneDelegate {
     
     @discardableResult
     private func handleUserActivity(_ userActivity: NSUserActivity) -> Bool {
+        if let handled = AppsFlyerService.shared.handleUserActivity(userActivity) {
+            return handled
+        }
         guard LoginManager.shared.isLoggedIn else {
             return false
         }

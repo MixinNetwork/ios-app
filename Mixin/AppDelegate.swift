@@ -5,7 +5,6 @@ import FirebaseCore
 import FirebaseAnalytics
 import FirebasePerformance
 import FirebaseCrashlytics
-import AppsFlyerLib
 import SDWebImage
 import SDWebImageLottieCoder
 import SDWebImageSVGCoder
@@ -13,7 +12,7 @@ import MixinServices
 
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     
-    static let protectedDataReadyNotification = Notification.Name("one.mixin.services.AppDelegate.ProtectedDataReady")
+    static let protectedDataReadyNotification = Notification.Name("one.mixin.messenger.AppDelegate.ProtectedDataReady")
     
     static var current: AppDelegate {
         UIApplication.shared.delegate as! AppDelegate
@@ -58,16 +57,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
         
         configAnalytics()
-        if let key = MixinKeys.appsFlyer {
-            AppsFlyerLib.shared().initialize(devKey: key, appId: appStoreAppID)
-        } else {
-            assertionFailure("Missing AppsFlyer key")
-        }
-        AppsFlyerLib.shared().delegate = self
-        AppsFlyerLib.shared().registerSessionReadyListener {
-            Logger.general.info(category: "AppsFlyer", message: "Session ready")
-            self.startAppsFlyerIfReady()
-        }
         addObservers()
         Logger.general.info(category: "AppDelegate", message: "App \(Bundle.main.shortVersionString)(\(Bundle.main.bundleVersion)) did finish launching with state: \(UIApplication.shared.applicationStateString), device: \(Device.current.machineName) \(ProcessInfo.processInfo.operatingSystemVersionString), id: \(Device.current.id)")
         if UIApplication.shared.applicationState == .background {
@@ -211,7 +200,8 @@ extension AppDelegate {
         UIApplication.shared.unregisterForRemoteNotifications()
         
         Analytics.setUserID(nil)
-        AppsFlyerLib.shared().customerUserID = nil
+        AppsFlyerService.shared.clearPendingReferralCode()
+        AppsFlyerService.shared.setCustomerUserID(nil)
     }
     
 }
@@ -236,6 +226,7 @@ extension AppDelegate {
         }
         AppGroupUserDefaults.User.updateLastUpdateOrInstallDateIfNeeded()
         if let account = LoginManager.shared.account {
+            AppsFlyerService.shared.configure()
             reporter.registerUserInformation(account: account)
         }
         MixinServices.printSignalLog = { (message: UnsafePointer<Int8>!) -> Void in
@@ -260,76 +251,6 @@ extension AppDelegate {
         } else {
             return .portrait
         }
-    }
-    
-}
-
-extension AppDelegate {
-    
-    func startAppsFlyerIfReady() {
-        guard AppsFlyerLib.shared().isSessionReady() else {
-            return
-        }
-        var customData: [String: Any] = [:]
-        if let appInstanceID = Analytics.appInstanceID() {
-            customData["app_instance_id"] = appInstanceID
-        } else {
-            assertionFailure("Missing app_instance_id")
-        }
-        Task {
-            do {
-                let sessionID = try await Analytics.sessionID()
-                customData["ga_session_id"] = sessionID
-            } catch {
-                let nsError = error as NSError
-                if nsError.domain == "com.google.gmp.measurement.ErrorDomain" && nsError.code == 13 {
-                    // Analytics uninitialized, commonly caused by poor/blocked network reachability
-                    // to Google's endpoints rather than a Mixin-side bug, only log it locally.
-                    Logger.general.error(category: "AppsFlyer", message: "Get ga_session_id: \(error)")
-                } else {
-                    reporter.report(error: error)
-                }
-            }
-            Logger.general.debug(category: "AppsFlyer", message: "Reporting \(customData)")
-            AppsFlyerLib.shared().customData = customData
-            if let userID = LoginManager.shared.account?.userID {
-                AppsFlyerLib.shared().customerUserID = Reporter.userIDHash(userID: userID)
-            } else {
-                AppsFlyerLib.shared().customerUserID = nil
-            }
-            do {
-                try await AppsFlyerLib.shared().start()
-            } catch {
-                let nsError = error as NSError
-                if nsError.domain == "com.appsflyer.sdk.event" && nsError.code == 10 {
-                    // AppsFlyer throttles session starts via `minTimeBetweenSessions`, which this
-                    // method can hit when called again shortly after a previous call.
-                    Logger.general.info(category: "AppsFlyer", message: "Start throttled: \(error)")
-                } else {
-                    reporter.report(error: error)
-                }
-            }
-        }
-    }
-    
-}
-
-extension AppDelegate : AppsFlyerLibDelegate {
-
-    // Handle Organic/Non-organic installation
-    func onConversionDataSuccess(_ conversionInfo: [AnyHashable : Any]) {
-        let status = conversionInfo["af_status"] as? String
-        let mediaSource = conversionInfo["media_source"] as? String
-        let campaign = conversionInfo["campaign"] as? String
-        
-        reporter.updateUserProperty(key: "af_source", value: status ?? "")
-        reporter.updateUserProperty(key: "af_media_source", value: mediaSource ?? "")
-        reporter.updateUserProperty(key: "af_campaign", value: campaign ?? "")
-        Logger.general.debug(category: "AppsFlyer", message: "status \(conversionInfo)")
-    }
- 
-    func onConversionDataFail(_ error: any Error) {
-        Logger.general.error(category: "AppsFlyer", message: "onConversionDataFail: \(error)")
     }
     
 }

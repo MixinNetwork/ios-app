@@ -34,7 +34,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>7.2.1</string>
+	<string>7.2.2</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -52,39 +52,6 @@
 	<false/>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
-		<string>snssdk1128</string>
-		<string>snapchat</string>
-		<string>twitter</string>
-		<string>twitterauth</string>
-		<string>fbapi</string>
-		<string>fb-messenger-api</string>
-		<string>fbauth2</string>
-		<string>fbshareextension</string>
-		<string>vk</string>
-		<string>vk-share</string>
-		<string>vkauthorize</string>
-		<string>wechat</string>
-		<string>weixin</string>
-		<string>mqq</string>
-		<string>sinaweibo</string>
-		<string>weibosdk</string>
-		<string>taobao</string>
-		<string>tmall</string>
-		<string>zhihu</string>
-		<string>alipay</string>
-		<string>foxone</string>
-		<string>exin</string>
-		<string>tbopen</string>
-		<string>openapp.jdmobile</string>
-		<string>pinduoduo</string>
-		<string>vipshop</string>
-		<string>dianping</string>
-		<string>imeituan</string>
-		<string>kaola</string>
-		<string>suning</string>
-		<string>yanxuan</string>
-		<string>taobaotravel</string>
-		<string>mogujie</string>
 		<string>iosamap</string>
 		<string>comgooglemaps</string>
 	</array>

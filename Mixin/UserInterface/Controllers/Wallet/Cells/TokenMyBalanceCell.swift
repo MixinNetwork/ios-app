@@ -1,6 +1,6 @@
 import UIKit
 
-final class TokenMyBalanceCell: UITableViewCell {
+final class TokenMyBalanceCell: UICollectionViewCell {
     
     @IBOutlet weak var balanceLabel: UILabel!
     @IBOutlet weak var periodLabel: UILabel!

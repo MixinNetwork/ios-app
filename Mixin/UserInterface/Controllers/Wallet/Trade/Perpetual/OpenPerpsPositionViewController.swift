@@ -166,7 +166,7 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
             marketID: viewModel.market.marketID,
             side: side
         )
-        let nib = R.nib.openPerpetualPositionView
+        let nib = R.nib.openPerpsPositionView
         super.init(leaderPosition: leaderPosition, nibName: nib.name, bundle: nib.bundle)
     }
     

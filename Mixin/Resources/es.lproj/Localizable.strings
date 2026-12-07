@@ -865,6 +865,10 @@
 "joined_in" = "Se ha unido en %@";
 "keep_running_foreground" = "No cierres la pantalla y mantén Mixin ejecutándose en primer plano.";
 "keep_waiting" = "Sigue esperando";
+"kline_close" = "Cierre";
+"kline_high" = "Máximo";
+"kline_low" = "Mínimo";
+"kline_open" = "Apertura";
 "label" = "Etiqueta";
 "landing_delete_content" = "Solicitaste eliminar tu cuenta en %1$@. La cuenta se eliminará el %2$@. Si continúa iniciando sesión, se cancelará la eliminación de su cuenta.";
 "landing_have_account" = "Ya tengo una cuenta";
@@ -1516,6 +1520,7 @@
 "referral_program_introduction_header" = "Únase al programa de referencias e invite a amigos a ganar criptomonedas juntos:";
 "referral_share_desc" = "Escanee para instalar Mixin, use este código de referencia para obtener un reembolso de %@";
 "referral_share_desc_zero" = "Escanee para instalar Mixin";
+"referred_by_a_friend" = "¿Te invitó un amigo?";
 "refresh" = "Actualizar";
 "refunded" = "Reembolsado";
 "reject" = "Rechazar";

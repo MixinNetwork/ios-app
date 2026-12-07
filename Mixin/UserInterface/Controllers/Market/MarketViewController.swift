@@ -5,19 +5,19 @@ final class MarketViewController: UIViewController {
     
     weak var pushingViewController: UIViewController?
     
-    private weak var tableView: UITableView!
+    private weak var collectionView: UICollectionView!
     private weak var actionView: MarketActionView!
     private weak var favoriteButton: FavoriteButton!
     
     private let id: Identifier
     private let isMalicious: Bool
-    private let maliciousWarningReuseIdentifier = "m"
     private let analyticSource: UserOperationAnalytics.TradeSource = .spotMarketDetail
     
     private var market: FavorableMarket?
     private var tokens: [MixinTokenItem]?
     private var tradingToken: MixinTokenItem?
     private var viewModel: MarketViewModel
+    private var isDescriptionExpanded = false
     private var chartPoints: [ChartView.Point]?
     private var chartPeriod: PriceHistoryPeriod = {
         if let value = AppGroupUserDefaults.Wallet.marketChartPeriod,
@@ -31,8 +31,8 @@ final class MarketViewController: UIViewController {
     private var requester: MarketPeriodicRequester?
     
     private var tokenPriceChartCell: TokenPriceChartCell? {
-        let indexPath = IndexPath(row: 0, section: Section.chart.rawValue)
-        return tableView.cellForRow(at: indexPath) as? TokenPriceChartCell
+        let indexPath = IndexPath(item: 0, section: Section.chart.rawValue)
+        return collectionView.cellForItem(at: indexPath) as? TokenPriceChartCell
     }
     
     private var displayChange: TokenPriceChartCell.Change {
@@ -109,39 +109,71 @@ final class MarketViewController: UIViewController {
         
         view.backgroundColor = R.color.background_secondary()
         
-        let tableView = UITableView(frame: view.bounds, style: .insetGrouped)
-        tableView.backgroundColor = R.color.background_secondary()
-        tableView.alwaysBounceVertical = true
-        tableView.estimatedRowHeight = 110
-        tableView.rowHeight = UITableView.automaticDimension
-        tableView.separatorStyle = .none
-        tableView.register(
-            MaliciousTokenWarningCell.self,
-            forCellReuseIdentifier: maliciousWarningReuseIdentifier
+        let layout = UICollectionViewCompositionalLayout { [weak self] sectionIndex, _ in
+            let section = Section(rawValue: sectionIndex)!
+            let size = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1),
+                heightDimension: .estimated(110),
+            )
+            let item = NSCollectionLayoutItem(layoutSize: size)
+            let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
+            let layoutSection = NSCollectionLayoutSection(group: group)
+            guard let self, numberOfItems(in: section) > 0 else {
+                return layoutSection
+            }
+            let insets = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 0, trailing: 20)
+            layoutSection.contentInsets = insets
+            switch section {
+            case .stats, .myBalance, .infos:
+                let background = NSCollectionLayoutDecorationItem.background(
+                    elementKind: SectionBackgroundView.CornerRadius.small.rawValue,
+                )
+                background.contentInsets = insets
+                layoutSection.decorationItems = [background]
+            case .warning, .chart, .description:
+                break
+            }
+            if section == .infos {
+                layoutSection.contentInsets.top += 10
+            }
+            if section == .stats || section == .infos {
+                layoutSection.contentInsets.bottom += 10
+            }
+            return layoutSection
+        }
+        layout.register(
+            SectionBackgroundView.self,
+            forDecorationViewOfKind: SectionBackgroundView.CornerRadius.small.rawValue,
         )
-        tableView.register(R.nib.tokenPriceChartCell)
-        tableView.register(R.nib.insetGroupedTitleCell)
-        tableView.register(R.nib.tokenStatsCell)
-        tableView.register(R.nib.tokenMyBalanceCell)
-        tableView.register(R.nib.tokenInfoCell)
-        tableView.register(R.nib.marketDescriptionCell)
-        tableView.register(UITableViewCell.self,
-                           forCellReuseIdentifier: ReuseIdentifier.emptyCell)
-        tableView.register(UITableViewHeaderFooterView.self,
-                           forHeaderFooterViewReuseIdentifier: ReuseIdentifier.header)
-        view.addSubview(tableView)
-        tableView.snp.makeConstraints { make in
+        let collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+        collectionView.backgroundColor = R.color.background_secondary()
+        collectionView.alwaysBounceVertical = true
+        collectionView.register(
+            MaliciousTokenWarningCell.self,
+            forCellWithReuseIdentifier: ReuseIdentifier.warning,
+        )
+        collectionView.register(
+            TokenSectionTitleCell.self,
+            forCellWithReuseIdentifier: ReuseIdentifier.title,
+        )
+        collectionView.register(R.nib.tokenPriceChartCell)
+        collectionView.register(R.nib.tokenStatsCell)
+        collectionView.register(R.nib.tokenMyBalanceCell)
+        collectionView.register(R.nib.tokenInfoCell)
+        collectionView.register(R.nib.marketDescriptionCell)
+        view.addSubview(collectionView)
+        collectionView.snp.makeConstraints { make in
             make.top.leading.trailing.equalToSuperview()
         }
-        self.tableView = tableView
-        tableView.dataSource = self
-        tableView.delegate = self
+        self.collectionView = collectionView
+        collectionView.dataSource = self
+        collectionView.delegate = self
         
         let actionView = R.nib.marketActionView(withOwner: nil)!
         view.addSubview(actionView)
         actionView.snp.makeConstraints { make in
             make.leading.trailing.equalToSuperview()
-            make.top.equalTo(tableView.snp.bottom)
+            make.top.equalTo(collectionView.snp.bottom)
             make.bottom.equalTo(view.safeAreaLayoutGuide.snp.bottom)
             make.height.equalTo(82)
         }
@@ -169,7 +201,7 @@ final class MarketViewController: UIViewController {
         
         if let market {
             viewModel.update(market: market, tokens: [])
-            tableView.reloadData()
+            collectionView.reloadData()
             favoriteButton.setFavorite(market.isFavorite, animated: false)
         }
         reloadFromLocal()
@@ -186,7 +218,7 @@ final class MarketViewController: UIViewController {
             self.market = nil
             self.favoriteButton.isHidden = true
             self.viewModel.updateWithMarketNotFound()
-            self.tableView.reloadData()
+            self.collectionView.reloadData()
             self.actionView.tradeButton.isEnabled = false
             switch id {
             case .coin(let coinID):
@@ -207,9 +239,9 @@ final class MarketViewController: UIViewController {
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         if view.safeAreaInsets.bottom < 1 {
-            tableView.contentInset.bottom = 10
+            collectionView.contentInset.bottom = 10
         } else {
-            tableView.contentInset.bottom = 0
+            collectionView.contentInset.bottom = 0
         }
     }
     
@@ -345,7 +377,7 @@ final class MarketViewController: UIViewController {
                 }
                 self.market = market
                 self.viewModel.update(market: market, tokens: [])
-                self.tableView.reloadData()
+                self.collectionView.reloadData()
                 self.reloadTokens(market: market)
                 self.favoriteButton.setFavorite(market.isFavorite, animated: false)
                 self.actionView.hasAlert = hasAlert
@@ -362,6 +394,23 @@ final class MarketViewController: UIViewController {
             DispatchQueue.main.sync {
                 self?.actionView.hasAlert = hasAlert
             }
+        }
+    }
+    
+    private func numberOfItems(in section: Section) -> Int {
+        switch section {
+        case .warning:
+            isMalicious ? 1 : 0
+        case .chart:
+            1
+        case .stats:
+            viewModel.stats == nil ? 0 : StatsRow.allCases.count
+        case .infos:
+            viewModel.infos.count
+        case .myBalance:
+            viewModel.balance == nil ? 0 : MyBalanceRow.allCases.count
+        case .description:
+            viewModel.description == nil ? 0 : 1
         }
     }
     
@@ -472,7 +521,7 @@ final class MarketViewController: UIViewController {
         self.tokens = tokens
         self.tradingToken = tradingToken
         viewModel.update(market: market, tokens: tokens)
-        tableView.reloadData()
+        collectionView.reloadData()
     }
     
     // `completion` is not called on failure
@@ -522,35 +571,31 @@ final class MarketViewController: UIViewController {
     
 }
 
-extension MarketViewController: UITableViewDataSource {
+extension MarketViewController: UICollectionViewDataSource {
     
-    func numberOfSections(in tableView: UITableView) -> Int {
+    func numberOfSections(in collectionView: UICollectionView) -> Int {
         Section.allCases.count
     }
     
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        switch Section(rawValue: section)! {
-        case .warning:
-            isMalicious ? 1 : 0
-        case .chart:
-            1
-        case .stats:
-            viewModel.stats == nil ? 0 : StatsRow.allCases.count
-        case .infos:
-            viewModel.infos.count + 2 // 2 for separators
-        case .myBalance:
-            viewModel.balance == nil ? 0 : MyBalanceRow.allCases.count
-        case .description:
-            viewModel.description == nil ? 0 : 1
-        }
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        numberOfItems(in: Section(rawValue: section)!)
     }
     
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+    func collectionView(
+        _ collectionView: UICollectionView,
+        cellForItemAt indexPath: IndexPath,
+    ) -> UICollectionViewCell {
         switch Section(rawValue: indexPath.section)! {
         case .warning:
-            return tableView.dequeueReusableCell(withIdentifier: maliciousWarningReuseIdentifier, for: indexPath)
+            return collectionView.dequeueReusableCell(
+                withReuseIdentifier: ReuseIdentifier.warning,
+                for: indexPath,
+            )
         case .chart:
-            let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.token_price_chart, for: indexPath)!
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: R.reuseIdentifier.token_price_chart,
+                for: indexPath,
+            )!
             let isPerpsAvailable: Bool
             if let market {
                 isPerpsAvailable = market.perpsMarketID != nil
@@ -585,9 +630,12 @@ extension MarketViewController: UITableViewDataSource {
             cell.chartView.delegate = self
             return cell
         case .stats:
-            switch StatsRow(rawValue: indexPath.row)! {
+            switch StatsRow(rawValue: indexPath.item)! {
             case .title:
-                let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.inset_grouped_title, for: indexPath)!
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: ReuseIdentifier.title,
+                    for: indexPath,
+                ) as! TokenSectionTitleCell
                 cell.label.text = if let market {
                     market.name
                 } else if let token = tokens?.first {
@@ -598,55 +646,57 @@ extension MarketViewController: UITableViewDataSource {
                 cell.disclosureIndicatorView.isHidden = true
                 return cell
             case .marketCap:
-                let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.token_stats, for: indexPath)!
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: R.reuseIdentifier.token_stats,
+                    for: indexPath,
+                )!
                 cell.leftTitleLabel.text = R.string.localizable.market_cap().uppercased()
                 cell.setLeftContent(text: viewModel.stats?.marketCap)
                 cell.rightTitleLabel.text = R.string.localizable.vol_24h().uppercased()
                 cell.setRightContent(text: viewModel.stats?.fiatMoneyVolume24H)
                 return cell
             case .price:
-                let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.token_stats, for: indexPath)!
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: R.reuseIdentifier.token_stats,
+                    for: indexPath,
+                )!
                 cell.leftTitleLabel.text = R.string.localizable.high_24h().uppercased()
                 cell.setLeftContent(text: viewModel.stats?.high24H)
                 cell.rightTitleLabel.text = R.string.localizable.low_24h().uppercased()
                 cell.setRightContent(text: viewModel.stats?.low24H)
                 return cell
-            case .bottomSeparator:
-                let cell = tableView.dequeueReusableCell(withIdentifier: ReuseIdentifier.emptyCell, for: indexPath)
-                cell.backgroundConfiguration = .groupedCell
-                cell.contentConfiguration = nil
-                return cell
             }
         case .infos:
-            let index = indexPath.row - 1
-            if index >= 0 && index < viewModel.infos.count {
-                let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.token_info, for: indexPath)!
-                let row = viewModel.infos[index]
-                cell.titleLabel.text = row.title
-                cell.primaryContentLabel.text = row.primaryContent
-                cell.primaryContentLabel.textColor = row.primaryContentColor
-                if let content = row.secondaryContent {
-                    (cell.secondaryContentLabel.text, cell.secondaryContentLabel.textColor) = content
-                    cell.secondaryContentLabel.isHidden = false
-                } else {
-                    cell.secondaryContentLabel.isHidden = true
-                }
-                return cell
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: R.reuseIdentifier.token_info,
+                for: indexPath,
+            )!
+            let row = viewModel.infos[indexPath.item]
+            cell.titleLabel.text = row.title
+            cell.primaryContentLabel.text = row.primaryContent
+            cell.primaryContentLabel.textColor = row.primaryContentColor
+            if let content = row.secondaryContent {
+                (cell.secondaryContentLabel.text, cell.secondaryContentLabel.textColor) = content
+                cell.secondaryContentLabel.isHidden = false
             } else {
-                let cell = tableView.dequeueReusableCell(withIdentifier: ReuseIdentifier.emptyCell, for: indexPath)
-                cell.backgroundConfiguration = .groupedCell
-                cell.contentConfiguration = nil
-                return cell
+                cell.secondaryContentLabel.isHidden = true
             }
+            return cell
         case .myBalance:
-            switch MyBalanceRow(rawValue: indexPath.row)! {
+            switch MyBalanceRow(rawValue: indexPath.item)! {
             case .title:
-                let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.inset_grouped_title, for: indexPath)!
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: ReuseIdentifier.title,
+                    for: indexPath,
+                ) as! TokenSectionTitleCell
                 cell.label.text = R.string.localizable.my_balance()
                 cell.disclosureIndicatorView.isHidden = tokens?.isEmpty ?? true
                 return cell
             case .content:
-                let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.token_my_balance, for: indexPath)!
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: R.reuseIdentifier.token_my_balance,
+                    for: indexPath,
+                )!
                 if let balance = viewModel.balance {
                     cell.balanceLabel.text = balance.balance
                     cell.periodLabel.text = nil
@@ -656,7 +706,11 @@ extension MarketViewController: UITableViewDataSource {
                 return cell
             }
         case .description:
-            let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.market_description, for: indexPath)!
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: R.reuseIdentifier.market_description,
+                for: indexPath,
+            )!
+            cell.isExpanded = isDescriptionExpanded
             cell.contentLabel.text = viewModel.description
             cell.delegate = self
             return cell
@@ -665,64 +719,10 @@ extension MarketViewController: UITableViewDataSource {
     
 }
 
-extension MarketViewController: UITableViewDelegate {
+extension MarketViewController: UICollectionViewDelegate {
     
-    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        switch Section(rawValue: indexPath.section)! {
-        case .warning, .chart:
-            return UITableView.automaticDimension
-        case .stats:
-            return switch StatsRow(rawValue: indexPath.row)! {
-            case .title, .price, .marketCap:
-                UITableView.automaticDimension
-            case .bottomSeparator:
-                10
-            }
-        case .infos:
-            let index = indexPath.row - 1
-            return if index >= 0 && index < viewModel.infos.count {
-                UITableView.automaticDimension
-            } else {
-                10
-            }
-        case .myBalance, .description:
-            return UITableView.automaticDimension
-        }
-    }
-    
-    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        switch Section(rawValue: section)! {
-        case .warning:
-            isMalicious ? 10 : .leastNormalMagnitude
-        case .chart:
-            10
-        case .stats:
-            viewModel.stats == nil ? .leastNormalMagnitude : 10
-        case .infos:
-            10
-        case .myBalance:
-            viewModel.balance == nil ? .leastNormalMagnitude : 10
-        case .description:
-            viewModel.description == nil ? .leastNormalMagnitude : 10
-        }
-    }
-    
-    func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
-        .leastNormalMagnitude
-    }
-    
-    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        let view = tableView.dequeueReusableHeaderFooterView(withIdentifier: ReuseIdentifier.header)!
-        view.contentView.backgroundColor = R.color.background_secondary()
-        return view
-    }
-    
-    func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-        nil
-    }
-    
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: true)
         switch Section(rawValue: indexPath.section)! {
         case .myBalance:
             let source = analyticSource.rawValue
@@ -832,12 +832,13 @@ extension MarketViewController: TokenPriceChartCell.Delegate {
 extension MarketViewController: MarketDescriptionCell.Delegate {
     
     func marketDescriptionCellDidSelectMore(_ cell: MarketDescriptionCell) {
-        tableView.beginUpdates()
-        cell.isExpanded = true
-        tableView.endUpdates()
-        if let indexPath = tableView.indexPath(for: cell) {
-            tableView.scrollToRow(at: indexPath, at: .top, animated: true)
+        guard let indexPath = collectionView.indexPath(for: cell) else {
+            return
         }
+        isDescriptionExpanded = true
+        collectionView.reconfigureItems(at: [indexPath])
+        collectionView.layoutIfNeeded()
+        collectionView.scrollToItem(at: indexPath, at: .top, animated: true)
     }
     
 }
@@ -861,8 +862,8 @@ extension MarketViewController {
     }
     
     private enum ReuseIdentifier {
-        static let header = "header"
-        static let emptyCell = "emtpy_cell"
+        static let warning = "warning"
+        static let title = "title"
     }
     
     private enum Section: Int, CaseIterable {
@@ -883,7 +884,6 @@ extension MarketViewController {
         case title
         case marketCap
         case price
-        case bottomSeparator
     }
     
     private final class MarketViewModel {

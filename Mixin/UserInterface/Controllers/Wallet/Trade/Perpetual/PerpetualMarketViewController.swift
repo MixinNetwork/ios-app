@@ -1280,6 +1280,9 @@ extension PerpetualMarketViewController: PerpetualMarketPriceCell.Delegate {
             prefetchAdjacentTimeFrames()
             return false
         }
+        guard chartViewportState.canSwitchTimeFrame(to: cached, timeFrame: target) else {
+            return false
+        }
         cell.setTimeFrame(frame: target, animated: true)
         selectTimeFrame(target, on: cell)
         return true

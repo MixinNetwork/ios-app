@@ -89,8 +89,7 @@ final class RollingNumberLabel: UIView {
                 let glyph = String(character) as NSString
                 glyph.draw(at: origin, withAttributes: [.font: font, .foregroundColor: color.withAlphaComponent(color.cgColor.alpha * alpha)])
             }
-            let key = slots.count - 1 - index
-            if t < 1, let previous = previousDigits[key] {
+            if t < 1, let previous = previousDigits[index] {
                 draw(previous, offsetY: -offset * t, alpha: 1 - t)
                 draw(slot.character, offsetY: offset * (1 - t), alpha: t)
             } else {
@@ -126,6 +125,48 @@ final class RollingNumberLabel: UIView {
         return zip(previous, current).prefix(while: { $0 == $1 }).count
     }
 
+    // Pairs digits by place value so trailing-zero trimming never shifts digits across the decimal separator.
+    static func previousDigitsBySlot(
+        previous: String,
+        current: String,
+        decimalSeparator: String,
+    ) -> [Int: Character] {
+        func placedDigits(_ text: String) -> [(index: Int, place: Int, digit: Character)] {
+            let characters = Array(text)
+            let separator = Array(decimalSeparator)
+            let separatorIndex = separator.isEmpty ? nil : characters.indices.first { index in
+                characters[index...].starts(with: separator)
+            }
+            var digits: [(index: Int, place: Int, digit: Character)] = []
+            var place = 0
+            for index in stride(from: (separatorIndex ?? characters.count) - 1, through: 0, by: -1)
+            where characters[index].wholeNumberValue != nil {
+                digits.append((index, place, characters[index]))
+                place += 1
+            }
+            if let separatorIndex {
+                place = -1
+                for index in (separatorIndex + separator.count)..<characters.count
+                where characters[index].wholeNumberValue != nil {
+                    digits.append((index, place, characters[index]))
+                    place -= 1
+                }
+            }
+            return digits
+        }
+        var previousByPlace: [Int: Character] = [:]
+        for item in placedDigits(previous) {
+            previousByPlace[item.place] = item.digit
+        }
+        var result: [Int: Character] = [:]
+        for item in placedDigits(current) {
+            if let digit = previousByPlace[item.place], digit != item.digit {
+                result[item.index] = digit
+            }
+        }
+        return result
+    }
+    
     func setText(_ newText: String, animated: Bool) {
         guard currentText != newText else { return }
         let previous = currentText
@@ -153,11 +194,11 @@ final class RollingNumberLabel: UIView {
         } else {
             direction = 0
         }
-        for (key, pair) in zip(previous.reversed(), newText.reversed()).enumerated() {
-            if pair.0.isNumber, pair.1.isNumber, pair.0 != pair.1 {
-                previousDigits[key] = pair.0
-            }
-        }
+        previousDigits = Self.previousDigitsBySlot(
+            previous: previous,
+            current: newText,
+            decimalSeparator: Locale.current.decimalSeparator ?? ".",
+        )
         if !previousDigits.isEmpty { roll.start() } else { roll.snapToEnd() }
         suffixStart = highlightChangedSuffix ? Self.findChangedSuffixStart(previous: oldText, current: nextText) : 0
         if (direction > 0 && flashUpColor != nil) || (direction < 0 && flashDownColor != nil) {

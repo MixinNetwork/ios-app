@@ -99,8 +99,10 @@ struct PerpetualCandleZoomRollingTests {
             #expect(cell.chartView.viewportState === state)
             #expect(cell.chartView.timeFrame == .oneMinute)
             #expect(state.candles == series)
-            #expect(!cell.loadingIndicatorView.isAnimating)
+            #expect(cell.loadingIndicatorView.isAnimating)
             #expect(cell.timeFrameStackView.alpha == 1)
+            load(cell, .candles(series), .oneMinute)
+            #expect(!cell.loadingIndicatorView.isAnimating)
         }
         first.loadPrice(title: "Price", content: "$1.00", animated: false)
         #expect(first.priceLabel.accessibilityLabel == "$1.00")
@@ -235,6 +237,152 @@ struct PerpetualCandleZoomRollingTests {
             #expect(view.bounds.contains(tagRect))
             #expect(abs(tagRect.midY - crosshairY) < 0.001)
         }
+    }
+    
+    @Test func alignsRollingDigitsByPlaceValue() {
+        func digits(_ previous: String, _ current: String, _ separator: String) -> [Int: Character] {
+            RollingNumberLabel.previousDigitsBySlot(previous: previous, current: current, decimalSeparator: separator)
+        }
+        #expect(digits("$12.3", "$12.31", ".").isEmpty)
+        #expect(digits("$12.3", "$12.41", ".") == [4: "3"])
+        #expect(digits("$100", "$100.5", ".").isEmpty)
+        #expect(digits("$99.9", "$100", ".") == [2: "9", 3: "9"])
+        #expect(digits("$1,234.5", "$1,235.5", ".") == [5: "4"])
+        #expect(digits("$9,999", "$10,000", ".") == [2: "9", 4: "9", 5: "9", 6: "9"])
+        #expect(digits("12,3", "12,45", ",") == [3: "3"])
+        #expect(digits("1.234,5", "1.244,5", ",") == [3: "3"])
+    }
+    
+    @Test func timeFrameSwitchRequiresCachedAnchor() {
+        let coarse = candles(.fiveMinutes, count: 150)
+        let fullFine = candles(.oneMinute, count: 750)
+        let lateFine = Array(fullFine.suffix(20))
+        func verify(scrolled: Bool, fine: [PerpetualCandleViewModel], expected: Bool) {
+            let state = CandleChartViewportState(candles: [], visibleCount: 30, followLatest: true)
+            state.updateCandles(coarse, timeFrame: .fiveMinutes, isRegularWidth: false)
+            state.updateLayout(plotWidth: 300, isRegularWidth: false)
+            if scrolled {
+                state.scrollByPx(400)
+            }
+            var allowed: Bool?
+            let step: (Int) -> Bool = { _ in
+                allowed = state.canSwitchTimeFrame(to: fine, timeFrame: .oneMinute)
+                #expect(!state.canSwitchTimeFrame(to: [], timeFrame: .oneMinute))
+                return false
+            }
+            _ = state.zoomWithTimeFrame(factor: 2, anchorX: 100, panX: 0, timestamp: 1, onTimeFrameStep: step)
+            _ = state.zoomWithTimeFrame(factor: 15 / 14, anchorX: 100, panX: 0, timestamp: 2, onTimeFrameStep: step)
+            #expect(allowed == expected)
+        }
+        verify(scrolled: true, fine: lateFine, expected: false)
+        verify(scrolled: true, fine: fullFine, expected: true)
+        verify(scrolled: false, fine: lateFine, expected: true)
+    }
+    
+    @Test func shortSeriesCanZoomOutToLargerTimeFrame() {
+        let state = CandleChartViewportState(candles: [], visibleCount: 30, followLatest: true)
+        state.updateCandles(candles(.oneDay, count: 60), timeFrame: .oneDay, isRegularWidth: false)
+        state.updateLayout(plotWidth: 300, isRegularWidth: false)
+        var requested: [Int] = []
+        let result = state.zoomWithTimeFrame(factor: 0.4, anchorX: 100, panX: 0, timestamp: 1) { delta in
+            requested.append(delta)
+            return true
+        }
+        #expect(result == 1)
+        #expect(requested == [1])
+    }
+    
+    @Test func selectionTagsAvoidLatestTagAndDetailCard() throws {
+        func chart(
+            width: CGFloat,
+            close: Double,
+            open: Double,
+            high: Double,
+            low: Double,
+            latest: Decimal,
+        ) -> CandlestickChartView {
+            let view = CandlestickChartView(frame: CGRect(x: 0, y: 0, width: width, height: 300))
+            let series = (0..<60).map { index in
+                PerpetualCandleViewModel(
+                    timestamp: 1_800_000_000_000 + Int64(index) * PerpetualTimeFrame.oneMinute.milliseconds,
+                    time: "",
+                    open: NSDecimalNumber(value: open),
+                    high: NSDecimalNumber(value: high),
+                    low: NSDecimalNumber(value: low),
+                    close: NSDecimalNumber(value: close),
+                )
+            }
+            view.configure(
+                candles: series,
+                timeFrame: .oneMinute,
+                latestPrice: latest,
+                priceFormatMode: .decimal(priceScale: 2),
+                viewportState: nil,
+                animated: false,
+            )
+            return view
+        }
+        
+        let near = chart(width: 375, close: 100, open: 95, high: 110, low: 90, latest: 100.1)
+        near.viewportState.select(at: 100)
+        let nearMetrics = try #require(near.computeRenderMetrics())
+        #expect(nearMetrics.crosshairTagRect != nil)
+        #expect(nearMetrics.latestTagRect == nil)
+        #expect(nearMetrics.latestLineY != nil)
+        
+        let far = chart(width: 375, close: 108, open: 95, high: 110, low: 90, latest: 92)
+        far.viewportState.select(at: 100)
+        let farMetrics = try #require(far.computeRenderMetrics())
+        #expect(farMetrics.crosshairTagRect != nil)
+        #expect(farMetrics.latestTagRect != nil)
+        #expect(farMetrics.latestLineY != nil)
+        
+        let btc = chart(width: 360, close: 98_765.43, open: 97_123.45, high: 99_876.54, low: 96_543.21, latest: 98_000)
+        let plotWidth = try #require(btc.computeRenderMetrics()).plotWidth
+        for x in stride(from: CGFloat(0), through: plotWidth, by: 5) {
+            btc.viewportState.select(at: x)
+            let metrics = try #require(btc.computeRenderMetrics())
+            let card = try #require(metrics.detailCardRect)
+            let tag = try #require(metrics.crosshairTagRect)
+            #expect(card.maxX <= tag.minX)
+        }
+    }
+    
+    @Test func liveWickSurvivesTimeFrameRoundTrip() throws {
+        let nib = UINib(nibName: "PerpetualMarketPriceCell", bundle: Bundle(for: PerpetualMarketPriceCell.self))
+        let cell = try #require(nib.instantiate(withOwner: nil).first as? PerpetualMarketPriceCell)
+        let state = CandleChartViewportState(candles: [], visibleCount: 30, followLatest: true)
+        let nowMillis = Int64(Date().timeIntervalSince1970 * 1000)
+        func openSeries(_ frame: PerpetualTimeFrame) -> [PerpetualCandleViewModel] {
+            let openTimestamp = nowMillis / frame.milliseconds * frame.milliseconds
+            return (0..<30).map { index in
+                PerpetualCandleViewModel(
+                    timestamp: openTimestamp - Int64(29 - index) * frame.milliseconds,
+                    time: "",
+                    open: 100,
+                    high: 105,
+                    low: 95,
+                    close: 100,
+                )
+            }
+        }
+        func load(_ frame: PerpetualTimeFrame, lastPrice: Decimal) {
+            cell.load(
+                chart: .candles(openSeries(frame)),
+                marketID: "test",
+                timeFrame: frame,
+                viewportState: state,
+                priceScale: 2,
+                lastPrice: lastPrice,
+            )
+        }
+        load(.oneHour, lastPrice: 110)
+        #expect(state.liveWicks[.oneHour]?.high == 110)
+        load(.fifteenMinutes, lastPrice: 100)
+        #expect(state.liveWicks[.fifteenMinutes]?.high == 105)
+        load(.oneHour, lastPrice: 100)
+        #expect(state.liveWicks[.oneHour]?.high == 110)
+        #expect(state.candles.last?.high == 110)
     }
     
     private func candles(_ frame: PerpetualTimeFrame, count: Int) -> [PerpetualCandleViewModel] {

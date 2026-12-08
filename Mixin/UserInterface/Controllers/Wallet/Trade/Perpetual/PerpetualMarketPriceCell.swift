@@ -155,7 +155,7 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
         case .candles(let candles) where candles.isEmpty:
             fallthrough
         case .unavailable:
-            viewportState.liveWick = nil
+            viewportState.liveWicks[timeFrame] = nil
             showUnavailableView()
             loadingIndicatorView.stopAnimating()
         case .loading:
@@ -170,11 +170,7 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
                 )
             }
             hideUnavailableView()
-            if chartView.viewportState.candles.isEmpty {
-                loadingIndicatorView.startAnimating()
-            } else {
-                loadingIndicatorView.stopAnimating()
-            }
+            loadingIndicatorView.startAnimating()
         case .candles(let candles):
             configureChart(candles: candles, marketID: marketID, viewportState: viewportState)
             hideUnavailableView()
@@ -273,9 +269,9 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
             marketID: marketID,
             timeFrame: timeFrame,
             nowMillis: nowMillis,
-            cachedWick: viewportState.liveWick,
+            cachedWick: viewportState.liveWicks[timeFrame],
         )
-        viewportState.liveWick = wick
+        viewportState.liveWicks[timeFrame] = wick
         chartView.configure(
             candles: wickedCandles,
             timeFrame: timeFrame,

@@ -31,7 +31,7 @@ final class CandleChartViewportState {
     
     var isScrolling: Bool = false
     var selectedIndex: Int?
-    var liveWick: PerpetualCandleViewModel.LiveWick?
+    var liveWicks: [PerpetualTimeFrame: PerpetualCandleViewModel.LiveWick] = [:]
     
     private var pendingAnchor: PendingTimeFrameAnchor?
     private var lastTimeFrameSwitchTimestamp: TimeInterval = -.greatestFiniteMagnitude
@@ -176,7 +176,7 @@ final class CandleChartViewportState {
         let delta: Int
         if factor > 1 && visibleCount <= Self.zoomInSwitchThreshold {
             delta = -1
-        } else if factor < 1 && visibleCount >= Self.zoomOutSwitchThreshold {
+        } else if factor < 1 && visibleCount >= min(Self.zoomOutSwitchThreshold, maxVisibleCount) {
             delta = 1
         } else {
             return 0
@@ -198,6 +198,17 @@ final class CandleChartViewportState {
         }
         lastTimeFrameSwitchTimestamp = timestamp
         return delta
+    }
+    
+    func canSwitchTimeFrame(to candles: [PerpetualCandleViewModel], timeFrame: PerpetualTimeFrame) -> Bool {
+        guard let first = candles.first, let last = candles.last else {
+            return false
+        }
+        guard let anchor = pendingAnchor, !anchor.followLatest else {
+            return true
+        }
+        return anchor.anchorTimestampMillis >= first.timestamp
+            && anchor.anchorTimestampMillis <= last.timestamp + timeFrame.milliseconds
     }
     
     func updateCandles(

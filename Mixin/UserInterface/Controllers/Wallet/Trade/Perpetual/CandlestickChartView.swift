@@ -360,20 +360,22 @@ final class CandlestickChartView: UIView {
             context.addLine(to: CGPoint(x: metrics.plotWidth, y: latest.lineY))
             context.strokePath()
             
-            let latestAttributes: [NSAttributedString.Key: Any] = [
-                .font: Config.axisFont,
-                .foregroundColor: UIColor.white,
-            ]
-            let tagRadius = safeCornerRadius(latest.tagRect.height / 2, for: latest.tagRect)
-            let tagPath = CGPath(roundedRect: latest.tagRect, cornerWidth: tagRadius, cornerHeight: tagRadius, transform: nil)
-            context.setFillColor(latestColor.cgColor)
-            context.addPath(tagPath)
-            context.fillPath()
-            
-            (latest.priceText as NSString).draw(
-                at: latest.textOrigin,
-                withAttributes: latestAttributes
-            )
+            if latest.showTag {
+                let latestAttributes: [NSAttributedString.Key: Any] = [
+                    .font: Config.axisFont,
+                    .foregroundColor: UIColor.white,
+                ]
+                let tagRadius = safeCornerRadius(latest.tagRect.height / 2, for: latest.tagRect)
+                let tagPath = CGPath(roundedRect: latest.tagRect, cornerWidth: tagRadius, cornerHeight: tagRadius, transform: nil)
+                context.setFillColor(latestColor.cgColor)
+                context.addPath(tagPath)
+                context.fillPath()
+                
+                (latest.priceText as NSString).draw(
+                    at: latest.textOrigin,
+                    withAttributes: latestAttributes
+                )
+            }
             context.restoreGState()
         }
         
@@ -552,6 +554,7 @@ final class CandlestickChartView: UIView {
         let priceText: String
         let isBull: Bool
         let tagRect: CGRect
+        let showTag: Bool
         let textOrigin: CGPoint
     }
     
@@ -761,7 +764,7 @@ final class CandlestickChartView: UIView {
             axisTextX: prepared.axisTextX,
             gridLabelFrames: prepared.gridItems.compactMap(\.labelFrame),
             latestLineY: prepared.latestItem?.lineY,
-            latestTagRect: prepared.latestItem?.tagRect,
+            latestTagRect: prepared.latestItem.flatMap { $0.showTag ? $0.tagRect : nil },
             startTimeFrame: prepared.startTimeFrame,
             endTimeFrame: prepared.endTimeFrame,
             detailCardRect: prepared.selection?.cardRect,
@@ -859,25 +862,6 @@ final class CandlestickChartView: UIView {
         if let previousStep { appendTicks(step: previousStep, previous: true) }
         appendTicks(step: currentStep, previous: false)
         
-        var latestItem: PreparedLatestItem?
-        if showLatest, let latestY, let displayedPrice, let latestDecimal = latestPrice, let lastCandle = candles.last {
-            let priceText = formatPrice(latestDecimal)
-            let textSize = (priceText as NSString).size(withAttributes: axisAttributes)
-            let padH: CGFloat = 6
-            let padV: CGFloat = 2
-            let tagHeight = textSize.height + padV * 2
-            let tagWidth = textSize.width + padH * 2
-            let tagY = max(0, min(bounds.height - tagHeight, latestY - tagHeight / 2))
-            let tagRect = CGRect(x: axisTextX - padH, y: tagY, width: tagWidth, height: tagHeight)
-            latestItem = PreparedLatestItem(
-                lineY: latestY,
-                priceText: priceText,
-                isBull: displayedPrice >= lastCandle.open.doubleValue,
-                tagRect: tagRect,
-                textOrigin: CGPoint(x: axisTextX, y: tagY + padV)
-            )
-        }
-        
         let timeY = plotBottom + Config.timeBottomOffset
         let firstTimeIndex = min(
             max(visibleIndices.lowerBound, Int(ceil(viewportState.end - viewportState.visibleCount))),
@@ -955,20 +939,6 @@ final class CandlestickChartView: UIView {
             let centerX = viewportState.centerX(forIndex: selectedIndex)
             let leftX = centerX - Config.cardCrosshairGap - cardWidth
             let rightX = centerX + Config.cardCrosshairGap
-            let fitsLeft = leftX >= 0
-            let fitsRight = rightX + cardWidth <= bounds.width
-            let preferLeft = centerX > plotWidth / 2
-            let cardX: CGFloat = if preferLeft && fitsLeft {
-                leftX
-            } else if !preferLeft && fitsRight {
-                rightX
-            } else if fitsLeft {
-                leftX
-            } else if fitsRight {
-                rightX
-            } else {
-                preferLeft ? 0 : max(0, bounds.width - cardWidth)
-            }
             let rawCloseY = yCoordinate(
                 for: selected.close.doubleValue,
                 range: range,
@@ -984,6 +954,21 @@ final class CandlestickChartView: UIView {
             let tagHeight = textSize.height + padV * 2
             let tagX = max(0, min(axisTextX - padH, bounds.width - tagWidth))
             let tagY = max(0, min(bounds.height - tagHeight, crosshairY - tagHeight / 2))
+            let cardMaxX = min(plotWidth, tagX)
+            let fitsLeft = leftX >= 0
+            let fitsRight = rightX + cardWidth <= cardMaxX
+            let preferLeft = centerX > plotWidth / 2
+            let cardX: CGFloat = if preferLeft && fitsLeft {
+                leftX
+            } else if !preferLeft && fitsRight {
+                rightX
+            } else if fitsLeft {
+                leftX
+            } else if fitsRight {
+                rightX
+            } else {
+                preferLeft ? 0 : max(0, cardMaxX - cardWidth)
+            }
             selection = PreparedSelection(
                 centerX: centerX,
                 crosshairY: crosshairY,
@@ -994,6 +979,31 @@ final class CandlestickChartView: UIView {
                 cardRect: CGRect(x: cardX, y: cardY, width: cardWidth, height: cardHeight),
                 maxTitleWidth: maxTitleWidth,
                 rows: rows
+            )
+        }
+        
+        var latestItem: PreparedLatestItem?
+        if showLatest, let latestY, let displayedPrice, let latestDecimal = latestPrice, let lastCandle = candles.last {
+            let priceText = formatPrice(latestDecimal)
+            let textSize = (priceText as NSString).size(withAttributes: axisAttributes)
+            let padH: CGFloat = 6
+            let padV: CGFloat = 2
+            let tagHeight = textSize.height + padV * 2
+            let tagWidth = textSize.width + padH * 2
+            let tagY = max(0, min(bounds.height - tagHeight, latestY - tagHeight / 2))
+            let tagRect = CGRect(x: axisTextX - padH, y: tagY, width: tagWidth, height: tagHeight)
+            let showTag = if let selection {
+                !tagRect.intersects(selection.crosshairTagRect.insetBy(dx: 0, dy: -1))
+            } else {
+                true
+            }
+            latestItem = PreparedLatestItem(
+                lineY: latestY,
+                priceText: priceText,
+                isBull: displayedPrice >= lastCandle.open.doubleValue,
+                tagRect: tagRect,
+                showTag: showTag,
+                textOrigin: CGPoint(x: axisTextX, y: tagY + padV)
             )
         }
         

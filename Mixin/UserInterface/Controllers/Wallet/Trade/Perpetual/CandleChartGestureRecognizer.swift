@@ -11,8 +11,8 @@ protocol CandleChartGestureRecognizerDelegate: AnyObject {
         panX: CGFloat,
         timestamp: TimeInterval,
     )
-    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didStartSelectionAt point: CGPoint)
-    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didMoveSelectionTo point: CGPoint)
+    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didStartSelectionAt x: CGFloat)
+    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didMoveSelectionTo x: CGFloat)
     func candleChartGestureDidEndSelection(_ recognizer: CandleChartGestureRecognizer)
 }
 
@@ -118,7 +118,8 @@ final class CandleChartGestureRecognizer: UIGestureRecognizer {
                 mode = .select
                 state = .began
                 heavyFeedback.impactOccurred()
-                chartDelegate?.candleChartGesture(self, didStartSelectionAt: touch.location(in: view))
+                let x = touch.location(in: view).x
+                chartDelegate?.candleChartGesture(self, didStartSelectionAt: x)
             }
             RunLoop.main.add(timer, forMode: .common)
             longPressTimer = timer
@@ -217,7 +218,8 @@ final class CandleChartGestureRecognizer: UIGestureRecognizer {
             
         case .select:
             if let touch = activeTouches.first {
-                chartDelegate?.candleChartGesture(self, didMoveSelectionTo: touch.location(in: view))
+                let x = touch.location(in: view).x
+                chartDelegate?.candleChartGesture(self, didMoveSelectionTo: x)
                 if state == .began || state == .changed {
                     state = .changed
                 }

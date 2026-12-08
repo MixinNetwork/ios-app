@@ -503,21 +503,6 @@ final class CandlestickChartView: UIView {
         }
     }
     
-    static func price(
-        atY y: CGFloat,
-        range: PriceRange,
-        plotTop: CGFloat,
-        plotBottom: CGFloat,
-    ) -> Double {
-        let plotHeight = plotBottom - plotTop
-        guard plotHeight > 0, range.max > range.min else {
-            return range.min
-        }
-        let clampedY = max(plotTop, min(plotBottom, y))
-        let price = range.min + Double((plotBottom - clampedY) / plotHeight) * (range.max - range.min)
-        return max(range.min, min(range.max, price))
-    }
-    
     private func yCoordinate(
         for price: Double,
         range: PriceRange,
@@ -684,7 +669,7 @@ final class CandlestickChartView: UIView {
         risingColor: UIColor,
         fallingColor: UIColor
     ) {
-        // Dashed crosshair lines following the finger
+        // Dashed crosshair lines locked to the selected close
         context.saveGState()
         context.setStrokeColor(textAssistColor.withAlphaComponent(0.7).cgColor)
         context.setLineWidth(1)
@@ -984,20 +969,14 @@ final class CandlestickChartView: UIView {
             } else {
                 preferLeft ? 0 : max(0, bounds.width - cardWidth)
             }
-            let rawY = viewportState.selectedY ?? yCoordinate(
+            let rawCloseY = yCoordinate(
                 for: selected.close.doubleValue,
                 range: range,
                 plotBottom: plotBottom,
                 plotHeight: plotHeight
             )
-            let crosshairY = max(plotTop, min(plotBottom, rawY))
-            let crosshairPrice = Self.price(
-                atY: crosshairY,
-                range: range,
-                plotTop: plotTop,
-                plotBottom: plotBottom,
-            )
-            let crosshairPriceText = formatPrice(Decimal(crosshairPrice))
+            let crosshairY = max(plotTop, min(plotBottom, rawCloseY))
+            let crosshairPriceText = formatPrice(selected.close.decimalValue)
             let textSize = (crosshairPriceText as NSString).size(withAttributes: axisAttributes)
             let padH: CGFloat = 6
             let padV: CGFloat = 2
@@ -1077,14 +1056,14 @@ extension CandlestickChartView: CandleChartGestureRecognizerDelegate {
         setNeedsDisplay()
     }
     
-    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didStartSelectionAt point: CGPoint) {
+    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didStartSelectionAt x: CGFloat) {
         selectionFeedback.prepare()
-        viewportState.select(at: point)
+        viewportState.select(at: x)
         setNeedsDisplay()
     }
     
-    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didMoveSelectionTo point: CGPoint) {
-        if viewportState.select(at: point) {
+    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didMoveSelectionTo x: CGFloat) {
+        if viewportState.select(at: x) {
             selectionFeedback.selectionChanged()
         }
         setNeedsDisplay()

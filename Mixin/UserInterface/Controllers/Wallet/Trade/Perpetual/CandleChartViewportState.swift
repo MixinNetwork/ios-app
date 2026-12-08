@@ -31,6 +31,7 @@ final class CandleChartViewportState {
     
     var isScrolling: Bool = false
     var selectedIndex: Int?
+    var selectedY: CGFloat?
     var liveWicks: [PerpetualTimeFrame: PerpetualCandleViewModel.LiveWick] = [:]
     
     private var pendingAnchor: PendingTimeFrameAnchor?
@@ -229,6 +230,7 @@ final class CandleChartViewportState {
         
         if isTimeFrameChanged, !newCandles.isEmpty {
             selectedIndex = nil
+            selectedY = nil
             if let anchor = pendingAnchor {
                 var count = CGFloat(anchor.visibleDurationMillis) / CGFloat(timeFrame.milliseconds)
                 if anchor.delta < 0 && maxVisibleCount > Self.zoomInSwitchThreshold + 4 {
@@ -253,11 +255,15 @@ final class CandleChartViewportState {
         } else {
             selectedIndex = nil
         }
+        if selectedIndex == nil {
+            selectedY = nil
+        }
         
         guard !newCandles.isEmpty else {
             end = 0
             followLatest = true
             selectedIndex = nil
+            selectedY = nil
             maxAxisWidth = 0
             return
         }
@@ -279,15 +285,17 @@ final class CandleChartViewportState {
     }
     
     @discardableResult
-    func select(at x: CGFloat) -> Bool {
-        let newIndex = indexAt(x: x)
+    func select(at point: CGPoint) -> Bool {
+        let newIndex = indexAt(x: point.x)
         let changed = newIndex != selectedIndex
         selectedIndex = newIndex
+        selectedY = (newIndex != nil && point.y.isFinite) ? point.y : nil
         return changed
     }
     
     func clearSelection() {
         selectedIndex = nil
+        selectedY = nil
     }
     
     func scrollToLatest() {

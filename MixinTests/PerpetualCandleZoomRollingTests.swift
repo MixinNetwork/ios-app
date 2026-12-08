@@ -170,73 +170,122 @@ struct PerpetualCandleZoomRollingTests {
         state.updateCandles(series, timeFrame: .oneMinute, isRegularWidth: false)
         state.updateLayout(plotWidth: 300, isRegularWidth: false)
         
-        #expect(state.select(at: 100))
+        #expect(state.select(at: CGPoint(x: 100, y: 40)))
         let index = try #require(state.selectedIndex)
-        #expect(!state.select(at: 100))
-        #expect(state.selectedIndex == index)
+        #expect(state.selectedY == 40)
+        #expect(!state.select(at: CGPoint(x: 100, y: 80)))
+        #expect(state.selectedIndex == index && state.selectedY == 80)
+        #expect(!state.select(at: CGPoint(x: 100, y: CGFloat.nan)))
+        #expect(state.selectedIndex == index && state.selectedY == nil)
+        #expect(!state.select(at: CGPoint(x: 100, y: CGFloat.infinity)))
+        #expect(state.selectedIndex == index && state.selectedY == nil)
+        #expect(!state.select(at: CGPoint(x: 100, y: -CGFloat.infinity)))
+        #expect(state.selectedIndex == index && state.selectedY == nil)
+        #expect(!state.select(at: CGPoint(x: 100, y: 60)))
+        #expect(state.selectedIndex == index && state.selectedY == 60)
         state.updateCandles(series, timeFrame: .oneMinute, isRegularWidth: false)
-        #expect(state.selectedIndex == index)
+        #expect(state.selectedIndex == index && state.selectedY == 60)
         state.clearSelection()
-        #expect(state.selectedIndex == nil)
+        #expect(state.selectedIndex == nil && state.selectedY == nil)
         
-        state.select(at: 100)
+        state.select(at: CGPoint(x: 100, y: 50))
         let selectedTimestamp = series[try #require(state.selectedIndex)].timestamp
         state.updateCandles(
             series.filter { $0.timestamp != selectedTimestamp },
             timeFrame: .oneMinute,
             isRegularWidth: false,
         )
-        #expect(state.selectedIndex == nil)
+        #expect(state.selectedIndex == nil && state.selectedY == nil)
         
         state.updateCandles(series, timeFrame: .oneMinute, isRegularWidth: false)
-        state.select(at: 100)
+        state.select(at: CGPoint(x: 100, y: 50))
         state.updateCandles(candles(.fiveMinutes, count: 100), timeFrame: .fiveMinutes, isRegularWidth: false)
-        #expect(state.selectedIndex == nil)
+        #expect(state.selectedIndex == nil && state.selectedY == nil)
         
-        state.select(at: 100)
+        state.select(at: CGPoint(x: 100, y: 50))
         state.updateCandles([], timeFrame: .fiveMinutes, isRegularWidth: false)
-        #expect(state.selectedIndex == nil)
+        #expect(state.selectedIndex == nil && state.selectedY == nil)
     }
     
-    @Test func crosshairLocksToSelectedClose() throws {
-        for close: Double in [100, 104, 200, 0] {
-            let view = CandlestickChartView(frame: CGRect(x: 0, y: 0, width: 375, height: 300))
-            let series = (0..<60).map { index in
-                PerpetualCandleViewModel(
-                    timestamp: 1_800_000_000_000 + Int64(index) * PerpetualTimeFrame.oneMinute.milliseconds,
-                    time: "",
-                    open: 95,
-                    high: 110,
-                    low: 90,
-                    close: NSDecimalNumber(value: close),
-                )
-            }
-            view.configure(
-                candles: series,
-                timeFrame: .oneMinute,
-                latestPrice: nil,
-                priceFormatMode: .decimal(priceScale: 2),
-                viewportState: nil,
-                animated: false,
-            )
-            view.viewportState.select(at: 100)
-            let metrics = try #require(view.computeRenderMetrics())
-            let range = try #require(
-                PriceRangeAnimator.visiblePriceRange(
-                    candles: series,
-                    visibleIndices: 0...(series.count - 1),
-                    latestPrice: nil,
-                )
-            )
-            let rawCloseY = metrics.plotBottom
-                - CGFloat((close - range.min) / (range.max - range.min)) * metrics.plotHeight
-            let expectedY = max(metrics.plotTop, min(metrics.plotBottom, rawCloseY))
-            let crosshairY = try #require(metrics.crosshairY)
-            #expect(abs(crosshairY - expectedY) < 0.001)
-            let tagRect = try #require(metrics.crosshairTagRect)
-            #expect(view.bounds.contains(tagRect))
-            #expect(abs(tagRect.midY - crosshairY) < 0.001)
+    @Test func mapsYToPriceWithinRange() {
+        let range = PriceRange(min: 100, max: 200)
+        func price(_ y: CGFloat) -> Double {
+            CandlestickChartView.price(atY: y, range: range, plotTop: 10, plotBottom: 110)
         }
+        #expect(price(10) == 200)
+        #expect(price(110) == 100)
+        #expect(price(60) == 150)
+        #expect(price(-50) == 200)
+        #expect(price(500) == 100)
+        #expect(CandlestickChartView.price(atY: 60, range: PriceRange(min: 100, max: 100), plotTop: 10, plotBottom: 110) == 100)
+        #expect(CandlestickChartView.price(atY: 60, range: range, plotTop: 10, plotBottom: 10) == 100)
+        #expect(CandlestickChartView.price(atY: 60, range: range, plotTop: 110, plotBottom: 10) == 100)
+    }
+    
+    @Test func crosshairFollowsClampedFingerYAndKeepsCloseInDetailCard() throws {
+        let view = CandlestickChartView(frame: CGRect(x: 0, y: 0, width: 375, height: 300))
+        let series = (0..<60).map { index in
+            PerpetualCandleViewModel(
+                timestamp: 1_800_000_000_000 + Int64(index) * PerpetualTimeFrame.oneMinute.milliseconds,
+                time: "",
+                open: 95,
+                high: 110,
+                low: 90,
+                close: 100,
+            )
+        }
+        view.configure(
+            candles: series,
+            timeFrame: .oneMinute,
+            latestPrice: nil,
+            priceFormatMode: .decimal(priceScale: 2),
+            viewportState: nil,
+            animated: false,
+        )
+        let expectedCloseText = CandlePriceFormatter.format(
+            100,
+            mode: .decimal(priceScale: 2),
+            candles: series,
+            locale: .current,
+        )
+        
+        let state = view.viewportState
+        #expect(state.select(at: CGPoint(x: 100, y: 50)))
+        var metrics = try #require(view.computeRenderMetrics())
+        #expect(metrics.crosshairY == 50)
+        let upperTagRect = try #require(metrics.crosshairTagRect)
+        let upperPriceText = try #require(metrics.crosshairPriceText)
+        #expect(view.bounds.contains(upperTagRect))
+        #expect(abs(upperTagRect.midY - 50) < 0.001)
+        #expect(metrics.detailCardCloseText == expectedCloseText)
+        
+        #expect(!state.select(at: CGPoint(x: 100, y: 200)))
+        metrics = try #require(view.computeRenderMetrics())
+        #expect(metrics.crosshairY == 200)
+        let lowerTagRect = try #require(metrics.crosshairTagRect)
+        let lowerPriceText = try #require(metrics.crosshairPriceText)
+        #expect(view.bounds.contains(lowerTagRect))
+        #expect(abs(lowerTagRect.midY - 200) < 0.001)
+        #expect(lowerTagRect.midY > upperTagRect.midY)
+        #expect(lowerPriceText != upperPriceText)
+        #expect(metrics.detailCardCloseText == expectedCloseText)
+        
+        state.select(at: CGPoint(x: 100, y: -100))
+        metrics = try #require(view.computeRenderMetrics())
+        #expect(metrics.crosshairY == metrics.plotTop)
+        #expect(view.bounds.contains(try #require(metrics.crosshairTagRect)))
+        
+        state.select(at: CGPoint(x: 100, y: 1000))
+        metrics = try #require(view.computeRenderMetrics())
+        #expect(metrics.crosshairY == metrics.plotBottom)
+        #expect(view.bounds.contains(try #require(metrics.crosshairTagRect)))
+        
+        state.selectedY = nil
+        metrics = try #require(view.computeRenderMetrics())
+        let fallbackY = try #require(metrics.crosshairY)
+        #expect(abs(fallbackY - (metrics.plotTop + metrics.plotBottom) / 2) < 0.001)
+        #expect(metrics.crosshairPriceText == expectedCloseText)
+        #expect(view.bounds.contains(try #require(metrics.crosshairTagRect)))
     }
     
     @Test func alignsRollingDigitsByPlaceValue() {
@@ -323,28 +372,36 @@ struct PerpetualCandleZoomRollingTests {
             return view
         }
         
-        let near = chart(width: 375, close: 100, open: 95, high: 110, low: 90, latest: 100.1)
-        near.viewportState.select(at: 100)
-        let nearMetrics = try #require(near.computeRenderMetrics())
+        let view = chart(width: 375, close: 100, open: 95, high: 110, low: 90, latest: 100.1)
+        let baseline = try #require(view.computeRenderMetrics())
+        let latestLineY = try #require(baseline.latestLineY)
+        view.viewportState.select(at: CGPoint(x: 100, y: latestLineY + 1))
+        let nearMetrics = try #require(view.computeRenderMetrics())
         #expect(nearMetrics.crosshairTagRect != nil)
         #expect(nearMetrics.latestTagRect == nil)
         #expect(nearMetrics.latestLineY != nil)
         
-        let far = chart(width: 375, close: 108, open: 95, high: 110, low: 90, latest: 92)
-        far.viewportState.select(at: 100)
-        let farMetrics = try #require(far.computeRenderMetrics())
+        view.viewportState.select(at: CGPoint(x: 100, y: baseline.plotTop))
+        let farMetrics = try #require(view.computeRenderMetrics())
         #expect(farMetrics.crosshairTagRect != nil)
         #expect(farMetrics.latestTagRect != nil)
         #expect(farMetrics.latestLineY != nil)
         
         let btc = chart(width: 360, close: 98_765.43, open: 97_123.45, high: 99_876.54, low: 96_543.21, latest: 98_000)
-        let plotWidth = try #require(btc.computeRenderMetrics()).plotWidth
-        for x in stride(from: CGFloat(0), through: plotWidth, by: 5) {
-            btc.viewportState.select(at: x)
-            let metrics = try #require(btc.computeRenderMetrics())
-            let card = try #require(metrics.detailCardRect)
-            let tag = try #require(metrics.crosshairTagRect)
-            #expect(card.maxX <= tag.minX)
+        let btcBaseline = try #require(btc.computeRenderMetrics())
+        let ySamples = [
+            btcBaseline.plotTop,
+            (btcBaseline.plotTop + btcBaseline.plotBottom) / 2,
+            btcBaseline.plotBottom,
+        ]
+        for x in stride(from: CGFloat(0), through: btcBaseline.plotWidth, by: 5) {
+            for y in ySamples {
+                btc.viewportState.select(at: CGPoint(x: x, y: y))
+                let metrics = try #require(btc.computeRenderMetrics())
+                let card = try #require(metrics.detailCardRect)
+                let tag = try #require(metrics.crosshairTagRect)
+                #expect(card.maxX <= tag.minX)
+            }
         }
     }
     

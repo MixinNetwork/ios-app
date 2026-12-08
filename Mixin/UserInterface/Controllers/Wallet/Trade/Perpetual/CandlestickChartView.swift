@@ -16,6 +16,8 @@ final class CandlestickChartView: UIView {
         let startTimeFrame: CGRect
         let endTimeFrame: CGRect?
         let detailCardRect: CGRect?
+        let crosshairY: CGFloat?
+        let crosshairTagRect: CGRect?
     }
     
     private enum Config {
@@ -37,6 +39,7 @@ final class CandlestickChartView: UIView {
         static let cardRowSpacing: CGFloat = 1
         static let cardChangeGap: CGFloat = 4
         static let cardCrosshairGap: CGFloat = 8
+        static let crosshairTagBackgroundColor = UIColor(red: 0x3A / 255.0, green: 0x3A / 255.0, blue: 0x3C / 255.0, alpha: 1.0)
     }
     
     private static let intradayAxisDateFormatter: DateFormatter = {
@@ -380,7 +383,7 @@ final class CandlestickChartView: UIView {
             (endTimeText as NSString).draw(at: endTimeFrame.origin, withAttributes: axisAttributes)
         }
         
-        // Layer 6: Crosshair (locked to closeY, no dot) & 5-row detail card
+        // Layer 6: Dashed crosshair, axis price tag & 5-row detail card
         if let selection = metrics.selection {
             drawSelection(
                 in: context,
@@ -500,6 +503,21 @@ final class CandlestickChartView: UIView {
         }
     }
     
+    static func price(
+        atY y: CGFloat,
+        range: PriceRange,
+        plotTop: CGFloat,
+        plotBottom: CGFloat,
+    ) -> Double {
+        let plotHeight = plotBottom - plotTop
+        guard plotHeight > 0, range.max > range.min else {
+            return range.min
+        }
+        let clampedY = max(plotTop, min(plotBottom, y))
+        let price = range.min + Double((plotBottom - clampedY) / plotHeight) * (range.max - range.min)
+        return max(range.min, min(range.max, price))
+    }
+    
     private func yCoordinate(
         for price: Double,
         range: PriceRange,
@@ -563,7 +581,10 @@ final class CandlestickChartView: UIView {
     
     private struct PreparedSelection {
         let centerX: CGFloat
-        let closeY: CGFloat
+        let crosshairY: CGFloat
+        let crosshairPriceText: String
+        let crosshairTagRect: CGRect
+        let crosshairTextOrigin: CGPoint
         let isRising: Bool
         let cardRect: CGRect
         let maxTitleWidth: CGFloat
@@ -663,17 +684,35 @@ final class CandlestickChartView: UIView {
         risingColor: UIColor,
         fallingColor: UIColor
     ) {
-        // Crosshair solid lines (locked to closeY, no dot)
+        // Dashed crosshair lines following the finger
         context.saveGState()
         context.setStrokeColor(textAssistColor.withAlphaComponent(0.7).cgColor)
         context.setLineWidth(1)
+        context.setLineDash(phase: 0, lengths: Config.gridDashLengths)
         if selection.centerX >= 0 && selection.centerX <= plotWidth {
             context.move(to: CGPoint(x: selection.centerX, y: plotTop))
             context.addLine(to: CGPoint(x: selection.centerX, y: plotBottom))
         }
-        context.move(to: CGPoint(x: 0, y: selection.closeY))
-        context.addLine(to: CGPoint(x: plotWidth, y: selection.closeY))
+        context.move(to: CGPoint(x: 0, y: selection.crosshairY))
+        context.addLine(to: CGPoint(x: plotWidth, y: selection.crosshairY))
         context.strokePath()
+        context.restoreGState()
+        
+        // Right-axis crosshair price capsule
+        let tagRect = selection.crosshairTagRect
+        let tagRadius = safeCornerRadius(tagRect.height / 2, for: tagRect)
+        let tagPath = CGPath(roundedRect: tagRect, cornerWidth: tagRadius, cornerHeight: tagRadius, transform: nil)
+        context.saveGState()
+        context.setFillColor(Config.crosshairTagBackgroundColor.cgColor)
+        context.addPath(tagPath)
+        context.fillPath()
+        (selection.crosshairPriceText as NSString).draw(
+            at: selection.crosshairTextOrigin,
+            withAttributes: [
+                .font: Config.axisFont,
+                .foregroundColor: UIColor.white,
+            ]
+        )
         context.restoreGState()
         
         // 5-row detail card
@@ -740,7 +779,9 @@ final class CandlestickChartView: UIView {
             latestTagRect: prepared.latestItem?.tagRect,
             startTimeFrame: prepared.startTimeFrame,
             endTimeFrame: prepared.endTimeFrame,
-            detailCardRect: prepared.selection?.cardRect
+            detailCardRect: prepared.selection?.cardRect,
+            crosshairY: prepared.selection?.crosshairY,
+            crosshairTagRect: prepared.selection?.crosshairTagRect,
         )
     }
     
@@ -943,16 +984,33 @@ final class CandlestickChartView: UIView {
             } else {
                 preferLeft ? 0 : max(0, bounds.width - cardWidth)
             }
-            let rawCloseY = yCoordinate(
+            let rawY = viewportState.selectedY ?? yCoordinate(
                 for: selected.close.doubleValue,
                 range: range,
                 plotBottom: plotBottom,
                 plotHeight: plotHeight
             )
-            let closeY = max(plotTop, min(plotBottom, rawCloseY))
+            let crosshairY = max(plotTop, min(plotBottom, rawY))
+            let crosshairPrice = Self.price(
+                atY: crosshairY,
+                range: range,
+                plotTop: plotTop,
+                plotBottom: plotBottom,
+            )
+            let crosshairPriceText = formatPrice(Decimal(crosshairPrice))
+            let textSize = (crosshairPriceText as NSString).size(withAttributes: axisAttributes)
+            let padH: CGFloat = 6
+            let padV: CGFloat = 2
+            let tagWidth = textSize.width + padH * 2
+            let tagHeight = textSize.height + padV * 2
+            let tagX = max(0, min(axisTextX - padH, bounds.width - tagWidth))
+            let tagY = max(0, min(bounds.height - tagHeight, crosshairY - tagHeight / 2))
             selection = PreparedSelection(
                 centerX: centerX,
-                closeY: closeY,
+                crosshairY: crosshairY,
+                crosshairPriceText: crosshairPriceText,
+                crosshairTagRect: CGRect(x: tagX, y: tagY, width: tagWidth, height: tagHeight),
+                crosshairTextOrigin: CGPoint(x: tagX + padH, y: tagY + padV),
                 isRising: isRising,
                 cardRect: CGRect(x: cardX, y: cardY, width: cardWidth, height: cardHeight),
                 maxTitleWidth: maxTitleWidth,
@@ -1019,14 +1077,14 @@ extension CandlestickChartView: CandleChartGestureRecognizerDelegate {
         setNeedsDisplay()
     }
     
-    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didStartSelectionAt x: CGFloat) {
+    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didStartSelectionAt point: CGPoint) {
         selectionFeedback.prepare()
-        viewportState.select(at: x)
+        viewportState.select(at: point)
         setNeedsDisplay()
     }
     
-    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didMoveSelectionTo x: CGFloat) {
-        if viewportState.select(at: x) {
+    func candleChartGesture(_ recognizer: CandleChartGestureRecognizer, didMoveSelectionTo point: CGPoint) {
+        if viewportState.select(at: point) {
             selectionFeedback.selectionChanged()
         }
         setNeedsDisplay()

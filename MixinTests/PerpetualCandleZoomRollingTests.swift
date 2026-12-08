@@ -162,6 +162,118 @@ struct PerpetualCandleZoomRollingTests {
         #expect(CandlePriceFormatter.isMultipleOfStep(0.3, step: 0.1))
     }
 
+    @Test func selectionTracksFingerY() throws {
+        let series = candles(.oneMinute, count: 100)
+        let state = CandleChartViewportState(candles: [], visibleCount: 30, followLatest: true)
+        state.updateCandles(series, timeFrame: .oneMinute, isRegularWidth: false)
+        state.updateLayout(plotWidth: 300, isRegularWidth: false)
+        #expect(state.select(at: CGPoint(x: 100, y: 40)))
+        let index = try #require(state.selectedIndex)
+        #expect(state.selectedY == 40)
+        #expect(!state.select(at: CGPoint(x: 100, y: 80)))
+        #expect(state.selectedIndex == index)
+        #expect(state.selectedY == 80)
+        state.updateCandles(series, timeFrame: .oneMinute, isRegularWidth: false)
+        #expect(state.selectedIndex == index)
+        #expect(state.selectedY == 80)
+        state.clearSelection()
+        #expect(state.selectedIndex == nil && state.selectedY == nil)
+    }
+    
+    @Test func selectedYResetsWhenSelectionIsLost() throws {
+        let series = candles(.oneMinute, count: 100)
+        let state = CandleChartViewportState(candles: [], visibleCount: 30, followLatest: true)
+        state.updateCandles(series, timeFrame: .oneMinute, isRegularWidth: false)
+        state.updateLayout(plotWidth: 300, isRegularWidth: false)
+        
+        state.select(at: CGPoint(x: 100, y: 40))
+        let selectedTimestamp = series[try #require(state.selectedIndex)].timestamp
+        state.updateCandles(
+            series.filter { $0.timestamp != selectedTimestamp },
+            timeFrame: .oneMinute,
+            isRegularWidth: false,
+        )
+        #expect(state.selectedIndex == nil && state.selectedY == nil)
+        
+        state.updateCandles(series, timeFrame: .oneMinute, isRegularWidth: false)
+        state.select(at: CGPoint(x: 100, y: 40))
+        #expect(state.selectedY == 40)
+        state.updateCandles(candles(.fiveMinutes, count: 100), timeFrame: .fiveMinutes, isRegularWidth: false)
+        #expect(state.selectedIndex == nil && state.selectedY == nil)
+        
+        state.select(at: CGPoint(x: 100, y: 40))
+        #expect(state.selectedY == 40)
+        state.updateCandles([], timeFrame: .fiveMinutes, isRegularWidth: false)
+        #expect(state.selectedIndex == nil && state.selectedY == nil)
+    }
+    
+    @Test func mapsYToPriceWithinRange() {
+        let range = PriceRange(min: 100, max: 200)
+        func price(_ y: CGFloat) -> Double {
+            CandlestickChartView.price(atY: y, range: range, plotTop: 10, plotBottom: 110)
+        }
+        #expect(price(10) == 200)
+        #expect(price(110) == 100)
+        #expect(price(60) == 150)
+        #expect(price(-50) == 200)
+        #expect(price(500) == 100)
+    }
+    
+    @Test func crosshairFollowsClampedFingerY() throws {
+        let view = chartView()
+        let state = view.viewportState
+        state.select(at: CGPoint(x: 100, y: 50))
+        var metrics = try #require(view.computeRenderMetrics())
+        #expect(metrics.crosshairY == 50)
+        let tagRect = try #require(metrics.crosshairTagRect)
+        #expect(view.bounds.contains(tagRect))
+        #expect(abs(tagRect.midY - 50) < 0.001)
+        
+        state.select(at: CGPoint(x: 100, y: -100))
+        metrics = try #require(view.computeRenderMetrics())
+        #expect(metrics.crosshairY == metrics.plotTop)
+        #expect(view.bounds.contains(try #require(metrics.crosshairTagRect)))
+        
+        state.select(at: CGPoint(x: 100, y: 1000))
+        metrics = try #require(view.computeRenderMetrics())
+        #expect(metrics.crosshairY == metrics.plotBottom)
+        #expect(view.bounds.contains(try #require(metrics.crosshairTagRect)))
+    }
+    
+    @Test func crosshairFallsBackToClosePrice() throws {
+        let view = chartView()
+        view.viewportState.select(at: CGPoint(x: 100, y: 50))
+        view.viewportState.selectedY = nil
+        let metrics = try #require(view.computeRenderMetrics())
+        // Close sits at the midpoint of the symmetric padded high/low range
+        let crosshairY = try #require(metrics.crosshairY)
+        #expect(abs(crosshairY - (metrics.plotTop + metrics.plotBottom) / 2) < 0.001)
+        #expect(view.bounds.contains(try #require(metrics.crosshairTagRect)))
+    }
+    
+    private func chartView() -> CandlestickChartView {
+        let view = CandlestickChartView(frame: CGRect(x: 0, y: 0, width: 375, height: 300))
+        let series = (0..<60).map { index in
+            PerpetualCandleViewModel(
+                timestamp: 1_800_000_000_000 + Int64(index) * PerpetualTimeFrame.oneMinute.milliseconds,
+                time: "",
+                open: 95,
+                high: 110,
+                low: 90,
+                close: 100,
+            )
+        }
+        view.configure(
+            candles: series,
+            timeFrame: .oneMinute,
+            latestPrice: nil,
+            priceFormatMode: .decimal(priceScale: 2),
+            viewportState: nil,
+            animated: false,
+        )
+        return view
+    }
+    
     private func candles(_ frame: PerpetualTimeFrame, count: Int) -> [PerpetualCandleViewModel] {
         (0..<count).map { index in
             PerpetualCandleViewModel(

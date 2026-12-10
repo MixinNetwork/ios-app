@@ -26,17 +26,17 @@ public final class Web3TransactionDAO: Web3DAO {
             with: """
                 SELECT txn.*
                 FROM transactions txn
-                    LEFT JOIN tokens st ON txn.send_asset_id = st.asset_id AND st.wallet_id = :wallet_id
-                    LEFT JOIN tokens rt ON txn.receive_asset_id = rt.asset_id AND rt.wallet_id = :wallet_id
+                    LEFT JOIN tokens t ON t.asset_id = :asset_id AND t.wallet_id = :wallet_id
                 WHERE txn.address IN (SELECT DISTINCT destination FROM addresses WHERE wallet_id = :wallet_id)
                     AND (txn.send_asset_id = :asset_id OR txn.receive_asset_id = :asset_id)
-                    AND txn.level >= ifnull(ifnull(st.level, rt.level), 0)
+                    AND (t.level < :unknown_level OR txn.level >= :unknown_level)
                 ORDER BY txn.transaction_at DESC
                 LIMIT :limit
             """,
             arguments: [
                 "wallet_id": walletID,
                 "asset_id": assetID,
+                "unknown_level": Web3Reputation.Level.unknown.rawValue,
                 "limit": limit
             ]
         )

@@ -7,12 +7,11 @@ class AppCardV1MessageViewModel: DetailInfoMessageViewModel {
         LightRightBubbleImageSet.self
     }
     
-    static let coverBottomSpacing: CGFloat = 10
-    static let otherSpacing: CGFloat = 8
-    static let labelLayoutMargins = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-    static let descriptionLineSpacing: CGFloat = 3
+    static let contentTopOffset: CGFloat = 1
+    static let inlineBottomSpacing: CGFloat = 12
+    static let timeLeadingSpacing: CGFloat = 10
+    static let timeTopSpacing: CGFloat = 4
     
-    let bottomSpacing: CGFloat = 12
     let buttonsLeadingMargin: CGFloat = 4
     let buttonsTrailingMargin: CGFloat = 0
     
@@ -40,47 +39,8 @@ class AppCardV1MessageViewModel: DetailInfoMessageViewModel {
         super.layout(width: width, style: style)
         
         let contentWidth: CGFloat = min(340, max(240, round(width * 3 / 4)))
-        let labelFittingSize = CGSize(width: contentWidth - leadingConstant + trailingConstant - Self.labelLayoutMargins.horizontal,
-                                      height: UIView.layoutFittingExpandedSize.height)
-        let coverImageHeight: CGFloat
-        if let cover = content.cover {
-            let ratio = cover.ratio.isFinite && cover.ratio > 0 ? cover.ratio : 1
-            coverImageHeight = (contentWidth + leadingConstant - trailingConstant) / ratio + Self.coverBottomSpacing
-        } else {
-            coverImageHeight = Self.otherSpacing
-        }
-        let titleHeight: CGFloat = {
-            if let title = content.title, !title.isEmpty {
-                let rect = (title as NSString).boundingRect(
-                    with: labelFittingSize,
-                    options: [.usesLineFragmentOrigin, .usesFontLeading],
-                    attributes: [.font: MessageFontSet.appCardV1Title.scaled],
-                    context: nil
-                )
-                return rect.height + Self.otherSpacing
-            } else {
-                return 0
-            }
-        }()
-        let descriptionHeight: CGFloat = {
-            if let description = content.description, !description.isEmpty {
-                let paragraphStyle = NSMutableParagraphStyle()
-                paragraphStyle.lineSpacing = Self.descriptionLineSpacing
-                let rect = (description as NSString).boundingRect(
-                    with: labelFittingSize,
-                    options: [.usesLineFragmentOrigin, .usesFontLeading],
-                    attributes: [
-                        .font: MessageFontSet.cardSubtitle.scaled,
-                        .paragraphStyle: paragraphStyle,
-                    ],
-                    context: nil
-                )
-                return rect.height
-            } else {
-                return -Self.otherSpacing
-            }
-        }()
-        let contentHeight: CGFloat = coverImageHeight + titleHeight + descriptionHeight + bottomSpacing
+        let cardContentWidth = contentWidth - leadingConstant + trailingConstant
+        let cardMetrics = AppCardV1MessageCell.CardContentView.layoutMetrics(for: content, width: cardContentWidth)
         let fullnameHeight: CGFloat = style.contains(.fullname) ? fullnameFrame.height : 0
         let x: CGFloat
         if style.contains(.received) {
@@ -88,7 +48,31 @@ class AppCardV1MessageViewModel: DetailInfoMessageViewModel {
         } else {
             x = width - Self.bubbleMargin.leading - contentWidth
         }
-        backgroundImageFrame = CGRect(x: x, y: fullnameHeight, width: contentWidth, height: contentHeight)
+        backgroundImageFrame = CGRect(x: x, y: fullnameHeight, width: contentWidth, height: 0)
+        layoutDetailInfo(backgroundImageFrame: backgroundImageFrame)
+        
+        let canPlaceTimeInline: Bool
+        if let lastTextLineWidth = cardMetrics.lastTextLineWidth {
+            let lastLineMaxX = x
+                + leadingConstant
+                + AppCardV1MessageCell.CardContentView.labelLayoutMargins.left
+                + lastTextLineWidth
+            let detailInfoMinX = [timeFrame, encryptedIconFrame, forwarderFrame, pinnedIconFrame]
+                .filter { $0.width > 0 }
+                .map(\.minX)
+                .min() ?? timeFrame.minX
+            canPlaceTimeInline = lastLineMaxX + Self.timeLeadingSpacing <= detailInfoMinX
+        } else {
+            canPlaceTimeInline = false
+        }
+        
+        let bottomHeight: CGFloat = if canPlaceTimeInline {
+            Self.inlineBottomSpacing
+        } else {
+            Self.timeTopSpacing + timeFrame.height + timeMargin.bottom
+        }
+        let contentHeight: CGFloat = Self.contentTopOffset + cardMetrics.height + bottomHeight
+        backgroundImageFrame.size.height = contentHeight
         layoutDetailInfo(backgroundImageFrame: backgroundImageFrame)
         layoutQuotedMessageIfPresent()
         
@@ -97,8 +81,6 @@ class AppCardV1MessageViewModel: DetailInfoMessageViewModel {
         cellHeight = fullnameHeight
             + backgroundImageFrame.height
             + buttonsViewModel.buttonGroupFrame.height
-            + timeFrame.height
-            + timeMargin.bottom
             + bottomSeparatorHeight
         previewFrame = {
             var buttonsFrame = buttonsViewModel.buttonGroupFrame

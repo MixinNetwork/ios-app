@@ -206,6 +206,21 @@ final class BitcoinTransferToAddressOperation: BitcoinTransferOperation {
         return fee
     }
     
+    @MainActor
+    override func transferDidSucceed() {
+        let chainID = payment.chain.chainID
+        let destination = payment.toAddress
+        let usedAt = Date()
+        DispatchQueue.global().async {
+            AddressDAO.shared.markAddressUsed(
+                chainID: chainID,
+                destination: destination,
+                tag: "",
+                usedAt: usedAt,
+            )
+        }
+    }
+    
 }
 
 // MARK: - Override Transactions

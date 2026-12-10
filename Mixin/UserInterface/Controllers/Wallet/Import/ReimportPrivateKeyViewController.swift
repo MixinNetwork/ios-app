@@ -48,8 +48,7 @@ final class ReimportPrivateKeyViewController: InputOnChainInfoViewController {
         case .solana:
             selectedChain = .solana
         }
-        selectNetworkDisclosureImageView.isHidden = true
-        selectNetworkButton.isEnabled = false
+        networkSelectorView.isEnabled = false
         let descriptionLabel = InsetLabel()
         descriptionLabel.contentInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
         descriptionLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)

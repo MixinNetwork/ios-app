@@ -434,6 +434,12 @@ class TradeSpotViewController: UIViewController {
         startQuoteRequesterIfAvailable()
     }
     
+    @objc private func receiveAmountEditingChanged(_ sender: UITextField) {
+        let amount = sender.text.flatMap { Decimal(string: $0, locale: .current) }
+        pricingModel.editReceiveAmount(amount)
+        reloadSections()
+    }
+    
     @objc func changeSendToken(_ sender: Any) {
         
     }
@@ -715,6 +721,16 @@ extension TradeSpotViewController {
                     for: .editingChanged
                 )
                 cell.sendAmountTextField.delegate = self
+                if mode == .advanced {
+                    let field = cell.receiveAmountTextField!
+                    field.isUserInteractionEnabled = true
+                    field.keyboardType = .decimalPad
+                    field.delegate = self
+                    field.addTarget(self, action: #selector(receiveAmountEditingChanged(_:)), for: .editingChanged)
+                    let accessory = TradeInputAccessoryView(frame: inputAccessoryView.frame)
+                    accessory.onDone = { [weak field] in field?.resignFirstResponder() }
+                    field.inputAccessoryView = accessory
+                }
                 cell.sendTokenButton.addTarget(
                     self,
                     action: #selector(changeSendToken(_:)),
@@ -925,12 +941,37 @@ extension TradeSpotViewController: UICollectionViewDelegate {
 
 extension TradeSpotViewController: UITextFieldDelegate {
     
+    static func isAmountInputAllowed(
+        _ text: String,
+        decimalSeparator: String,
+        precision: Int,
+    ) -> Bool {
+        let components = text.components(separatedBy: decimalSeparator)
+        // `Decimal(string:locale:)` stops at the first non-ASCII digit and silently truncates
+        guard components.allSatisfy({ $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) else {
+            return false
+        }
+        return switch components.count {
+        case 1:
+            true
+        case 2:
+            components[1].count <= precision
+        default:
+            false
+        }
+    }
+    
     func textField(
         _ textField: UITextField,
         shouldChangeCharactersIn range: NSRange,
         replacementString string: String
     ) -> Bool {
-        guard textField == amountInputCell?.sendAmountTextField else {
+        let precision: Int
+        if textField == amountInputCell?.sendAmountTextField {
+            precision = sendTokenPrecision
+        } else if textField == amountInputCell?.receiveAmountTextField {
+            precision = pricingModel.receivePrecision
+        } else {
             return true
         }
         let newText = ((textField.text ?? "") as NSString)
@@ -938,15 +979,11 @@ extension TradeSpotViewController: UITextFieldDelegate {
         if newText.isEmpty {
             return true
         }
-        let components = newText.components(separatedBy: currentDecimalSeparator)
-        return switch components.count {
-        case 1:
-            true
-        case 2:
-            components[1].count <= sendTokenPrecision
-        default:
-            false
-        }
+        return Self.isAmountInputAllowed(
+            newText,
+            decimalSeparator: currentDecimalSeparator,
+            precision: precision,
+        )
     }
     
 }
@@ -956,6 +993,8 @@ extension TradeSpotViewController: TradePricingModel.Delegate {
     func swapPricingModel(_ model: TradePricingModel, didUpdate updates: [TradePricingModel.Update]) {
         for update in updates {
             switch update {
+            case .sendAmount(let amount):
+                amountInputCell?.updateSendAmountTextField(amount: amount)
             case .receiveAmount(let amount):
                 amountInputCell?.updateReceiveAmountTextField(amount: amount)
             case .displayPrice(let text):
@@ -985,7 +1024,7 @@ extension TradeSpotViewController: TradePricingModel.Delegate {
                     reviewButton.isEnabled = false
                 } else {
                     reviewButton.setTitle(R.string.localizable.review(), for: .normal)
-                    reviewButton.isEnabled = model.receiveAmount != nil
+                    reviewButton.isEnabled = sendAmount > 0 && (model.receiveAmount ?? 0) > 0
                 }
             } else {
                 reviewButton.setTitle(R.string.localizable.review(), for: .normal)

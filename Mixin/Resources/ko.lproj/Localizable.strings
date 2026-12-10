@@ -1,4 +1,5 @@
 "about" = "정보";
+"about_network_fees" = "네트워크 수수료 안내";
 "access_contacts_hint" = "Mixin은 주소록을 Mixin 서버와 동기화하여 다른 Mixin 사용자와 연결하는 데 도움을 줍니다.";
 "access_dapps_defi_projects" = "앱과 DeFi 프로젝트에 액세스하세요.";
 "access_to_contacts" = "연락처에 대한 액세스";
@@ -1070,6 +1071,10 @@
 "network" = "네트워크";
 "network_connection_lost" = "네트워크 연결이 끊겼습니다. 네트워크를 확인하고 나중에 다시 시도하십시오.";
 "network_fee" = "네트워크 수수료";
+"network_fee_charged_by" = "네트워크 수수료는 %@ 네트워크에서 부과합니다.";
+"network_fee_description" = "네트워크 수수료는 블록체인에서 거래를 처리하고 확인하는 채굴자 또는 검증자에게 지불되는 거래 수수료입니다.";
+"network_fee_independent_of_amount" = "네트워크 수수료는 일반적으로 전송 금액과 관계없지만 필요한 입력 수에 따라 달라질 수 있습니다.";
+"network_fee_sponsored_description" = "스폰서 거래에서는 표시된 수수료가 스폰서에게 지불되며, 스폰서가 대신 네트워크 수수료를 지불합니다.";
 "network_type" = "네트워크 유형";
 "never_auto_download" = "절대 안함";
 "new_chat" = "새 채팅";

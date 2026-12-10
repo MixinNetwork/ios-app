@@ -193,7 +193,7 @@ extension User {
             case expiredAt = "expired_at"
         }
         
-        public static let renewalInterval: TimeInterval = 14 * 24 * 60 * 60
+        public static let renewalInterval: TimeInterval = 14 * .day
         
 #if DEBUG
         public static let prosperity = Membership(plan: .prosperity, expiredAt: .distantFuture)

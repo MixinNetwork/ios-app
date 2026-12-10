@@ -53,15 +53,18 @@
                         </subviews>
                     </stackView>
                     <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" spacing="10" translatesAutoresizingMaskIntoConstraints="NO" id="Pr8-nL-o2P">
-                        <rect key="frame" x="16" y="125" width="303" height="100"/>
+                        <rect key="frame" x="16" y="125" width="303" height="98"/>
                         <subviews>
                             <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="xR6-8w-F2m">
-                                <rect key="frame" x="0.0" y="0.0" width="303" height="45"/>
+                                <rect key="frame" x="0.0" y="0.0" width="303" height="44"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" constant="44" id="RnH-44-hgt"/>
+                                </constraints>
                                 <state key="normal" title="Button"/>
                                 <buttonConfiguration key="configuration" style="filled" title="Renew Plan" cornerStyle="fixed">
                                     <backgroundConfiguration key="background" cornerRadius="12"/>
                                     <fontDescription key="titleFontDescription" type="system" weight="medium" pointSize="14"/>
-                                    <directionalEdgeInsets key="contentInsets" top="14" leading="0.0" bottom="14" trailing="0.0"/>
+                                    <directionalEdgeInsets key="contentInsets" top="0.0" leading="0.0" bottom="0.0" trailing="0.0"/>
                                     <color key="baseForegroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
                                     <color key="baseBackgroundColor" name="theme"/>
                                 </buttonConfiguration>
@@ -70,12 +73,15 @@
                                 </connections>
                             </button>
                             <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="QKT-ac-mW5">
-                                <rect key="frame" x="0.0" y="55" width="303" height="45"/>
+                                <rect key="frame" x="0.0" y="54" width="303" height="44"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" constant="44" id="VwH-44-hgt"/>
+                                </constraints>
                                 <state key="normal" title="Button"/>
                                 <buttonConfiguration key="configuration" style="filled" title="View Plan" cornerStyle="fixed">
                                     <backgroundConfiguration key="background" cornerRadius="12"/>
                                     <fontDescription key="titleFontDescription" type="system" weight="medium" pointSize="14"/>
-                                    <directionalEdgeInsets key="contentInsets" top="14" leading="0.0" bottom="14" trailing="0.0"/>
+                                    <directionalEdgeInsets key="contentInsets" top="0.0" leading="0.0" bottom="0.0" trailing="0.0"/>
                                     <color key="baseForegroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
                                     <color key="baseBackgroundColor" name="theme"/>
                                 </buttonConfiguration>

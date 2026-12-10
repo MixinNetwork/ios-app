@@ -325,7 +325,7 @@ private final class MembershipRenewalMethodViewController: PopupSelectorViewCont
         cell.accessibilityTraits = .button
         switch Method.allCases[indexPath.row] {
         case .card:
-            cell.iconImageView.image = R.image.membership_renew_card()
+            cell.iconImageView.image = R.image.buy_token_card()
             cell.titleLabel.text = R.string.localizable.wallet_buy_option_apple_pay_or_card()
             cell.subtitleLabel.text = R.string.localizable.membership_renew_option_apple_pay_or_card_desc()
         case .crypto:

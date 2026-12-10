@@ -11,8 +11,9 @@ final class MembershipViewController: UIViewController {
     
     private weak var tableView: UITableView!
     
-    private let plan: User.Membership.Plan
-    private let expiredAt: Date
+    private var plan: User.Membership.Plan
+    private var expiredAt: Date
+    private var isInviteSectionVisible: Bool
     private let headerReuseIdentifier = "h"
     private let maxOrdersCount = 8
     
@@ -22,6 +23,7 @@ final class MembershipViewController: UIViewController {
     init(plan: User.Membership.Plan, expiredAt: Date) {
         self.plan = plan
         self.expiredAt = expiredAt
+        self.isInviteSectionVisible = expiredAt > Date()
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -66,8 +68,39 @@ final class MembershipViewController: UIViewController {
             name: MembershipOrderDAO.didUpdateNotification,
             object: nil
         )
-        let reloadOrders = ReloadMembershipOrderJob()
-        ConcurrentJobQueue.shared.addJob(job: reloadOrders)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(reloadMembership),
+            name: LoginManager.accountDidChangeNotification,
+            object: nil,
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationWillEnterForeground(_:)),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil,
+        )
+    }
+    
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        refreshMembership()
+    }
+    
+    @objc private func reloadMembership() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let membership = LoginManager.shared.account?.membership, let plan = membership.plan else {
+                return
+            }
+            self.plan = plan
+            expiredAt = membership.expiredAt
+            isInviteSectionVisible = expiredAt > Date()
+            tableView.reloadData()
+        }
+    }
+    
+    @objc private func applicationWillEnterForeground(_ notification: Notification) {
+        refreshMembership()
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
@@ -98,6 +131,13 @@ final class MembershipViewController: UIViewController {
         }
     }
     
+    private func refreshMembership() {
+        isInviteSectionVisible = expiredAt > Date()
+        tableView.reloadData()
+        ConcurrentJobQueue.shared.addJob(job: RefreshAccountJob())
+        ConcurrentJobQueue.shared.addJob(job: ReloadMembershipOrderJob())
+    }
+    
 }
 
 extension MembershipViewController: UITableViewDataSource {
@@ -109,7 +149,7 @@ extension MembershipViewController: UITableViewDataSource {
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
         case .invite:
-            1
+            isInviteSectionVisible ? 1 : 0
         case .plan:
             1
         case .invoices:
@@ -141,6 +181,17 @@ extension MembershipViewController: UITableViewDataSource {
                 let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.membership_invoice, for: indexPath)!
                 let order = orders[indexPath.row - 1]
                 cell.load(order: order)
+                let index = indexPath.row - 1
+                let date = DateFormatter.iso8601Full.date(from: order.createdAt)
+                let previousDate = index > 0 ? DateFormatter.iso8601Full.date(from: orders[index - 1].createdAt) : nil
+                if let date, previousDate.map({ Calendar.current.isDate($0, inSameDayAs: date) }) != true {
+                    cell.dateLabel.text = DateFormatter.dateSimple.string(from: date)
+                    cell.dateLabel.isHidden = false
+                }
+                if order.status.knownCase == .initial, order.stars > 0 {
+                    cell.starsCountLabel.text = "+\(order.stars)"
+                    cell.starsUnitLabel.text = order.stars == 1 ? R.string.localizable.star() : R.string.localizable.stars()
+                }
                 return cell
             default:
                 let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.membership_view_all_orders, for: indexPath)!
@@ -192,10 +243,93 @@ extension MembershipViewController: UITableViewDelegate {
 
 extension MembershipViewController: MembershipCell.Delegate {
     
+    func membershipCellDidSelectRenewPlan(_ cell: MembershipCell) {
+        let selector = MembershipRenewalMethodViewController()
+        selector.onSelect = { [weak self] method in
+            switch method {
+            case .card:
+                self?.presentPlans()
+            case .crypto:
+                _ = UrlWindow.checkUrl(url: .renewSafePlan)
+            }
+        }
+        present(selector, animated: true)
+    }
+    
     func membershipCellDidSelectViewPlan(_ cell: MembershipCell) {
+        presentPlans()
+    }
+    
+    private func presentPlans() {
         let plan = SafeMembership.Plan(userMembershipPlan: plan)
         let plans = MembershipPlansViewController(selectedPlan: plan)
         present(plans, animated: true)
+    }
+    
+}
+
+private final class MembershipRenewalMethodViewController: PopupSelectorViewController, UITableViewDataSource, UITableViewDelegate {
+    
+    enum Method: Int, CaseIterable {
+        case card
+        case crypto
+    }
+    
+    var onSelect: ((Method) -> Void)?
+    
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        titleView.titleLabel.text = R.string.localizable.renew_plan()
+        titleView.titleStackView.alignment = .leading
+        view.backgroundColor = R.color.background_quaternary()
+        titleView.backgroundColor = view.backgroundColor
+        tableView.backgroundColor = view.backgroundColor
+        tableViewTopConstraint.constant = 5
+        tableView.isScrollEnabled = true
+        tableView.alwaysBounceVertical = false
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 95
+        tableView.contentInsetAdjustmentBehavior = .never
+        tableView.register(R.nib.buyTokenMethodCell)
+        tableView.dataSource = self
+        tableView.delegate = self
+    }
+    
+    override func updatePreferredContentHeight() {
+        tableView.contentInset.bottom = 35 + (presentingViewController?.view.safeAreaInsets.bottom ?? view.safeAreaInsets.bottom)
+        super.updatePreferredContentHeight()
+    }
+    
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        Method.allCases.count
+    }
+    
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.buy_token_method, for: indexPath)!
+        cell.apyLabel.isHidden = true
+        cell.cardTopConstraint.constant = 5
+        cell.cardBottomConstraint.constant = 5
+        cell.minimumCardHeightConstraint.constant = 85
+        cell.isAccessibilityElement = true
+        cell.accessibilityTraits = .button
+        switch Method.allCases[indexPath.row] {
+        case .card:
+            cell.iconImageView.image = R.image.buy_token_card()
+            cell.titleLabel.text = R.string.localizable.wallet_buy_option_apple_pay_or_card()
+            cell.subtitleLabel.text = R.string.localizable.membership_renew_option_apple_pay_or_card_desc()
+        case .crypto:
+            cell.iconImageView.image = R.image.membership_renew_crypto()
+            cell.titleLabel.text = R.string.localizable.membership_renew_option_crypto()
+            cell.subtitleLabel.text = R.string.localizable.membership_renew_option_crypto_desc()
+        }
+        cell.accessibilityLabel = cell.titleLabel.text
+        cell.accessibilityHint = cell.subtitleLabel.text
+        return cell
+    }
+    
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        let method = Method.allCases[indexPath.row]
+        dismiss(animated: true) { [onSelect] in onSelect?(method) }
     }
     
 }

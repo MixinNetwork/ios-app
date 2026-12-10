@@ -751,6 +751,7 @@
 "forward" = "转发";
 "fourth_pin_confirm_hint" = "这是最后一次确认 PIN，记住：PIN 丢失将永远无法找回！";
 "free" = "免手续费";
+"free_inheritance_service" = "免费的财富传承服务";
 "free_recovery_service" = "免费的资产恢复服务";
 "free_transfers_between_wallets_description" = "钱包之间转账限时免费";
 "free_transfers_between_wallets_title" = "钱包之间转账免费";
@@ -970,11 +971,15 @@
 "max_removable" = "最多减少 %@";
 "maximum_deposit" = "最大充值金额";
 "media" = "媒体";
+"member_title_mixin_card" = "Mixin Card";
 "membership_advance" = "进阶版";
 "membership_advance_description" = "在多设备上使用多个密钥，避免单点故障，并在密钥丢失时获得去中心化的恢复服务。";
 "membership_benefit_create_safe" = "可创建 %d 个金库。";
+"membership_benefit_free_inheritance_service" = "财富传承服务免费使用。";
 "membership_benefit_free_recovery_service" = "资产恢复服务免费使用。";
 "membership_benefit_get_stars" = "得到 %d 个 Mixin Stars。";
+"membership_benefit_mixin_card_platinum" = "免费的 Visa Platinum 信用卡。";
+"membership_benefit_mixin_card_signature" = "免费的 Visa Signature 信用卡。";
 "membership_benefit_paid_recovery_service" = "支付 %d Mixin Stars 使用资产恢复服务。";
 "membership_benefit_safe_members" = "每个金库最多 %1$d 个共管人，所有金库最多 %2$d 个共管人。";
 "membership_elite" = "开拓版";
@@ -982,6 +987,9 @@
 "membership_plan" = "级别";
 "membership_prosperity" = "传世版";
 "membership_prosperity_description" = "提供专业的加密货币解决方案与 24/7 全天候支持，最适合家族办公室、大型企业和金融机构。";
+"membership_renew_option_apple_pay_or_card_desc" = "使用 Apple Pay、信用卡或借记卡续费会员。";
+"membership_renew_option_crypto" = "加密货币";
+"membership_renew_option_crypto_desc" = "使用 USDT、USDC 或其他加密货币续费会员。";
 "memo" = "备注";
 "memo_placeholder" = "输入地址备注（Memo），如果没有直接点下一步。";
 "message_e2ee" = "此对话中的消息使用端对端加密。点击了解更多。";

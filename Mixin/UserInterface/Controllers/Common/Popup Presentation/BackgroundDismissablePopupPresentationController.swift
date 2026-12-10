@@ -5,11 +5,9 @@ final class BackgroundDismissablePopupPresentationController: PopupPresentationC
     static let willDismissPresentedViewControllerNotification = Notification.Name("one.mixin.messenger.PopupPresentationController.WillDismissPresentedViewController")
     static let didDismissPresentedViewControllerNotification = Notification.Name("one.mixin.messenger.PopupPresentationController.DidDismissPresentedViewController")
     
-    var dimmingAlpha: CGFloat = 0.3
-    
     override func makeBackgroundView() -> UIView {
         let button = UIButton()
-        button.backgroundColor = UIColor.black.withAlphaComponent(dimmingAlpha)
+        button.backgroundColor = UIColor.black.withAlphaComponent(0.3)
         button.alpha = 0
         button.addTarget(self, action: #selector(dismissPresentedViewController(sender:)), for: .touchUpInside)
         return button

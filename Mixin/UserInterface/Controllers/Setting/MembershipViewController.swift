@@ -277,17 +277,6 @@ private final class MembershipRenewalMethodViewController: PopupSelectorViewCont
     
     var onSelect: ((Method) -> Void)?
     
-    private let presentationManager = BackgroundDismissablePopupPresentationManager(dimmingAlpha: 0.4)
-    
-    override init() {
-        super.init()
-        transitioningDelegate = presentationManager
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("Storyboard not supported")
-    }
-    
     override func viewDidLoad() {
         super.viewDidLoad()
         titleView.titleLabel.text = R.string.localizable.renew_plan()

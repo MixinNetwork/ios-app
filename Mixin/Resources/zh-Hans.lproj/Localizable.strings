@@ -865,6 +865,10 @@
 "joined_in" = "加入于 %@";
 "keep_running_foreground" = "不要关闭屏幕并保持 Mixin 在前台运行";
 "keep_waiting" = "继续等待";
+"kline_close" = "收盘";
+"kline_high" = "最高";
+"kline_low" = "最低";
+"kline_open" = "开盘";
 "label" = "标题";
 "landing_delete_content" = "您在 %1$@ 申请了删除账号，账号将于 %2$@ 被删除，如果您继续登录，删除您账号的请求将被取消。";
 "landing_have_account" = "已有帐户";
@@ -1514,6 +1518,7 @@
 "referral_program_introduction_header" = "参与邀请计划，邀请好友分享赚币：";
 "referral_share_desc" = "扫描安装 Mixin，使用此邀请码可享 %@ 返现";
 "referral_share_desc_zero" = "扫描安装 Mixin";
+"referred_by_a_friend" = "由好友推荐？";
 "refresh" = "刷新";
 "refunded" = "已退款";
 "reject" = "拒绝";
@@ -1904,6 +1909,7 @@
 "trade_pro_description" = "专业图表、全仓保证金及限价订单。";
 "trade_simple" = "闪兑";
 "trade_swap_orders" = "闪兑订单";
+"trade_with_mixin_perps" = "使用 Mixin 永续合约";
 "trading_fee" = "手续费";
 "transaction" = "交易详情";
 "transaction_approved" = "批准成功";

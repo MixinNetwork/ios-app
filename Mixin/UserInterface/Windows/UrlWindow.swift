@@ -160,8 +160,9 @@ class UrlWindow {
                 }
                 return true
             case let .referral(code):
-                let input = InputReferralCodeViewController(code: code)
+                let input = InputReferralCodeViewController(code: code, source: .manualSelection)
                 UIApplication.shared.homeContainerViewController?.present(input, animated: true)
+                reporter.report(event: .referralStart, tags: ["source": "url"])
                 return true
             }
         } else if let mixinURL = MixinURL(url: url) {

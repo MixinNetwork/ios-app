@@ -12,6 +12,7 @@ open class MixinAPI {
         case requestID(String)
         case timeoutInterval(TimeInterval)
         case rawResponseObject
+        case validateServerTime
     }
     
     public typealias Options = [Option]
@@ -65,12 +66,13 @@ extension MixinAPI {
             throw MixinAPIError.invalidPath
         }
         return try await withCheckedThrowingContinuation { continuation in
-            request(makeRequest: { (session) -> DataRequest in
+            request(makeRequest: { (session, interceptor) -> DataRequest in
                 session.request(
                     url,
                     method: method,
                     parameters: parameters,
                     encoder: JSONParameterEncoder.default,
+                    interceptor: interceptor,
                     requestModifier: { options.apply(to: &$0) },
                 )
             }, options: options, isAsync: true, queue: queue, completion: { result in
@@ -95,12 +97,13 @@ extension MixinAPI {
             }
             return nil
         }
-        return request(makeRequest: { (session) -> DataRequest in
+        return request(makeRequest: { (session, interceptor) -> DataRequest in
             session.request(
                 url,
                 method: method,
                 parameters: parameters,
                 encoder: JSONParameterEncoder.default,
+                interceptor: interceptor,
                 requestModifier: { options.apply(to: &$0) },
             )
         }, options: options, isAsync: true, queue: queue, completion: completion)
@@ -119,12 +122,13 @@ extension MixinAPI {
             throw MixinAPIError.invalidPath
         }
         return try await withCheckedThrowingContinuation { continuation in
-            request(makeRequest: { (session) -> DataRequest in
+            request(makeRequest: { (session, interceptor) -> DataRequest in
                 session.request(
                     url,
                     method: method,
                     parameters: parameters,
                     encoding: JSONEncoding.default,
+                    interceptor: interceptor,
                     requestModifier: { options.apply(to: &$0) },
                 )
             }, options: options, isAsync: true, queue: queue, completion: { result in
@@ -149,12 +153,13 @@ extension MixinAPI {
             }
             return nil
         }
-        return request(makeRequest: { (session) -> DataRequest in
+        return request(makeRequest: { (session, interceptor) -> DataRequest in
             session.request(
                 url,
                 method: method,
                 parameters: parameters,
                 encoding: JSONEncoding.default,
+                interceptor: interceptor,
                 requestModifier: { options.apply(to: &$0) },
             )
         }, options: options, isAsync: true, queue: queue, completion: completion)
@@ -170,8 +175,14 @@ extension MixinAPI {
         guard let url = url(with: path) else {
             return .failure(.invalidPath)
         }
-        return request(makeRequest: { (session) -> DataRequest in
-            session.request(url, method: method, parameters: parameters, encoder: JSONParameterEncoder.default) { (request) in
+        return request(makeRequest: { (session, interceptor) -> DataRequest in
+            session.request(
+                url,
+                method: method,
+                parameters: parameters,
+                encoder: JSONParameterEncoder.default,
+                interceptor: interceptor,
+            ) { (request) in
                 request.timeoutInterval = requestTimeout
             }
         }, debugDescription: path)
@@ -187,8 +198,14 @@ extension MixinAPI {
         guard let url = url(with: path) else {
             return .failure(.invalidPath)
         }
-        return request(makeRequest: { (session) -> DataRequest in
-            session.request(url, method: method, parameters: parameters, encoding: JSONEncoding.default) { (request) in
+        return request(makeRequest: { (session, interceptor) -> DataRequest in
+            session.request(
+                url,
+                method: method,
+                parameters: parameters,
+                encoding: JSONEncoding.default,
+                interceptor: interceptor,
+            ) { (request) in
                 request.timeoutInterval = requestTimeout
             }
         }, debugDescription: path)
@@ -211,9 +228,8 @@ extension MixinAPI {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 10
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let tokenInterceptor = AccessTokenInterceptor()
         let redirector = Redirector(behavior: .doNotFollow)
-        let session = Alamofire.Session(configuration: config, interceptor: tokenInterceptor, redirectHandler: redirector)
+        let session = Alamofire.Session(configuration: config, redirectHandler: redirector)
         return session
     }()
     
@@ -223,7 +239,7 @@ extension MixinAPI {
     }
     
     private static func request<Response>(
-        makeRequest: @escaping (Alamofire.Session) -> DataRequest,
+        makeRequest: @escaping (Alamofire.Session, AccessTokenInterceptor) -> DataRequest,
         debugDescription: String
     ) -> MixinAPI.Result<Response> {
         let semaphore = DispatchSemaphore(value: 0)
@@ -246,7 +262,7 @@ extension MixinAPI {
     
     @discardableResult
     private static func request<Response>(
-        makeRequest: @escaping (Alamofire.Session) -> DataRequest,
+        makeRequest: @escaping (Alamofire.Session, AccessTokenInterceptor) -> DataRequest,
         options: Options,
         isAsync: Bool,
         queue: DispatchQueue = .main,
@@ -258,11 +274,30 @@ extension MixinAPI {
         let requestTime = Date()
         let host = MixinHost.http
         
+        func serverTimeError(
+            in response: HTTPURLResponse?,
+            requireServerTime: Bool,
+            signingTime: Date?,
+        ) -> MixinAPIError? {
+            let error = responseTimeError(
+                xServerTime: response?.value(forHTTPHeaderField: "x-server-time"),
+                requireServerTime: requireServerTime,
+                signingTime: signingTime,
+                responseTime: Date(),
+            )
+            if case .clockSkewDetected? = error {
+                AppGroupUserDefaults.isClockSkewed = true
+                DispatchQueue.main.async {
+                    WebSocketService.shared.disconnect()
+                    NotificationCenter.default.post(name: MixinService.clockSkewDetectedNotification, object: self)
+                }
+            }
+            return error
+        }
+        
         func handleDeauthorization(requestID: String, response: HTTPURLResponse?) {
-            let xServerTime = TimeInterval(response?.value(forHTTPHeaderField: "x-server-time") ?? "0") ?? 0
-            let serverTimeIntervalSince1970 = xServerTime / TimeInterval(NSEC_PER_SEC)
-            let serverTime = Date(timeIntervalSince1970: serverTimeIntervalSince1970)
-            if abs(requestTime.timeIntervalSinceNow) > secondsPerMinute {
+            switch serverTimeError(in: response, requireServerTime: true, signingTime: requestTime) {
+            case .requestSigningTimeout?:
                 let info: Logger.UserInfo = [
                     "options": options,
                     "interval": requestTime.timeIntervalSinceNow,
@@ -270,19 +305,23 @@ extension MixinAPI {
                     "url": response?.url?.path ?? ""
                 ]
                 Logger.general.info(category: "MixinAPI", message: "Request signing timeout", userInfo: info)
-                if !options.contains(.disableRetryOnRequestSigningTimeout) {
-                    request(makeRequest: makeRequest, options: options, isAsync: isAsync, completion: completion)
-                } else {
+                if options.contains(.disableRetryOnRequestSigningTimeout) {
+                    completion(.failure(.requestSigningTimeout))
+                    return
+                }
+                let retry = request(
+                    makeRequest: makeRequest,
+                    options: options + [.disableRetryOnRequestSigningTimeout],
+                    isAsync: isAsync,
+                    queue: queue,
+                    completion: completion,
+                )
+                if retry == nil {
                     completion(.failure(.requestSigningTimeout))
                 }
-            } else if abs(serverTime.timeIntervalSinceNow) > 5 * secondsPerMinute {
-                AppGroupUserDefaults.isClockSkewed = true
-                DispatchQueue.main.async {
-                    WebSocketService.shared.disconnect()
-                    NotificationCenter.default.post(name: MixinService.clockSkewDetectedNotification, object: self)
-                }
-                completion(.failure(.clockSkewDetected))
-            } else {
+            case let error?:
+                completion(.failure(error))
+            case nil:
                 completion(.failure(.response(.unauthorized)))
                 reporter.report(error: MixinServicesError.logout(isAsyncRequest: true))
                 LoginManager.shared.logout(
@@ -291,9 +330,19 @@ extension MixinAPI {
             }
         }
         
-        return makeRequest(session)
+        return makeRequest(session, AccessTokenInterceptor(requestTime: requestTime))
             .validate(statusCode: 200...299)
             .responseData(queue: queue, completionHandler: { (response) in
+                if options.contains(.validateServerTime),
+                   let error = serverTimeError(
+                       in: response.response,
+                       requireServerTime: response.error == nil,
+                       signingTime: nil,
+                   )
+                {
+                    completion(.failure(error))
+                    return
+                }
                 let requestId = response.request?.value(forHTTPHeaderField: "x-request-id") ?? ""
                 let path = response.request?.url?.path ?? "(null)"
                 
@@ -357,6 +406,28 @@ extension MixinAPI {
             })
     }
     
+    static func responseTimeError(
+        xServerTime: String?,
+        requireServerTime: Bool,
+        signingTime: Date?,
+        responseTime: Date,
+    ) -> MixinAPIError? {
+        if let signingTime, abs(responseTime.timeIntervalSince(signingTime)) > .clockSkewTolerance {
+            return .requestSigningTimeout
+        }
+        guard let xServerTime, let nanoseconds = TimeInterval(xServerTime), nanoseconds.isFinite, nanoseconds > 0 else {
+            return requireServerTime ? .response(.internalServerError) : nil
+        }
+        let serverTime = Date(timeIntervalSince1970: nanoseconds / TimeInterval(NSEC_PER_SEC))
+        if abs(serverTime.timeIntervalSince(responseTime)) > .clockSkewTolerance {
+            return .clockSkewDetected
+        }
+        if let signingTime, abs(serverTime.timeIntervalSince(signingTime)) > .clockSkewTolerance {
+            return .requestSigningTimeout
+        }
+        return nil
+    }
+    
     private static func shouldToggleServer(for error: AFError) -> Bool {
         guard ReachabilityManger.shared.isReachable else {
             return false
@@ -387,7 +458,7 @@ fileprivate extension Collection where Element == MixinAPI.Option {
     fileprivate func apply(to request: inout URLRequest) {
         for option in self {
             switch option {
-            case .authIndependent, .disableRetryOnRequestSigningTimeout, .rawResponseObject:
+            case .authIndependent, .disableRetryOnRequestSigningTimeout, .rawResponseObject, .validateServerTime:
                 break
             case let .requestID(requestID):
                 request.setValue(requestID, forHTTPHeaderField: "X-Request-Id")

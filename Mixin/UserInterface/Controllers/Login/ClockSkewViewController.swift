@@ -16,7 +16,7 @@ final class ClockSkewViewController: UIViewController, CheckSessionEnvironmentCh
             return
         }
         continueButton.isBusy = true
-        AccountAPI.me { [weak self] (result) in
+        AccountAPI.me(options: [.validateServerTime]) { [weak self] (result) in
             switch result {
             case let .success(account):
                 Logger.general.info(category: "ClockSkew", message: "Clock fixed")

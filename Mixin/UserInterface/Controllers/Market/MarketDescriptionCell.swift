@@ -1,6 +1,6 @@
 import UIKit
 
-final class MarketDescriptionCell: UITableViewCell {
+final class MarketDescriptionCell: UICollectionViewCell {
     
     protocol Delegate: AnyObject {
         func marketDescriptionCellDidSelectMore(_ cell: MarketDescriptionCell)

@@ -4,6 +4,7 @@ import MixinServices
 final class PerpetualMarketPriceCell: UICollectionViewCell {
     
     protocol Delegate: AnyObject {
+        func perpetualMarketPriceCell(_ cell: PerpetualMarketPriceCell, didRequestTimeFrameStep delta: Int) -> Bool
         func perpetualMarketPriceCell(_ cell: PerpetualMarketPriceCell, didSelectTimeFrame timeFrame: PerpetualTimeFrame)
     }
     
@@ -14,8 +15,8 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
     }
     
     @IBOutlet weak var priceSelectorButton: UIButton!
-    @IBOutlet weak var priceLabel: UILabel!
-    @IBOutlet weak var changeLabel: MarketColoredLabel!
+    @IBOutlet weak var priceLabel: RollingNumberLabel!
+    @IBOutlet weak var changeLabel: RollingNumberLabel!
     @IBOutlet weak var iconView: PlainTokenIconView!
     @IBOutlet weak var chartView: CandlestickChartView!
     @IBOutlet weak var loadingIndicatorView: ActivityIndicatorView!
@@ -46,14 +47,19 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
             return outgoing
         }
         priceSelectorButton.titleLabel?.adjustsFontForContentSizeCategory = true
-        priceLabel.setFont(
-            scaledFor: .systemFont(ofSize: 22, weight: .medium),
-            adjustForContentSize: true
+        updateFonts()
+        priceLabel.textColor = R.color.text()!
+        updateFlashColors()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(updateFlashColors),
+            name: AppGroupUserDefaults.User.marketColorAppearanceDidChangeNotification,
+            object: nil,
         )
-        changeLabel.setFont(
-            scaledFor: .systemFont(ofSize: 14),
-            adjustForContentSize: true
-        )
+        chartView.onTimeFrameStep = { [weak self] delta in
+            guard let self, chartView.timeFrame == timeFrame else { return false }
+            return delegate?.perpetualMarketPriceCell(self, didRequestTimeFrameStep: delta) ?? false
+        }
         chartView.labels = .localized
         timeFrameScrollView.contentInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
         for (i, timeFrame) in PerpetualTimeFrame.allCases.enumerated() {
@@ -102,8 +108,19 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
         }
     }
     
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if priceLabel != nil,
+           previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory
+        {
+            updateFonts()
+        }
+    }
+    
     override func prepareForReuse() {
         super.prepareForReuse()
+        priceLabel.reset()
+        changeLabel.reset()
         iconView.prepareForReuse()
         chartView.endInteraction()
         chart = nil
@@ -111,14 +128,14 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
     }
     
     func load(viewModel: PerpetualMarketViewModel) {
-        changeLabel.text = viewModel.change
+        changeLabel.setText(viewModel.change, animated: false)
         changeLabel.marketColor = viewModel.changeColor
         iconView.setIcon(tokenIconURL: viewModel.iconURL)
     }
     
-    func loadPrice(title: String, content: String) {
+    func loadPrice(title: String, content: String, animated: Bool) {
         priceSelectorButton.configuration?.title = title
-        priceLabel.text = content
+        priceLabel.setText(content, animated: animated)
     }
     
     func load(
@@ -138,10 +155,20 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
         case .candles(let candles) where candles.isEmpty:
             fallthrough
         case .unavailable:
-            viewportState.liveWick = nil
+            viewportState.liveWicks[timeFrame] = nil
             showUnavailableView()
             loadingIndicatorView.stopAnimating()
         case .loading:
+            if chartView.viewportState !== viewportState {
+                chartView.configure(
+                    candles: viewportState.candles,
+                    timeFrame: viewportState.timeFrame ?? timeFrame,
+                    latestPrice: lastPrice,
+                    priceFormatMode: .decimal(priceScale: priceScale),
+                    viewportState: viewportState,
+                    animated: false,
+                )
+            }
             hideUnavailableView()
             loadingIndicatorView.startAnimating()
         case .candles(let candles):
@@ -157,7 +184,7 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
         guard marketID == self.marketID else {
             return
         }
-        changeLabel.text = viewModel.change
+        changeLabel.setText(viewModel.change, animated: true)
         changeLabel.marketColor = viewModel.changeColor
         let lastPrice = viewModel.decimalLastPrice
         let priceScale = viewModel.market.priceScale
@@ -174,17 +201,55 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
         }
     }
     
-    func setTimeFrame(frame: PerpetualTimeFrame) {
-        guard let index = PerpetualTimeFrame.allCases.firstIndex(of: frame) else {
-            return
+    func setTimeFrame(frame: PerpetualTimeFrame, animated: Bool) {
+        guard let index = PerpetualTimeFrame.allCases.firstIndex(of: frame) else { return }
+        timeFrame = frame
+        for case let button as UIButton in timeFrameStackView.arrangedSubviews {
+            let selected = button.tag == index
+            if button.isSelected != selected {
+                let update = {
+                    button.isSelected = selected
+                    button.updateConfiguration()
+                }
+                if animated {
+                    UIView.transition(
+                        with: button,
+                        duration: 0.20,
+                        options: [.transitionCrossDissolve, .allowUserInteraction],
+                        animations: update,
+                    )
+                } else {
+                    update()
+                }
+            }
+            if selected {
+                contentView.layoutIfNeeded()
+                let rect = button.convert(button.bounds, to: timeFrameScrollView)
+                timeFrameScrollView.scrollRectToVisible(rect, animated: animated)
+            }
         }
-        setTimeFrameSelection(index: index)
+    }
+    
+    @objc private func updateFlashColors() {
+        priceLabel.flashUpColor = MarketColor.rising.uiColor
+        priceLabel.flashDownColor = MarketColor.falling.uiColor
     }
     
     @objc private func changeTimeFrame(_ sender: UIButton) {
-        setTimeFrameSelection(index: sender.tag)
         let frame = PerpetualTimeFrame.allCases[sender.tag]
+        setTimeFrame(frame: frame, animated: true)
         delegate?.perpetualMarketPriceCell(self, didSelectTimeFrame: frame)
+    }
+    
+    private func updateFonts() {
+        priceLabel.font = UIFontMetrics.default.scaledFont(
+            for: .systemFont(ofSize: 22, weight: .medium),
+            compatibleWith: traitCollection,
+        )
+        changeLabel.font = UIFontMetrics.default.scaledFont(
+            for: .systemFont(ofSize: 14),
+            compatibleWith: traitCollection,
+        )
     }
     
     private func configureChart(
@@ -204,9 +269,9 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
             marketID: marketID,
             timeFrame: timeFrame,
             nowMillis: nowMillis,
-            cachedWick: viewportState.liveWick,
+            cachedWick: viewportState.liveWicks[timeFrame],
         )
-        viewportState.liveWick = wick
+        viewportState.liveWicks[timeFrame] = wick
         chartView.configure(
             candles: wickedCandles,
             timeFrame: timeFrame,
@@ -215,12 +280,6 @@ final class PerpetualMarketPriceCell: UICollectionViewCell {
             viewportState: viewportState,
             animated: true
         )
-    }
-    
-    private func setTimeFrameSelection(index: Int) {
-        for case let button as UIButton in timeFrameStackView.arrangedSubviews {
-            button.isSelected = button.tag == index
-        }
     }
     
     private func showUnavailableView() {

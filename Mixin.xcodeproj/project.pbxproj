@@ -821,6 +821,7 @@
 		941C762B2F5ECEFD005B70A9 /* LeverageLabel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 941C762A2F5ECEFA005B70A9 /* LeverageLabel.swift */; };
 		941C764B2F5EFB10005B70A9 /* TradeURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = 941C764A2F5EFB0A005B70A9 /* TradeURL.swift */; };
 		941C768C2F5F1FA5005B70A9 /* CandlestickChartView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 941C768B2F5F1FA0005B70A9 /* CandlestickChartView.swift */; };
+		D0CA0001000000000000000C /* RollingNumberLabel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA0001000000000000000B /* RollingNumberLabel.swift */; };
 		941C9CE8298E57BD00CB760E /* AuthenticationViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 941C9CE6298E57BD00CB760E /* AuthenticationViewController.swift */; };
 		941C9CE9298E57BD00CB760E /* AuthenticationView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 941C9CE7298E57BD00CB760E /* AuthenticationView.xib */; };
 		941CAE00276A3F17008F42D6 /* WebPImageDecoderInternal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 941CADFF276A3F17008F42D6 /* WebPImageDecoderInternal.swift */; };
@@ -1731,6 +1732,7 @@
 		94ED2FB92E26455C00B99837 /* DerivationPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94ED2FB82E26455900B99837 /* DerivationPath.swift */; };
 		94ED2FEC2E2650EE00B99837 /* AddWalletPINValidationViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94ED2FEB2E2650EE00B99837 /* AddWalletPINValidationViewController.swift */; };
 		94ED306B2E269B4F00B99837 /* MixinTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94ED30692E269B4E00B99837 /* MixinTests.swift */; };
+		D0CA0001000000000000000E /* PerpetualCandleZoomRollingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA0001000000000000000D /* PerpetualCandleZoomRollingTests.swift */; };
 		94ED938A2E37592700A3E337 /* WalletConnect in Frameworks */ = {isa = PBXBuildFile; productRef = 94ED93892E37592700A3E337 /* WalletConnect */; };
 		94EDD6142D0C495A00BF55EE /* GeneralAppearanceNavigationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94EDD6132D0C495100BF55EE /* GeneralAppearanceNavigationController.swift */; };
 		94EE1AB92B48518D00BE9AD1 /* TemporaryAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94EE1AB82B48518D00BE9AD1 /* TemporaryAddress.swift */; };
@@ -2902,6 +2904,7 @@
 		941C762A2F5ECEFA005B70A9 /* LeverageLabel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeverageLabel.swift; sourceTree = "<group>"; };
 		941C764A2F5EFB0A005B70A9 /* TradeURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TradeURL.swift; sourceTree = "<group>"; };
 		941C768B2F5F1FA0005B70A9 /* CandlestickChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CandlestickChartView.swift; sourceTree = "<group>"; };
+		D0CA0001000000000000000B /* RollingNumberLabel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RollingNumberLabel.swift; sourceTree = "<group>"; };
 		941C9CE6298E57BD00CB760E /* AuthenticationViewController.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AuthenticationViewController.swift; sourceTree = "<group>"; };
 		941C9CE7298E57BD00CB760E /* AuthenticationView.xib */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.xib; path = AuthenticationView.xib; sourceTree = "<group>"; };
 		941CADFF276A3F17008F42D6 /* WebPImageDecoderInternal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebPImageDecoderInternal.swift; sourceTree = "<group>"; };
@@ -3827,6 +3830,7 @@
 		94ED2FEB2E2650EE00B99837 /* AddWalletPINValidationViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddWalletPINValidationViewController.swift; sourceTree = "<group>"; };
 		94ED305A2E269B2A00B99837 /* MixinTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MixinTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		94ED30692E269B4E00B99837 /* MixinTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MixinTests.swift; sourceTree = "<group>"; };
+		D0CA0001000000000000000D /* PerpetualCandleZoomRollingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerpetualCandleZoomRollingTests.swift; sourceTree = "<group>"; };
 		94EDD6132D0C495100BF55EE /* GeneralAppearanceNavigationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneralAppearanceNavigationController.swift; sourceTree = "<group>"; };
 		94EE1AB82B48518D00BE9AD1 /* TemporaryAddress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemporaryAddress.swift; sourceTree = "<group>"; };
 		94EE1ABD2B4851E600BE9AD1 /* WithdrawableAddress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WithdrawableAddress.swift; sourceTree = "<group>"; };
@@ -5069,6 +5073,7 @@
 				D0CA00010000000000000003 /* PriceRangeAnimator.swift */,
 				D0CA00010000000000000005 /* CandleChartGestureRecognizer.swift */,
 				D0CA00010000000000000007 /* CandlePriceFormatter.swift */,
+				D0CA0001000000000000000B /* RollingNumberLabel.swift */,
 				940FC5212F5031D7000C4260 /* PerpetualMarketPriceCell.xib */,
 				940FC5202F5031D7000C4260 /* PerpetualMarketPriceCell.swift */,
 				940CA18F2F59593500914435 /* PerpetualMarketInfoCell.xib */,
@@ -5912,6 +5917,7 @@
 			isa = PBXGroup;
 			children = (
 				94ED30692E269B4E00B99837 /* MixinTests.swift */,
+				D0CA0001000000000000000D /* PerpetualCandleZoomRollingTests.swift */,
 				94FBD61B3098588A007CFDB8 /* EVMTests.swift */,
 			);
 			path = MixinTests;
@@ -9025,6 +9031,7 @@
 				D0CA00010000000000000004 /* PriceRangeAnimator.swift in Sources */,
 				D0CA00010000000000000006 /* CandleChartGestureRecognizer.swift in Sources */,
 				D0CA00010000000000000008 /* CandlePriceFormatter.swift in Sources */,
+				D0CA0001000000000000000C /* RollingNumberLabel.swift in Sources */,
 				7B869C72202D7FC8009930BA /* NumberPadButton.swift in Sources */,
 				94FCC9182FD6889900AA6AA7 /* MixinTokensViewController.swift in Sources */,
 				DF03C88B1FF3A58C00C1ED6B /* GroupInviteCell.swift in Sources */,
@@ -9539,6 +9546,7 @@
 			files = (
 				94FBD61C3098588B007CFDB8 /* EVMTests.swift in Sources */,
 				94ED306B2E269B4F00B99837 /* MixinTests.swift in Sources */,
+				D0CA0001000000000000000E /* PerpetualCandleZoomRollingTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

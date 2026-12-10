@@ -10,6 +10,12 @@ final class PerpetualMarketViewController: UIViewController {
     private let maxItemCount = 3
     private let autoClosingIntroductionDetectInterval: TimeInterval = 14 * .day
     
+    private lazy var chartViewportState = CandleChartViewportState(
+        candles: [],
+        visibleCount: CandleChartViewportState.defaultVisibleCandles,
+        followLatest: true,
+    )
+    
     private var viewModel: PerpetualMarketViewModel
     private var openPositionViewModel: PerpetualPositionViewModel?
     private var isFavorite: Bool = false
@@ -31,7 +37,6 @@ final class PerpetualMarketViewController: UIViewController {
         }
     }()
     private var charts: [PerpetualTimeFrame: PerpetualMarketPriceCell.Chart] = [:]
-    private var chartViewportStates: [PerpetualTimeFrame: CandleChartViewportState] = [:]
     
     private weak var favoriteButton: FavoriteButton!
     private weak var collectionView: UICollectionView!
@@ -88,6 +93,7 @@ final class PerpetualMarketViewController: UIViewController {
             action: #selector(shareMarket(_:))
         )
         navigationItem.rightBarButtonItem?.isEnabled = false
+        startCandleLoader()
         view.backgroundColor = R.color.background_secondary()
         
         let sectionProvider: UICollectionViewCompositionalLayoutSectionProvider = {
@@ -275,7 +281,7 @@ final class PerpetualMarketViewController: UIViewController {
             positionsLoader.start()
             marketLoader.start()
         }
-        candleLoader.start(timeFrame: selectedTimeFrame)
+        startCandleLoader()
         if !BadgeManager.shared.hasViewed(identifier: .perpsManual) {
             BadgeManager.shared.setHasViewed(identifier: .perpsManual)
             let manual = PerpsManual.viewController()
@@ -581,7 +587,7 @@ extension PerpetualMarketViewController {
                 self.statisticItems = statisticItems
                 // Never reload the price section here, it would interrupt chart gestures every 3s
                 if let cell = self.priceCell {
-                    self.loadPriceText(on: cell, by: self.priceDisplay)
+                    self.loadPriceText(on: cell, by: self.priceDisplay, animated: true)
                     cell.updatePrice(viewModel: viewModel)
                 }
                 self.reloadSections { section in
@@ -720,17 +726,17 @@ extension PerpetualMarketViewController {
         }
     }
     
-    private func chartViewportState(for timeFrame: PerpetualTimeFrame) -> CandleChartViewportState {
-        if let state = chartViewportStates[timeFrame] {
-            return state
+    private func prefetchAdjacentTimeFrames() {
+        let cached = charts.compactMap { frame, chart -> PerpetualTimeFrame? in
+            guard case let .candles(candles) = chart, !candles.isEmpty else { return nil }
+            return frame
         }
-        let state = CandleChartViewportState(
-            candles: [],
-            visibleCount: CandleChartViewportState.defaultVisibleCandles,
-            followLatest: true
-        )
-        chartViewportStates[timeFrame] = state
-        return state
+        candleLoader.prefetchAdjacentTimeFrames(around: selectedTimeFrame, cachedTimeFrames: Set(cached))
+    }
+    
+    private func startCandleLoader() {
+        candleLoader.start(timeFrame: selectedTimeFrame)
+        prefetchAdjacentTimeFrames()
     }
     
     private func loadChart(on cell: PerpetualMarketPriceCell, timeFrame: PerpetualTimeFrame) {
@@ -738,7 +744,7 @@ extension PerpetualMarketViewController {
             chart: charts[timeFrame] ?? .loading,
             marketID: viewModel.market.marketID,
             timeFrame: timeFrame,
-            viewportState: chartViewportState(for: timeFrame),
+            viewportState: chartViewportState,
             priceScale: viewModel.market.priceScale,
             lastPrice: viewModel.decimalLastPrice,
         )
@@ -997,18 +1003,21 @@ extension PerpetualMarketViewController {
     
     private func loadPriceText(
         on cell: PerpetualMarketPriceCell,
-        by display: PerpetualMarketViewModel.PriceDisplay
+        by display: PerpetualMarketViewModel.PriceDisplay,
+        animated: Bool,
     ) {
         switch display {
         case .lastPrice:
             cell.loadPrice(
                 title: R.string.localizable.perps_last_price(),
-                content: viewModel.localizedLastPrice
+                content: viewModel.localizedLastPrice,
+                animated: animated,
             )
         case .markPrice:
             cell.loadPrice(
                 title: R.string.localizable.perps_mark_price(),
-                content: viewModel.market.localizedMarkPrice
+                content: viewModel.market.localizedMarkPrice,
+                animated: animated,
             )
         }
     }
@@ -1037,7 +1046,7 @@ extension PerpetualMarketViewController {
             )
         }
         cell.priceSelectorButton.menu = UIMenu(children: actions)
-        loadPriceText(on: cell, by: display)
+        loadPriceText(on: cell, by: display, animated: false)
     }
     
 }
@@ -1076,7 +1085,7 @@ extension PerpetualMarketViewController: UICollectionViewDataSource {
             cell.load(viewModel: viewModel)
             updatePrice(on: cell, by: priceDisplay)
             loadChart(on: cell, timeFrame: selectedTimeFrame)
-            cell.setTimeFrame(frame: selectedTimeFrame)
+            cell.setTimeFrame(frame: selectedTimeFrame, animated: false)
             cell.delegate = self
             priceCell = cell
             return cell
@@ -1254,13 +1263,37 @@ extension PerpetualMarketViewController: UICollectionViewDelegate {
 extension PerpetualMarketViewController: PerpetualMarketPriceCell.Delegate {
     
     func perpetualMarketPriceCell(_ cell: PerpetualMarketPriceCell, didSelectTimeFrame timeFrame: PerpetualTimeFrame) {
-        self.selectedTimeFrame = timeFrame
-        navigationItem.rightBarButtonItems?.first?.isEnabled = charts[timeFrame] != nil
-        let viewportState = chartViewportState(for: timeFrame)
-        cell.chartView.scrollToLatest(in: viewportState)
-        loadChart(on: cell, timeFrame: timeFrame)
-        candleLoader.start(timeFrame: timeFrame)
+        if selectedTimeFrame == timeFrame {
+            cell.chartView.scrollToLatest(in: chartViewportState)
+            return
+        }
+        cell.chartView.endInteraction()
+        chartViewportState.clearSelection()
+        selectTimeFrame(timeFrame, on: cell)
+    }
+    
+    func perpetualMarketPriceCell(_ cell: PerpetualMarketPriceCell, didRequestTimeFrameStep delta: Int) -> Bool {
+        let frames = PerpetualTimeFrame.allCases
+        guard let index = frames.firstIndex(of: selectedTimeFrame), frames.indices.contains(index + delta) else { return false }
+        let target = frames[index + delta]
+        guard case let .candles(cached) = charts[target], !cached.isEmpty else {
+            prefetchAdjacentTimeFrames()
+            return false
+        }
+        guard chartViewportState.canSwitchTimeFrame(to: cached, timeFrame: target) else {
+            return false
+        }
+        cell.setTimeFrame(frame: target, animated: true)
+        selectTimeFrame(target, on: cell)
+        return true
+    }
+    
+    private func selectTimeFrame(_ timeFrame: PerpetualTimeFrame, on cell: PerpetualMarketPriceCell) {
+        selectedTimeFrame = timeFrame
         AppGroupUserDefaults.Wallet.perpsChartTimeFrame = timeFrame.rawValue
+        navigationItem.rightBarButtonItems?.first?.isEnabled = charts[timeFrame] != nil
+        loadChart(on: cell, timeFrame: timeFrame)
+        startCandleLoader()
     }
     
 }
@@ -1398,15 +1431,24 @@ extension PerpetualMarketViewController: PerpetualCandleLoader.Delegate {
     
     func perpetualCandleLoader(
         _ loader: PerpetualCandleLoader,
+        didPrefetchCandles candles: [PerpetualCandleViewModel],
+        forTimeFrame timeFrame: PerpetualTimeFrame,
+    ) {
+        charts[timeFrame] = .candles(candles)
+    }
+    
+    func perpetualCandleLoader(
+        _ loader: PerpetualCandleLoader,
         didLoadCandles candles: [PerpetualCandleViewModel]?,
         forTimeFrame timeFrame: PerpetualTimeFrame
     ) {
-        let chart: PerpetualMarketPriceCell.Chart = if let candles {
-            .candles(candles)
+        if let candles {
+            charts[timeFrame] = .candles(candles)
+        } else if case let .candles(existing) = charts[timeFrame], !existing.isEmpty {
+            return
         } else {
-            .unavailable
+            charts[timeFrame] = .unavailable
         }
-        charts[timeFrame] = chart
         if selectedTimeFrame == timeFrame {
             navigationItem.rightBarButtonItems?.first?.isEnabled = true
             if let priceCell {

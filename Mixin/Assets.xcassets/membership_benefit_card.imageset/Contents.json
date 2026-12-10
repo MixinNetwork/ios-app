@@ -1,16 +1,22 @@
 {
-  "images": [
+  "images" : [
     {
-      "filename": "membership_benefit_card.svg",
-      "idiom": "universal"
+      "idiom" : "universal",
+      "scale" : "1x"
+    },
+    {
+      "filename" : "membership_benefit_card@2x.png",
+      "idiom" : "universal",
+      "scale" : "2x"
+    },
+    {
+      "filename" : "membership_benefit_card@3x.png",
+      "idiom" : "universal",
+      "scale" : "3x"
     }
   ],
-  "info": {
-    "author": "xcode",
-    "version": 1
-  },
-  "properties": {
-    "preserves-vector-representation": true,
-    "template-rendering-intent": "template"
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
   }
 }

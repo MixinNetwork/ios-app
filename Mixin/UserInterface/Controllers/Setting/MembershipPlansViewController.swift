@@ -60,7 +60,9 @@ final class MembershipPlansViewController: UIViewController {
         titleView.titleLabel.font = .scaledFont(ofSize: 18, weight: .semibold)
         titleView.titleLabel.text = R.string.localizable.mixin_one()
         titleView.closeButton.addTarget(self, action: #selector(close(_:)), for: .touchUpInside)
-        collectionView.collectionViewLayout = UICollectionViewCompositionalLayout { [weak self] (sectionIndex, environment) in
+        let layoutConfiguration = UICollectionViewCompositionalLayoutConfiguration()
+        layoutConfiguration.interSectionSpacing = 10
+        collectionView.collectionViewLayout = UICollectionViewCompositionalLayout(sectionProvider: { [weak self] (sectionIndex, environment) in
             switch Section(rawValue: sectionIndex)! {
             case .planSelector:
                 let itemSize = NSCollectionLayoutSize(widthDimension: .estimated(133), heightDimension: .estimated(38))
@@ -69,7 +71,7 @@ final class MembershipPlansViewController: UIViewController {
                 let groupSize = NSCollectionLayoutSize(widthDimension: .estimated(133), heightDimension: .estimated(38))
                 let group: NSCollectionLayoutGroup = .vertical(layoutSize: groupSize, subitems: [item])
                 let section = NSCollectionLayoutSection(group: group)
-                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 5, trailing: 4)
+                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
                 section.orthogonalScrollingBehavior = .groupPaging
                 return section
             case .introduction:
@@ -78,15 +80,27 @@ final class MembershipPlansViewController: UIViewController {
                 let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(223))
                 let group: NSCollectionLayoutGroup = .horizontal(layoutSize: groupSize, subitems: [item])
                 let section = NSCollectionLayoutSection(group: group)
-                section.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16)
+                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
                 return section
             case .badge:
-                let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(88))
+                let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(60))
                 let item = NSCollectionLayoutItem(layoutSize: itemSize)
-                let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(88))
+                let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(60))
                 let group: NSCollectionLayoutGroup = .horizontal(layoutSize: groupSize, subitems: [item])
                 let section = NSCollectionLayoutSection(group: group)
-                section.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 16, bottom: 10, trailing: 16)
+                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+                section.boundarySupplementaryItems = [
+                    NSCollectionLayoutBoundarySupplementaryItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(14)),
+                        elementKind: UICollectionView.elementKindSectionHeader,
+                        alignment: .top
+                    ),
+                    NSCollectionLayoutBoundarySupplementaryItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(14)),
+                        elementKind: UICollectionView.elementKindSectionFooter,
+                        alignment: .bottom
+                    ),
+                ]
                 return section
             case .benefits:
                 let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(60))
@@ -111,7 +125,7 @@ final class MembershipPlansViewController: UIViewController {
                 }
                 return section
             }
-        }
+        }, configuration: layoutConfiguration)
         collectionView.register(
             UICollectionReusableView.self,
             forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
@@ -292,8 +306,10 @@ extension MembershipPlansViewController: UICollectionViewDataSource {
         switch Section(rawValue: section)! {
         case .planSelector:
             SafeMembership.Plan.allCases.count
-        case .introduction, .badge:
+        case .introduction:
             1
+        case .badge:
+            2
         case .benefits:
             selectedBenefits.count
         }
@@ -312,14 +328,29 @@ extension MembershipPlansViewController: UICollectionViewDataSource {
             cell.load(plan: plan, isCurrent: plan == currentPlan)
             return cell
         case .badge:
-            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.membership_plan_badge, for: indexPath)!
             let plan = selectedPlanDetails?.plan ?? SafeMembership.Plan.allCases[selectedIndex]
-            cell.load(plan: plan)
-            return cell
+            if indexPath.item == 0 {
+                let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.membership_plan_badge, for: indexPath)!
+                cell.load(plan: plan)
+                return cell
+            } else {
+                let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.membership_benefit, for: indexPath)!
+                cell.imageView.image = R.image.membership_benefit_card()
+                cell.titleLabel.text = R.string.localizable.member_title_mixin_card()
+                cell.descriptionLabel.attributedText = NSAttributedString(
+                    string: plan == .basic
+                        ? R.string.localizable.membership_benefit_mixin_card_platinum()
+                        : R.string.localizable.membership_benefit_mixin_card_signature(),
+                    attributes: [
+                        .font: UIFont.preferredFont(forTextStyle: .footnote),
+                        .foregroundColor: R.color.text_tertiary()!,
+                    ]
+                )
+                return cell
+            }
         case .benefits:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.membership_benefit, for: indexPath)!
             let benefit = selectedBenefits[indexPath.item]
-            cell.imageView.tintColor = R.color.text()
             cell.imageView.image = benefit.icon
             cell.titleLabel.text = benefit.title
             cell.descriptionLabel.attributedText = benefit.description
@@ -457,14 +488,6 @@ extension MembershipPlansViewController {
         static func benefits(detail: SafeMembership.PlanDetail) -> [Benefit] {
             var benefits = [
                 Benefit(
-                    icon: R.image.membership_benefit_card()!,
-                    title: R.string.localizable.member_title_mixin_card(),
-                    description: detail.plan == .basic
-                        ? R.string.localizable.membership_benefit_mixin_card_platinum()
-                        : R.string.localizable.membership_benefit_mixin_card_signature(),
-                    highlights: [],
-                ),
-                Benefit(
                     icon: R.image.membership_benefit_safe()!,
                     title: .mixinSafe,
                     description: R.string.localizable.membership_benefit_create_safe(detail.accountQuota),
@@ -495,7 +518,7 @@ extension MembershipPlansViewController {
                 let recoveryFee = NSDecimalNumber(decimal: 2)
                 benefits.append(
                     Benefit(
-                        icon: R.image.membership_benefit_recovery()!,
+                        icon: R.image.membership_benefit_paid_recovery()!,
                         title: R.string.localizable.paid_recovery_service(),
                         description: R.string.localizable.membership_benefit_paid_recovery_service(recoveryFee.intValue),
                         highlights: [

@@ -81,15 +81,25 @@ extension BlazeMessage {
     
     init(recallMessageId messageId: String, conversationId: String) {
         let transferPlainData = TransferRecallData(messageId: messageId)
-        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64EncodedString()) ?? ""
-        let params = BlazeMessageParam(conversationId: conversationId, category: MessageCategory.MESSAGE_RECALL.rawValue, data: encoded, status: MessageStatus.SENDING.rawValue, messageId: messageId)
+        let params = BlazeMessageParam(
+            conversationId: conversationId,
+            category: MessageCategory.MESSAGE_RECALL.rawValue,
+            dataBase64: (try? JSONEncoder.default.encode(transferPlainData).base64RawURLEncodedString()) ?? "",
+            status: MessageStatus.SENDING.rawValue,
+            messageId: messageId,
+        )
         self.init(params: params, action: BlazeMessageAction.createMessage.rawValue)
     }
     
     init(messageId: String, pinMessageIds: [String], conversationId: String, action: TransferPinAction) {
         let transferPlainData = TransferPinData(action: action.rawValue, messageIds: pinMessageIds)
-        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64EncodedString()) ?? ""
-        let params = BlazeMessageParam(conversationId: conversationId, category: MessageCategory.MESSAGE_PIN.rawValue, data: encoded, status: MessageStatus.SENT.rawValue, messageId: messageId)
+        let params = BlazeMessageParam(
+            conversationId: conversationId,
+            category: MessageCategory.MESSAGE_PIN.rawValue,
+            dataBase64: (try? JSONEncoder.default.encode(transferPlainData).base64RawURLEncodedString()) ?? "",
+            status: MessageStatus.SENT.rawValue,
+            messageId: messageId,
+        )
         self.init(params: params, action: BlazeMessageAction.createMessage.rawValue)
     }
     

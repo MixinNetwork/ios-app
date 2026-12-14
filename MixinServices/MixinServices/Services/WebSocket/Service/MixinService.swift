@@ -187,8 +187,14 @@ public class MixinService {
 
     func sendNoKeyMessage(conversationId: String, recipientId: String) {
         let plainData = PlainJsonMessagePayload(action: PlainDataAction.NO_KEY.rawValue, messages: nil, messageId: nil, ackMessages: nil, content: nil)
-        let encoded = (try? JSONEncoder.default.encode(plainData))?.base64EncodedString() ?? ""
-        let params = BlazeMessageParam(conversationId: conversationId, recipientId: recipientId, category: MessageCategory.PLAIN_JSON.rawValue, data: encoded, status: MessageStatus.SENDING.rawValue, messageId: UUID().uuidString.lowercased())
+        let params = BlazeMessageParam(
+            conversationId: conversationId,
+            recipientId: recipientId,
+            category: MessageCategory.PLAIN_JSON.rawValue,
+            dataBase64: (try? JSONEncoder.default.encode(plainData).base64RawURLEncodedString()) ?? "",
+            status: MessageStatus.SENDING.rawValue,
+            messageId: UUID().uuidString.lowercased(),
+        )
         let blazeMessage = BlazeMessage(params: params, action: BlazeMessageAction.createMessage.rawValue)
         SendMessageService.shared.sendMessage(conversationId: conversationId, userId: recipientId, blazeMessage: blazeMessage, action: .SEND_NO_KEY)
     }

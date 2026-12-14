@@ -136,7 +136,7 @@ public class SendMessageService: MixinService {
             params.recipientId = myUserId
             params.messageId = UUID().uuidString.lowercased()
             params.category = MessageCategory.PLAIN_JSON.rawValue
-            params.data = {
+            params.dataBase64 = {
                 let transferPlainData = PlainJsonMessagePayload(action: PlainDataAction.DEVICE_TRANSFER.rawValue, messages: nil, messageId: nil, ackMessages: nil, content: content)
                 let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64RawURLEncodedString()) ?? ""
                 return encoded
@@ -499,10 +499,11 @@ public class SendMessageService: MixinService {
                 switch job.action {
                 case JobAction.SEND_MESSAGE.rawValue:
                     try ReceiveMessageService.shared.messageDispatchQueue.sync {
-                        let blazeMessage = job.toBlazeMessage()
+                        var blazeMessage = job.toBlazeMessage()
                         if blazeMessage.action == BlazeMessageAction.createCall.rawValue {
                             try SendMessageService.shared.sendCallMessage(blazeMessage: blazeMessage)
                         } else if blazeMessage.params?.category == MessageCategory.MESSAGE_PIN.rawValue {
+                            try blazeMessage.params?.convertBase64Data(fallbackContent: nil)
                             try SendMessageService.shared.sendPinMessage(blazeMessage: blazeMessage)
                         } else {
                             try SendMessageService.shared.sendMessage(blazeMessage: blazeMessage)
@@ -512,8 +513,6 @@ public class SendMessageService: MixinService {
                     try ReceiveMessageService.shared.messageDispatchQueue.sync {
                         try SendMessageService.shared.resendMessage(job: job)
                     }
-                case JobAction.SEND_SESSION_MESSAGES.rawValue:
-                    deliverNoThrow(blazeMessage: job.toBlazeMessage())
                 case JobAction.REFRESH_SESSION.rawValue:
                     _ = ReceiveMessageService.shared.messageDispatchQueue.sync { () -> Bool in
                         let result = refreshParticipantSession(conversationId: job.conversationId!, userId: job.userId!, retry: true)
@@ -537,16 +536,17 @@ public class SendMessageService: MixinService {
                         }
                     }
                 case JobAction.REQUEST_RESEND_KEY.rawValue:
-                    ReceiveMessageService.shared.messageDispatchQueue.sync {
-                        let blazeMessage = job.toBlazeMessage()
+                    try ReceiveMessageService.shared.messageDispatchQueue.sync {
+                        var blazeMessage = job.toBlazeMessage()
+                        try blazeMessage.params?.convertBase64Data(fallbackContent: nil)
                         deliverNoThrow(blazeMessage: blazeMessage)
                         let messageId = blazeMessage.params?.messageId ?? "(null)"
                         Logger.conversation(id: job.conversationId!).info(category: "SendMessageService", message: "Request resend key for message: \(messageId)")
                     }
-                case JobAction.REQUEST_RESEND_MESSAGES.rawValue:
-                    deliverNoThrow(blazeMessage: job.toBlazeMessage())
-                case JobAction.SEND_NO_KEY.rawValue:
-                    deliverNoThrow(blazeMessage: job.toBlazeMessage())
+                case JobAction.SEND_SESSION_MESSAGES.rawValue, JobAction.REQUEST_RESEND_MESSAGES.rawValue, JobAction.SEND_NO_KEY.rawValue:
+                    var blazeMessage = job.toBlazeMessage()
+                    try blazeMessage.params?.convertBase64Data(fallbackContent: nil)
+                    deliverNoThrow(blazeMessage: blazeMessage)
                 default:
                     break
                 }
@@ -639,7 +639,13 @@ extension SendMessageService {
         blazeMessage.params?.category = message.category
         blazeMessage.params?.messageId = resendMessageId
         blazeMessage.params?.quoteMessageId = message.quoteMessageId
-        blazeMessage.params?.data = try SignalProtocol.shared.encryptSessionMessageData(recipientId: recipientId, content: message.content ?? "", resendMessageId: messageId, sessionId: job.sessionId)
+        blazeMessage.params?.dataBase64 = try SignalProtocol.shared.encryptSessionMessageData(
+            recipientId: recipientId,
+            content: message.content ?? "",
+            resendMessageId: messageId,
+            sessionId: job.sessionId,
+        )
+        blazeMessage.params?.data = nil
         try deliverMessage(blazeMessage: blazeMessage)
         
         Logger.conversation(id: message.conversationId).info(category: "SendMessageService", message: "Resend message: \(messageId), resendMessageId:\(resendMessageId), recipientId:\(recipientId)")
@@ -666,6 +672,7 @@ extension SendMessageService {
             if conversation.category == ConversationCategory.GROUP.rawValue, let recipientId = groupMessageRecipientAppId(text, conversationId: conversation.conversationId) {
                 blazeMessage.params?.recipientId = recipientId
                 blazeMessage.params?.data = nil
+                blazeMessage.params?.dataBase64 = nil
             } else {
                 let numbers = MessageMentionDetector.identityNumbers(from: text).filter { $0 != myIdentityNumber }
                 if numbers.count > 0 {
@@ -695,13 +702,15 @@ extension SendMessageService {
         }
         if message.category.hasPrefix("PLAIN_") || message.category == MessageCategory.MESSAGE_RECALL.rawValue || message.category == MessageCategory.APP_CARD.rawValue {
             try checkConversationAndExpireIn()
-            // Job data of `needsEncodeCategories` is not encoded, and it differs from `message.content`
-            // for transcripts: the former is the JSON of child messages, the latter is a local preview
-            let rawContent = blazeMessage.params?.data ?? message.content
-            if needsEncodeCategories.map(\.rawValue).contains(message.category) {
-                blazeMessage.params?.data = rawContent?.base64Encoded()
+            if message.category == MessageCategory.MESSAGE_RECALL.rawValue {
+                try blazeMessage.params?.convertBase64Data(fallbackContent: nil)
+            } else if needsEncodeCategories.map(\.rawValue).contains(message.category) {
+                // Transcript jobs contain the child messages, while message.content is a local preview.
+                let rawContent = blazeMessage.params?.data ?? message.content
+                blazeMessage.params?.dataBase64 = rawContent?.data(using: .utf8)?.base64RawURLEncodedString()
+                blazeMessage.params?.data = nil
             } else {
-                blazeMessage.params?.data = rawContent
+                try blazeMessage.params?.convertBase64Data(fallbackContent: message.content)
             }
         } else if message.category.hasPrefix("ENCRYPTED_") {
             // FIXME: Participant session saving may not finished after the func below returns.
@@ -784,7 +793,8 @@ extension SendMessageService {
                 extensionSession = nil
             }
             let content = try EncryptedProtocol.encrypt(contentData, with: privateKey, remotePublicKey: publicKey, remoteSessionID: sessionId, extensionSession: extensionSession)
-            blazeMessage.params?.data = content.base64EncodedString()
+            blazeMessage.params?.dataBase64 = content.base64RawURLEncodedString()
+            blazeMessage.params?.data = nil
         } else {
             if !SignalProtocol.shared.isExistSenderKey(groupId: message.conversationId, senderId: message.userId) {
                 if conversation.isGroup() {
@@ -798,7 +808,12 @@ extension SendMessageService {
             try checkSessionSenderKey(conversationId: message.conversationId)
             
             let content = blazeMessage.params?.data ?? message.content ?? ""
-            blazeMessage.params?.data = try SignalProtocol.shared.encryptGroupMessageData(conversationId: message.conversationId, senderId: message.userId, content: content)
+            blazeMessage.params?.dataBase64 = try SignalProtocol.shared.encryptGroupMessageData(
+                conversationId: message.conversationId,
+                senderId: message.userId,
+                content: content,
+            )
+            blazeMessage.params?.data = nil
         }
         
         try deliverMessage(blazeMessage: blazeMessage)

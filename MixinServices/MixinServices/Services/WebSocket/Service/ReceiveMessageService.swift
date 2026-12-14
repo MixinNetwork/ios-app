@@ -193,9 +193,16 @@ public class ReceiveMessageService: MixinService {
     
     public func requestResendKey(conversationId: String, recipientId: String, messageId: String?, sessionId: String?) {
         let transferPlainData = PlainJsonMessagePayload(action: PlainDataAction.RESEND_KEY.rawValue, messages: nil, messageId: messageId, ackMessages: nil, content: nil)
-        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64EncodedString()) ?? ""
         let messageId = UUID().uuidString.lowercased()
-        let params = BlazeMessageParam(conversationId: conversationId, recipientId: recipientId, category: MessageCategory.PLAIN_JSON.rawValue, data: encoded, status: MessageStatus.SENDING.rawValue, messageId: messageId, sessionId: sessionId)
+        let params = BlazeMessageParam(
+            conversationId: conversationId,
+            recipientId: recipientId,
+            category: MessageCategory.PLAIN_JSON.rawValue,
+            dataBase64: (try? JSONEncoder.default.encode(transferPlainData).base64RawURLEncodedString()) ?? "",
+            status: MessageStatus.SENDING.rawValue,
+            messageId: messageId,
+            sessionId: sessionId,
+        )
         let blazeMessage = BlazeMessage(params: params, action: BlazeMessageAction.createMessage.rawValue)
         SendMessageService.shared.sendMessage(conversationId: conversationId, userId: recipientId, blazeMessage: blazeMessage, action: .REQUEST_RESEND_KEY)
         RatchetSenderKeyDAO.shared.setRatchetSenderKeyStatus(groupId: conversationId, senderId: recipientId, status: RatchetStatus.REQUESTING.rawValue, sessionId: sessionId)
@@ -1122,9 +1129,16 @@ public class ReceiveMessageService: MixinService {
 
         Logger.conversation(id: conversationId).info(category: "ReceiveMessageService", message: "Request resend messages: [\(messages.joined(separator: ","))]")
         let transferPlainData = PlainJsonMessagePayload(action: PlainDataAction.RESEND_MESSAGES.rawValue, messages: messages, messageId: nil, ackMessages: nil, content: nil)
-        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64EncodedString()) ?? ""
         let messageId = UUID().uuidString.lowercased()
-        let params = BlazeMessageParam(conversationId: conversationId, recipientId: userId, category: MessageCategory.PLAIN_JSON.rawValue, data: encoded, status: MessageStatus.SENDING.rawValue, messageId: messageId, sessionId: sessionId)
+        let params = BlazeMessageParam(
+            conversationId: conversationId,
+            recipientId: userId,
+            category: MessageCategory.PLAIN_JSON.rawValue,
+            dataBase64: (try? JSONEncoder.default.encode(transferPlainData).base64RawURLEncodedString()) ?? "",
+            status: MessageStatus.SENDING.rawValue,
+            messageId: messageId,
+            sessionId: sessionId,
+        )
         let blazeMessage = BlazeMessage(params: params, action: BlazeMessageAction.createMessage.rawValue)
         SendMessageService.shared.sendMessage(conversationId: conversationId, userId: userId, blazeMessage: blazeMessage, action: .REQUEST_RESEND_MESSAGES)
         RatchetSenderKeyDAO.shared.deleteRatchetSenderKey(groupId: conversationId, senderId: userId, sessionId: sessionId)

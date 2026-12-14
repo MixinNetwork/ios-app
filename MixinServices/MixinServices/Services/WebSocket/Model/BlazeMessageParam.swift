@@ -6,6 +6,7 @@ struct BlazeMessageParam: Codable {
     var recipientId: String? = nil
     var category: String? = nil
     var data: String? = nil
+    var dataBase64: String? = nil
     var offset: String? = nil
 
     var status: String? = nil
@@ -36,11 +37,22 @@ struct BlazeMessageParam: Codable {
         "<KrakenParam category: \(category ?? "(null)"), trackId: \(trackId ?? "(null)"), jsep: \(jsep ?? "(null)"), recipientIds: \(recipientIds.debugDescription ?? "(null)"), candidate: \(candidate ?? "(null)")>"
     }
     
+    mutating func convertBase64Data(fallbackContent: String?) throws(MixinAPIResponseError) {
+        if dataBase64 == nil, let content = data ?? fallbackContent {
+            guard let bytes = Data(base64Encoded: content) ?? Data(base64URLEncoded: content) else {
+                throw .invalidRequestData
+            }
+            dataBase64 = bytes.base64RawURLEncodedString()
+        }
+        data = nil
+    }
+
     enum CodingKeys: String, CodingKey {
         case conversationId = "conversation_id"
         case recipientId = "recipient_id"
         case category
         case data
+        case dataBase64 = "data_base64"
         case offset
         case status
         case messageId = "message_id"
@@ -79,7 +91,7 @@ extension BlazeMessageParam {
         self.status = MessageStatus.SENT.rawValue
         self.conversationId = conversationId
         self.recipientId = recipientId
-        self.data = cipherText
+        self.dataBase64 = cipherText
         self.category = MessageCategory.SIGNAL_KEY.rawValue
         self.sessionId = sessionId
     }
@@ -106,7 +118,7 @@ extension BlazeMessageParam {
         self.conversationId = conversationId
         self.recipientId = myUserId
         self.category = MessageCategory.PLAIN_JSON.rawValue
-        self.data = (try? JSONEncoder().encode(transferPlainData).base64EncodedString()) ?? ""
+        self.dataBase64 = (try? JSONEncoder().encode(transferPlainData).base64RawURLEncodedString()) ?? ""
         self.status = MessageStatus.SENDING.rawValue
         self.sessionId = sessionId
     }
@@ -117,7 +129,7 @@ extension BlazeMessageParam {
         self.conversationId = conversationId
         self.recipientId = myUserId
         self.category = MessageCategory.PLAIN_JSON.rawValue
-        self.data = (try? JSONEncoder().encode(transferPlainData).base64EncodedString()) ?? ""
+        self.dataBase64 = (try? JSONEncoder().encode(transferPlainData).base64RawURLEncodedString()) ?? ""
         self.status = MessageStatus.SENDING.rawValue
         self.sessionId = sessionId
     }

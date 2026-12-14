@@ -120,8 +120,12 @@ public class SignalProtocol {
 
     func encryptSessionMessageData(recipientId: String, content: String, resendMessageId: String? = nil, sessionId: String? = nil) throws -> String {
         let cipher = try encryptSession(content: content.data(using: .utf8)!, destination: recipientId, deviceId: SignalProtocol.convertSessionIdToDeviceId(sessionId))
-        let data = encodeMessageData(data: ComposeMessageData(keyType: cipher.type.rawValue, cipher: cipher.message, resendMessageId: resendMessageId))
-        return data
+        let data = ComposeMessageData(
+            keyType: cipher.type.rawValue,
+            cipher: cipher.message,
+            resendMessageId: resendMessageId,
+        )
+        return encodeMessageDataBase64URL(data: data)
     }
 
     func encryptGroupMessageData(conversationId: String, senderId: String, content: String) throws -> String {
@@ -143,8 +147,12 @@ public class SignalProtocol {
             Logger.conversation(id: conversationId).error(category: "EncryptGroupMessageData", message: "Error for: \(senderId), error: \(error)")
             reporter.report(error: error)
         }
-        let data = encodeMessageData(data: ComposeMessageData(keyType: CiphertextMessage.MessageType.senderKey.rawValue, cipher: cipher, resendMessageId: nil))
-        return data
+        let data = ComposeMessageData(
+            keyType: CiphertextMessage.MessageType.senderKey.rawValue,
+            cipher: cipher,
+            resendMessageId: nil,
+        )
+        return encodeMessageDataBase64URL(data: data)
     }
 
     func decrypt(groupId: String, senderId: String, keyType: UInt8, cipherText: Data, category: String, sessionId: String?, callback: @escaping DecryptionCallback) throws {
@@ -196,17 +204,20 @@ public class SignalProtocol {
     }
 
     func encodeMessageData(data: ComposeMessageData) -> String {
-        if data.resendMessageId == nil {
-            let header: [UInt8] = [3, data.keyType, 0, 0, 0, 0, 0, 0]
-            let headerData = Data(header)
-            let cipherText = headerData + data.cipher
-            return cipherText.base64EncodedString()
-        } else {
-            let header = [3, data.keyType, 1, 0, 0, 0, 0, 0]
-            let messageId = data.resendMessageId!
-            let cipherText = Data(header) + messageId.data(using: .utf8)! + data.cipher
-            return cipherText.base64EncodedString()
+        composeMessageData(data: data).base64EncodedString()
+    }
+
+    func encodeMessageDataBase64URL(data: ComposeMessageData) -> String {
+        composeMessageData(data: data).base64RawURLEncodedString()
+    }
+
+    private func composeMessageData(data: ComposeMessageData) -> Data {
+        var bytes = Data([3, data.keyType, data.resendMessageId == nil ? 0 : 1, 0, 0, 0, 0, 0])
+        if let messageId = data.resendMessageId {
+            bytes.append(contentsOf: messageId.utf8)
         }
+        bytes.append(data.cipher)
+        return bytes
     }
 
     func decodeMessageData(encoded: String) -> ComposeMessageData {

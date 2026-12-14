@@ -6,8 +6,6 @@ public final class AddressDAO: UserDatabaseDAO {
     public static let shared = AddressDAO()
     public static let addressDidChangeNotification = NSNotification.Name("one.mixin.services.AddressDAO.addressDidChange")
     
-    private static let iso8601FractionalFormatStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-    private static let iso8601FormatStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
     private static let withdrawalSnapshotTypes = [
         SafeSnapshot.SnapshotType.snapshot.rawValue,
         SafeSnapshot.SnapshotType.transaction.rawValue,
@@ -177,7 +175,7 @@ public final class AddressDAO: UserDatabaseDAO {
             // Keep the text index usable even for timestamps with an RFC 3339 offset.
             let cutoffUpperBound = cutoff.addingTimeInterval(24 * 60 * 60).toUTCString()
             let query: GRDB.SQL = """
-            SELECT DISTINCT s.asset_id, s.created_at
+            SELECT s.asset_id, s.created_at, s.type, s.withdrawal, rt.receiver_id
             FROM safe_snapshots s
                 LEFT JOIN tokens t ON s.asset_id = t.asset_id
                 LEFT JOIN raw_transactions rt
@@ -189,25 +187,6 @@ public final class AddressDAO: UserDatabaseDAO {
                 AND s.withdrawal IS NOT NULL
                 AND s.created_at < \(cutoffUpperBound)
                 AND t.asset_id IS NULL
-                AND (
-                    (
-                        s.type = \(SafeSnapshot.SnapshotType.withdrawal.rawValue)
-                        AND rt.receiver_id IS NOT NULL
-                        AND rt.receiver_id != ''
-                    )
-                    OR (
-                        s.type != \(SafeSnapshot.SnapshotType.withdrawal.rawValue)
-                        AND CASE
-                            WHEN json_valid(s.withdrawal) THEN
-                                CASE
-                                    WHEN json_type(s.withdrawal, '$.receiver') = 'text' THEN
-                                        json_extract(s.withdrawal, '$.receiver') != ''
-                                    ELSE 0
-                                END
-                            ELSE 0
-                        END
-                    )
-                )
             """
             let (sql, arguments) = try query.build(db)
             var assetIDs: Set<String> = []
@@ -218,6 +197,7 @@ public final class AddressDAO: UserDatabaseDAO {
                     continue
                 }
                 guard
+                    Self.withdrawalReceiver(from: row) != nil,
                     let createdAt = Self.parseISO8601Date(row["created_at"]),
                     createdAt < cutoff
                 else {
@@ -378,7 +358,28 @@ public final class AddressDAO: UserDatabaseDAO {
     }
     
     private static func parseISO8601Date(_ string: String) -> Date? {
-        (try? iso8601FractionalFormatStyle.parse(string)) ?? (try? iso8601FormatStyle.parse(string))
+        DateFormatter.iso8601Full.date(from: string) ?? (try? Date(string, strategy: .iso8601))
+    }
+
+    private static func withdrawalReceiver(from row: Row) -> String? {
+        struct Withdrawal: Decodable {
+
+            let receiver: String
+
+        }
+
+        let type: String = row["type"]
+        let receiver: String?
+        if type == SafeSnapshot.SnapshotType.withdrawal.rawValue {
+            receiver = row["receiver_id"]
+        } else {
+            let data: Data = row["withdrawal"]
+            receiver = try? JSONDecoder.default.decode(Withdrawal.self, from: data).receiver
+        }
+        guard let receiver, !receiver.isEmpty else {
+            return nil
+        }
+        return receiver
     }
     
     // Privacy wallet withdrawals before the cutoff are history synced from server,
@@ -426,18 +427,7 @@ public final class AddressDAO: UserDatabaseDAO {
         // Keep the text index usable even for timestamps with an RFC 3339 offset.
         let cutoffUpperBound = cutoff.addingTimeInterval(24 * 60 * 60).toUTCString()
         var query: GRDB.SQL = """
-        SELECT
-            s.created_at,
-            t.chain_id AS token_chain_id,
-            CASE
-                WHEN s.type = \(SafeSnapshot.SnapshotType.withdrawal.rawValue) THEN rt.receiver_id
-                WHEN json_valid(s.withdrawal) THEN
-                    CASE
-                        WHEN json_type(s.withdrawal, '$.receiver') = 'text' THEN json_extract(s.withdrawal, '$.receiver')
-                        ELSE NULL
-                    END
-                ELSE NULL
-            END AS effective_receiver
+        SELECT s.created_at, t.chain_id AS token_chain_id, s.type, s.withdrawal, rt.receiver_id
         FROM safe_snapshots s
             INNER JOIN tokens t ON s.asset_id = t.asset_id
             LEFT JOIN raw_transactions rt
@@ -457,10 +447,7 @@ public final class AddressDAO: UserDatabaseDAO {
         var lastUsedDates: [String: Date] = [:]
         let rows = try Row.fetchCursor(db, sql: sql, arguments: arguments)
         while let row = try rows.next() {
-            guard
-                let receiver: String = row["effective_receiver"],
-                !receiver.isEmpty
-            else {
+            guard let receiver = withdrawalReceiver(from: row) else {
                 continue
             }
             let chainID: String = row["token_chain_id"]

@@ -877,6 +877,9 @@
 "large_amount_confirmation" = "Confirmación de gran cantidad";
 "large_amount_confirmation_with_symbol" = "Confirmación de gran cantidad(%@)";
 "large_amount_reminder" = "El valor de esta transferencia de %1$@ es de hasta %2$@. Asegúrese de que la cantidad sea correcta.";
+"last_1m" = "Último mes";
+"last_1w" = "Última semana";
+"last_1y" = "Último año";
 "last_active_time" = "Último Activo %@";
 "last_backup_hint" = "Última copia de seguridad en %@, tamaño total %@.";
 "later" = "Más tarde";
@@ -1876,6 +1879,8 @@
 "title_participants_count" = "%d Participantes";
 "to" = "A";
 "today" = "Hoy";
+"today_pnl" = "PnL de hoy";
+"today_pnl_desc" = "Cambio en el valor total de tus activos desde las 00:00 en tu zona horaria local, incluidas las transferencias entrantes y salientes.";
 "token" = "Ficha";
 "top_count" = "Mejor %d";
 "top_gainers" = "Principales ganadores";
@@ -2084,6 +2089,7 @@
 "wallet" = "Cartera";
 "wallet_already_added" = "Esta billetera ya ha sido agregada";
 "wallet_already_imported" = "Esta billetera ya se ha importado";
+"wallet_balance_no_data" = "No hay historial de saldo disponible";
 "wallet_buy_option_apple_pay_or_card" = "Apple Pay o Tarjeta";
 "wallet_buy_option_apple_pay_or_card_desc" = "Utilice Apple Pay, tarjeta de crédito o débito para comprar criptomonedas al instante.";
 "wallet_buy_option_bank_transfer" = "Transferencia bancaria";

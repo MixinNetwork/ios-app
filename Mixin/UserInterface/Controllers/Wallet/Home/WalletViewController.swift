@@ -398,14 +398,7 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
         ) { [weak self] collectionView, indexPath, item in
             switch item {
             case .overview:
-                let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.wallet_overview, for: indexPath)!
-                if let self {
-                    cell.load(overview: self.overview)
-                    cell.load(action: self.overviewAction)
-                    cell.load(tray: self.overviewTray)
-                    cell.delegate = self.walletActionHandler
-                }
-                return cell
+                return self?.dequeueOverviewCell(at: indexPath)
             case .emptyWalletInstruction:
                 return collectionView.dequeueConfiguredReusableCell(using: emptyWalletInstructionRegistration, for: indexPath, item: ())
             case let .banner(banner, _):
@@ -674,6 +667,15 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
             let safari = SFSafariViewController(url: .support)
             present(safari, animated: true)
         }
+    }
+    
+    func dequeueOverviewCell(at indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.wallet_overview, for: indexPath)!
+        cell.load(overview: overview)
+        cell.load(action: overviewAction)
+        cell.load(tray: overviewTray)
+        cell.delegate = walletActionHandler
+        return cell
     }
     
     func configure(tokenCell: TokenCell, withTokenOf assetID: String) {

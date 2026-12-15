@@ -1263,6 +1263,11 @@
 		947084C52D93FC74007DF965 /* NonAtomicInvoicePaymentOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 947084C42D93FC74007DF965 /* NonAtomicInvoicePaymentOperation.swift */; };
 		947088D02FD14B760087503E /* WalletOverviewCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 947088CF2FD14B760087503E /* WalletOverviewCell.xib */; };
 		947088D12FD14B760087503E /* WalletOverviewCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 947088CE2FD14B760087503E /* WalletOverviewCell.swift */; };
+		B7A010112F00000100000001 /* WalletBalanceHistoryRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A010012F00000100000001 /* WalletBalanceHistoryRepository.swift */; };
+		B7A010122F00000100000001 /* SyncPrivacyBalanceHistoryJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A010022F00000100000001 /* SyncPrivacyBalanceHistoryJob.swift */; };
+		B7A010132F00000100000001 /* SyncPrivacyBalancePriceHistoryJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A010032F00000100000001 /* SyncPrivacyBalancePriceHistoryJob.swift */; };
+		B7A010142F00000100000001 /* WalletBalanceChartViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A010042F00000100000001 /* WalletBalanceChartViews.swift */; };
+		B7A010152F00000100000001 /* PrivacyWalletOverviewCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A010052F00000100000001 /* PrivacyWalletOverviewCell.swift */; };
 		9470E6C028A0FFBE0054DCCC /* DateFormatter+General.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9470E6BF28A0FFBE0054DCCC /* DateFormatter+General.swift */; };
 		9471007D2EC1D1020001EAC0 /* ApplyReferralCodeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9471007C2EC1D1020001EAC0 /* ApplyReferralCodeViewController.swift */; };
 		94728C7E2FB6E6C3004F087F /* PerpsManualLiquidationPricePageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94728C7D2FB6E6B9004F087F /* PerpsManualLiquidationPricePageView.swift */; };
@@ -3363,6 +3368,11 @@
 		947084C42D93FC74007DF965 /* NonAtomicInvoicePaymentOperation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NonAtomicInvoicePaymentOperation.swift; sourceTree = "<group>"; };
 		947088CE2FD14B760087503E /* WalletOverviewCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletOverviewCell.swift; sourceTree = "<group>"; };
 		947088CF2FD14B760087503E /* WalletOverviewCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = WalletOverviewCell.xib; sourceTree = "<group>"; };
+		B7A010012F00000100000001 /* WalletBalanceHistoryRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletBalanceHistoryRepository.swift; sourceTree = "<group>"; };
+		B7A010022F00000100000001 /* SyncPrivacyBalanceHistoryJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncPrivacyBalanceHistoryJob.swift; sourceTree = "<group>"; };
+		B7A010032F00000100000001 /* SyncPrivacyBalancePriceHistoryJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncPrivacyBalancePriceHistoryJob.swift; sourceTree = "<group>"; };
+		B7A010042F00000100000001 /* WalletBalanceChartViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletBalanceChartViews.swift; sourceTree = "<group>"; };
+		B7A010052F00000100000001 /* PrivacyWalletOverviewCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyWalletOverviewCell.swift; sourceTree = "<group>"; };
 		9470E6BF28A0FFBE0054DCCC /* DateFormatter+General.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DateFormatter+General.swift"; sourceTree = "<group>"; };
 		9471007C2EC1D1020001EAC0 /* ApplyReferralCodeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplyReferralCodeViewController.swift; sourceTree = "<group>"; };
 		94728C7D2FB6E6B9004F087F /* PerpsManualLiquidationPricePageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerpsManualLiquidationPricePageView.swift; sourceTree = "<group>"; };
@@ -5597,6 +5607,8 @@
 				9424F6072FD1831E00D43106 /* WalletOverview.swift */,
 				947088CF2FD14B760087503E /* WalletOverviewCell.xib */,
 				947088CE2FD14B760087503E /* WalletOverviewCell.swift */,
+				B7A010042F00000100000001 /* WalletBalanceChartViews.swift */,
+				B7A010052F00000100000001 /* PrivacyWalletOverviewCell.swift */,
 				9408C57E2FD801CB00A46150 /* WalletActionHandler.swift */,
 				94FCC9F12FD7C03300AA6AA7 /* WalletOverviewFooterView.swift */,
 				94ECDEC62FD1DA3100617524 /* TokenCell.xib */,
@@ -7131,6 +7143,8 @@
 		E01BC6E423ACD7D1005D3FF3 /* Job */ = {
 			isa = PBXGroup;
 			children = (
+				B7A010022F00000100000001 /* SyncPrivacyBalanceHistoryJob.swift */,
+				B7A010032F00000100000001 /* SyncPrivacyBalancePriceHistoryJob.swift */,
 				DF1F278521A59A60009A74C6 /* BackupJobQueue.swift */,
 				DF1F278321A5637B009A74C6 /* BackupJob.swift */,
 				DFB2062921AC1771006E4341 /* RestoreJob.swift */,
@@ -7185,6 +7199,7 @@
 				DFB6CE1F23C4859300FB6615 /* Message */,
 				DFC0EB5723BB3CD60091E7AC /* API */,
 				941F1F5A299CC3B80063FFB6 /* Web3 */,
+				B7A010012F00000100000001 /* WalletBalanceHistoryRepository.swift */,
 				94659DA925C13793003403E5 /* DevicePerformance.swift */,
 				E0D4F5F423A9D803008F0189 /* NotificationManager.swift */,
 				203FB46C75224EE18698E595 /* AppsFlyerService.swift */,
@@ -9406,6 +9421,11 @@
 				9401A5FF2BDA8B5300679686 /* Web3SendingTokenPayment.swift in Sources */,
 				944F54392E45E7FB0064A9A2 /* WatchWalletAddressCell.swift in Sources */,
 				947088D12FD14B760087503E /* WalletOverviewCell.swift in Sources */,
+				B7A010112F00000100000001 /* WalletBalanceHistoryRepository.swift in Sources */,
+				B7A010122F00000100000001 /* SyncPrivacyBalanceHistoryJob.swift in Sources */,
+				B7A010132F00000100000001 /* SyncPrivacyBalancePriceHistoryJob.swift in Sources */,
+				B7A010142F00000100000001 /* WalletBalanceChartViews.swift in Sources */,
+				B7A010152F00000100000001 /* PrivacyWalletOverviewCell.swift in Sources */,
 				94ECE1D22FFF9F87000F434E /* SignInWithBIP39MnemonicsFooterView.swift in Sources */,
 				7B49E01F22DC5D9700807F70 /* VerticalPositioningImageView.swift in Sources */,
 				7BEED892246D0C6C00387EAE /* CallKitAdapter.swift in Sources */,

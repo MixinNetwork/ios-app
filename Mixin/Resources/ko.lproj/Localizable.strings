@@ -877,6 +877,9 @@
 "large_amount_confirmation" = "고액확인";
 "large_amount_confirmation_with_symbol" = "고액 확인(%@)";
 "large_amount_reminder" = "%1$@의 이적 가치는 최대 %2$@입니다. 금액이 맞는지 확인해주세요.";
+"last_1m" = "최근 1개월";
+"last_1w" = "최근 1주";
+"last_1y" = "최근 1년";
 "last_active_time" = "마지막 활성 %@";
 "last_backup_hint" = "%@의 마지막 백업, 전체 크기 %@.";
 "later" = "나중에";
@@ -1876,6 +1879,8 @@
 "title_participants_count" = "%d 참가자";
 "to" = "받는 사람";
 "today" = "오늘";
+"today_pnl" = "오늘 손익";
+"today_pnl_desc" = "현지 시간대 00:00 이후 입출금을 포함한 총 자산 가치 변동입니다.";
 "token" = "토큰";
 "top_count" = "상위 %d";
 "top_gainers" = "최고 상승자";
@@ -2084,6 +2089,7 @@
 "wallet" = "지갑";
 "wallet_already_added" = "이 지갑은 이미 추가되었습니다.";
 "wallet_already_imported" = "이미 가져온 지갑입니다";
+"wallet_balance_no_data" = "잔액 기록이 없습니다";
 "wallet_buy_option_apple_pay_or_card" = "Apple Pay 또는 카드";
 "wallet_buy_option_apple_pay_or_card_desc" = "Apple Pay, 신용카드 또는 직불카드를 사용하여 암호화폐를 즉시 구매하세요.";
 "wallet_buy_option_bank_transfer" = "은행 송금";

@@ -100,6 +100,7 @@ extension LoginAccountHandler where Self: UIViewController {
         RawTransactionDAO.shared.deleteAll()
         TokenExtraDAO.shared.nullifyAllBalances()
         Web3DAO.deleteWalletsAddresses()
+        PrivacyBalanceHistoryDAO.shared.clearAll()
         WKWebsiteDataStore.default().removeAuthenticationRelatedData()
         
         if !account.fullName.isEmpty {

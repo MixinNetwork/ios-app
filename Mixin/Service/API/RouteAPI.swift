@@ -535,6 +535,17 @@ extension RouteAPI {
         )
     }
     
+    static func priceHistory(
+        id: String,
+        period: PriceHistoryPeriod,
+    ) async throws -> PriceHistory {
+        try await withCheckedThrowingContinuation { continuation in
+            priceHistory(id: id, period: period, queue: .global()) { result in
+                continuation.resume(with: result)
+            }
+        }
+    }
+    
     static func addMarketAlert(
         coinID: String,
         type: MarketAlert.AlertType,

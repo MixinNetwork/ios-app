@@ -906,8 +906,12 @@ extension CallService {
             Logger.call.error(category: "CallService", message: "Offer with inexisted user id: \(data.userId)")
             return
         }
-        guard let sdpString = data.data.base64Decoded(), let sdp = RTCSessionDescription(jsonString: sdpString) else {
-            Logger.call.error(category: "CallService", message: "Offer with invalid content: \(data.data)")
+        guard
+            let sdpData = Data(base64URLEncoded: data.dataBase64),
+            let sdpString = String(data: sdpData, encoding: .utf8),
+            let sdp = RTCSessionDescription(jsonString: sdpString)
+        else {
+            Logger.call.error(category: "CallService", message: "Offer with invalid content: \(data.dataBase64)")
             return
         }
         if data.quoteMessageId.isEmpty {
@@ -970,8 +974,12 @@ extension CallService {
             Logger.call.error(category: "CallService", message: "Answer with invalid UUID: \(data.messageId)")
             return
         }
-        guard let sdpString = data.data.base64Decoded(), let sdp = RTCSessionDescription(jsonString: sdpString) else {
-            Logger.call.error(category: "CallService", message: "Answer with invalid content: \(data.data)")
+        guard
+            let sdpData = Data(base64URLEncoded: data.dataBase64),
+            let sdpString = String(data: sdpData, encoding: .utf8),
+            let sdp = RTCSessionDescription(jsonString: sdpString)
+        else {
+            Logger.call.error(category: "CallService", message: "Answer with invalid content: \(data.dataBase64)")
             return
         }
         DispatchQueue.main.async {
@@ -1016,8 +1024,11 @@ extension CallService {
     }
     
     private func handleCandidate(callUUID: UUID, data: BlazeMessageData) {
-        guard let candidatesString = data.data.base64Decoded() else {
-            Logger.call.error(category: "CallService", message: "Candidate with invalid content: \(data.data)")
+        guard
+            let candidatesData = Data(base64URLEncoded: data.dataBase64),
+            let candidatesString = String(data: candidatesData, encoding: .utf8)
+        else {
+            Logger.call.error(category: "CallService", message: "Candidate with invalid content: \(data.dataBase64)")
             return
         }
         let newCandidates = [RTCIceCandidate](jsonString: candidatesString)

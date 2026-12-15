@@ -149,9 +149,18 @@ extension Job {
 extension Job {
     
     init(message: Message, representativeId: String? = nil, data: String? = nil, silentNotification: Bool = false, expireIn: Int64) {
+        let dataBase64 = data.flatMap { content in
+            // Signal encrypts the original string, including Base64 attachment metadata.
+            let isSignalMessage = message.category.hasPrefix("SIGNAL_") && message.category != MessageCategory.SIGNAL_KEY.rawValue
+            if isSignalMessage || ["_TEXT", "_POST", "_LOCATION", "_TRANSCRIPT"].contains(where: message.category.hasSuffix) {
+                return Data(content.utf8).base64RawURLEncodedString()
+            } else {
+                return Data(base64URLEncoded: content)?.base64RawURLEncodedString()
+            }
+        }
         let param = BlazeMessageParam(conversationId: message.conversationId,
                                       category: message.category,
-                                      data: data,
+                                      dataBase64: dataBase64,
                                       status: MessageStatus.SENT.rawValue,
                                       messageId: message.messageId,
                                       representativeId: representativeId,
@@ -166,7 +175,7 @@ extension Job {
         let param = BlazeMessageParam(conversationId: message.conversationId,
                                       recipientId: recipientId,
                                       category: message.category,
-                                      data: message.content?.base64Encoded(),
+                                      dataBase64: message.content.map { Data($0.utf8).base64RawURLEncodedString() },
                                       messageId: message.messageId,
                                       quoteMessageId: message.quoteMessageId)
         let action = BlazeMessageAction.createCall.rawValue

@@ -5,7 +5,7 @@ struct BlazeMessageParam: Codable {
     var conversationId: String? = nil
     var recipientId: String? = nil
     var category: String? = nil
-    var data: String? = nil
+    var dataBase64: String? = nil
     var offset: String? = nil
 
     var status: String? = nil
@@ -40,7 +40,7 @@ struct BlazeMessageParam: Codable {
         case conversationId = "conversation_id"
         case recipientId = "recipient_id"
         case category
-        case data
+        case dataBase64 = "data_base64"
         case offset
         case status
         case messageId = "message_id"
@@ -79,7 +79,7 @@ extension BlazeMessageParam {
         self.status = MessageStatus.SENT.rawValue
         self.conversationId = conversationId
         self.recipientId = recipientId
-        self.data = cipherText
+        self.dataBase64 = cipherText
         self.category = MessageCategory.SIGNAL_KEY.rawValue
         self.sessionId = sessionId
     }
@@ -106,7 +106,7 @@ extension BlazeMessageParam {
         self.conversationId = conversationId
         self.recipientId = myUserId
         self.category = MessageCategory.PLAIN_JSON.rawValue
-        self.data = (try? JSONEncoder().encode(transferPlainData).base64EncodedString()) ?? ""
+        self.dataBase64 = (try? JSONEncoder().encode(transferPlainData).base64RawURLEncodedString()) ?? ""
         self.status = MessageStatus.SENDING.rawValue
         self.sessionId = sessionId
     }
@@ -117,16 +117,16 @@ extension BlazeMessageParam {
         self.conversationId = conversationId
         self.recipientId = myUserId
         self.category = MessageCategory.PLAIN_JSON.rawValue
-        self.data = (try? JSONEncoder().encode(transferPlainData).base64EncodedString()) ?? ""
+        self.dataBase64 = (try? JSONEncoder().encode(transferPlainData).base64RawURLEncodedString()) ?? ""
         self.status = MessageStatus.SENDING.rawValue
         self.sessionId = sessionId
     }
 
-    init(conversationId: String, recipientId: String? = nil, category: String? = nil, data: String? = nil, offset: String? = nil, status: String? = nil, messageId: String? = nil, quoteMessageId: String? = nil, keys: SignalKeyRequest? = nil, recipients: [BlazeMessageParamSession]? = nil, messages: [TransferMessage]? = nil, sessionId: String? = nil, representativeId: String? = nil, checksum: String? = nil) {
+    init(conversationId: String, recipientId: String? = nil, category: String? = nil, dataBase64: String? = nil, offset: String? = nil, status: String? = nil, messageId: String? = nil, quoteMessageId: String? = nil, keys: SignalKeyRequest? = nil, recipients: [BlazeMessageParamSession]? = nil, messages: [TransferMessage]? = nil, sessionId: String? = nil, representativeId: String? = nil, checksum: String? = nil) {
         self.conversationId = conversationId
         self.recipientId = recipientId
         self.category = category
-        self.data = data
+        self.dataBase64 = dataBase64
         self.offset = offset
 
         self.status = status

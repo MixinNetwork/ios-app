@@ -110,6 +110,57 @@ class TextLabel: CoreTextLabel {
         typeset()
     }
     
+    struct LayoutMetrics {
+        let size: CGSize
+        let lastLineWidth: CGFloat
+    }
+    
+    static func layoutMetrics(
+        text: String,
+        font: UIFont,
+        textAlignment: TextAlignment = .left,
+        lineBreakMode: CTLineBreakMode = .byWordWrapping,
+        lineSpacing: CGFloat = 0,
+        paragraphSpacing: CGFloat = 0,
+        maxLineCount: Int = .max,
+        fittingSize: CGSize
+    ) -> LayoutMetrics {
+        guard !text.isEmpty else {
+            return LayoutMetrics(size: CGSize(width: fittingSize.width, height: 0), lastLineWidth: 0)
+        }
+        let str = NSMutableAttributedString(string: text)
+        let ctFont = CTFontCreateWithFontDescriptor(font.fontDescriptor as CTFontDescriptor, 0, nil)
+        let paragraphStyle = makeParagraphStyle(
+            font: font,
+            textAlignment: textAlignment,
+            lineBreakMode: lineBreakMode,
+            lineSpacing: lineSpacing,
+            paragraphSpacing: paragraphSpacing
+        )
+        let attr: [NSAttributedString.Key: Any] = [
+            .ctFont: ctFont,
+            .ctParagraphStyle: paragraphStyle,
+        ]
+        str.setAttributes(attr, range: NSRange(location: 0, length: str.mutableString.length))
+        let framesetter = CTFramesetterCreateWithAttributedString(str as CFAttributedString)
+        var textSize = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, .zero, nil, fittingSize, nil)
+        textSize.height = min(font.lineHeight * CGFloat(maxLineCount), ceil(textSize.height))
+        
+        let frameSize = CGSize(width: fittingSize.width, height: textSize.height)
+        let path = CGPath(rect: CGRect(origin: .zero, size: frameSize), transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, .zero, path, nil)
+        let lines = CTFrameGetLines(frame) as! [CTLine]
+        let clampedLines = Array(lines.prefix(maxLineCount))
+        let lastLineWidth: CGFloat
+        if let lastLine = clampedLines.last {
+            let width = CTLineGetTypographicBounds(lastLine, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(lastLine)
+            lastLineWidth = ceil(CGFloat(width))
+        } else {
+            lastLineWidth = 0
+        }
+        return LayoutMetrics(size: textSize, lastLineWidth: lastLineWidth)
+    }
+    
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         if text.isEmpty {
             return CGSize(width: size.width, height: 0)
@@ -149,19 +200,19 @@ extension TextLabel {
         typeset()
     }
     
-    private func frameset(size: CGSize) -> (framesetter: CTFramesetter, linksMap: [NSRange: URL], textSize: CGSize) {
-        let str = NSMutableAttributedString(string: text)
-        
-        // Set attributes
-        let descriptor = font.fontDescriptor
-        let ctFont = CTFontCreateWithFontDescriptor(descriptor as CTFontDescriptor, 0, nil)
-        
-        var textAlignment = self.textAlignment.ctTextAlignment.rawValue
-        var lineBreakMode = self.lineBreakMode.rawValue
-        var lineSpacing = self.lineSpacing
-        var paragraphSpacing = self.paragraphSpacing
-        var lineHeight = self.font.lineHeight
-        let paragraphStyle = withUnsafeBytes(of: &textAlignment) { textAlignment in
+    private static func makeParagraphStyle(
+        font: UIFont,
+        textAlignment: TextAlignment,
+        lineBreakMode: CTLineBreakMode,
+        lineSpacing: CGFloat,
+        paragraphSpacing: CGFloat
+    ) -> CTParagraphStyle {
+        var textAlignment = textAlignment.ctTextAlignment.rawValue
+        var lineBreakMode = lineBreakMode.rawValue
+        var lineSpacing = lineSpacing
+        var paragraphSpacing = paragraphSpacing
+        var lineHeight = font.lineHeight
+        return withUnsafeBytes(of: &textAlignment) { textAlignment in
             withUnsafeBytes(of: &lineBreakMode) { lineBreakMode in
                 withUnsafeBytes(of: &lineSpacing) { lineSpacing in
                     withUnsafeBytes(of: &paragraphSpacing) { paragraphSpacing in
@@ -204,6 +255,21 @@ extension TextLabel {
                 }
             }
         }
+    }
+    
+    private func frameset(size: CGSize) -> (framesetter: CTFramesetter, linksMap: [NSRange: URL], textSize: CGSize) {
+        let str = NSMutableAttributedString(string: text)
+        
+        // Set attributes
+        let descriptor = font.fontDescriptor
+        let ctFont = CTFontCreateWithFontDescriptor(descriptor as CTFontDescriptor, 0, nil)
+        let paragraphStyle = Self.makeParagraphStyle(
+            font: font,
+            textAlignment: textAlignment,
+            lineBreakMode: lineBreakMode,
+            lineSpacing: lineSpacing,
+            paragraphSpacing: paragraphSpacing
+        )
         
         let attr: [NSAttributedString.Key: Any] = [
             .ctFont: ctFont,

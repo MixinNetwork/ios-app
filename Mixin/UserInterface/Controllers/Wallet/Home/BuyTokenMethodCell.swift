@@ -7,6 +7,10 @@ final class BuyTokenMethodCell: UITableViewCell {
     @IBOutlet weak var subtitleLabel: UILabel!
     @IBOutlet weak var apyLabel: InsetLabel!
     
+    @IBOutlet weak var cardTopConstraint: NSLayoutConstraint!
+    @IBOutlet weak var cardBottomConstraint: NSLayoutConstraint!
+    @IBOutlet weak var minimumCardHeightConstraint: NSLayoutConstraint!
+    
     override func awakeFromNib() {
         super.awakeFromNib()
         apyLabel.contentInset = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)

@@ -1,6 +1,6 @@
 import UIKit
 
-final class TokenInfoCell: UITableViewCell {
+final class TokenInfoCell: UICollectionViewCell {
     
     @IBOutlet weak var contentStackView: UIStackView!
     @IBOutlet weak var titleLabel: UILabel!

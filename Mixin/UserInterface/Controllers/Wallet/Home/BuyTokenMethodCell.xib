@@ -65,6 +65,7 @@
                         </subviews>
                         <color key="backgroundColor" name="background"/>
                         <constraints>
+                            <constraint firstAttribute="height" relation="greaterThanOrEqual" id="CrD-min-hgt"/>
                             <constraint firstAttribute="bottom" secondItem="rbr-C1-d16" secondAttribute="bottom" constant="13" id="PXS-Kh-VKR"/>
                             <constraint firstItem="rbr-C1-d16" firstAttribute="leading" secondItem="1e2-ZO-ybR" secondAttribute="leading" constant="28" id="R5H-As-A0c"/>
                             <constraint firstAttribute="trailing" secondItem="rbr-C1-d16" secondAttribute="trailing" constant="20" id="adz-aT-cm6"/>
@@ -88,6 +89,9 @@
             </tableViewCellContentView>
             <color key="backgroundColor" name="background_quaternary"/>
             <connections>
+                <outlet property="cardTopConstraint" destination="UEt-ag-CPh" id="CrD-top-out"/>
+                <outlet property="cardBottomConstraint" destination="HRG-ck-nJ5" id="CrD-btm-out"/>
+                <outlet property="minimumCardHeightConstraint" destination="CrD-min-hgt" id="CrD-min-out"/>
                 <outlet property="apyLabel" destination="V2w-cg-oF0" id="QYR-rB-uYV"/>
                 <outlet property="iconImageView" destination="O9y-MM-1UD" id="3Dg-Q1-01c"/>
                 <outlet property="subtitleLabel" destination="Pd1-19-Frf" id="38H-OX-aPe"/>

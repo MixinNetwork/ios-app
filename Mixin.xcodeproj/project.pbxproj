@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		05F1AF177EC94633B8C888DF /* ExploreMoreActionCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = E65CF4E6E6254647A9D06787 /* ExploreMoreActionCell.xib */; };
 		094EE1FF13DF3C55B0BB34AB /* Zip in Frameworks */ = {isa = PBXBuildFile; productRef = B7536589F5323E0BA6DB99C4 /* Zip */; };
+		0B36E72E321447A48C77BB46 /* AppsFlyerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 203FB46C75224EE18698E595 /* AppsFlyerService.swift */; };
 		0B5AE58CB7AD4536AAE5080C /* WalletSearchRecentCollectibleCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA5FC3BA523B4FEC81D75EF7 /* WalletSearchRecentCollectibleCell.swift */; };
 		119704EDA3CD48649BB5F58B /* StickerStoreBannerCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 1E0F99EB92C3422C954DE299 /* StickerStoreBannerCell.xib */; };
 		1356915D5F7F4A58AD2149B8 /* ExpirationDurationMessageViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF291F4E71140F9A03685CC /* ExpirationDurationMessageViewModel.swift */; };
@@ -993,7 +994,6 @@
 		944124A92E715CF600705462 /* EnableNotificationHeaderView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 944124A82E715CF600705462 /* EnableNotificationHeaderView.xib */; };
 		9441E1EB2E8570C200526B0D /* InputReferralCodeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9441E1E92E8570C200526B0D /* InputReferralCodeViewController.swift */; };
 		9441E1EC2E8570C200526B0D /* InputReferralCodeView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 9441E1EA2E8570C200526B0D /* InputReferralCodeView.xib */; };
-		94425FE72DD498FB003F46DF /* MaliciousTokenWarningCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94425FE42DD498FB003F46DF /* MaliciousTokenWarningCell.swift */; };
 		944263832DD64337003F46DF /* Web3ReputationPickerActionCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 944263822DD64337003F46DF /* Web3ReputationPickerActionCell.xib */; };
 		944263B42DD648AD003F46DF /* Web3ReputationPickerActionCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944263B32DD648AB003F46DF /* Web3ReputationPickerActionCell.swift */; };
 		944263CE2DD6CB98003F46DF /* Web3ReputationOptionCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944263CD2DD6CB98003F46DF /* Web3ReputationOptionCell.swift */; };
@@ -1698,7 +1698,7 @@
 		94E682E92E603B38003304DF /* DepositTaggingEntryCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94E682E72E603B38003304DF /* DepositTaggingEntryCell.xib */; };
 		94E6831F2E6194CC003304DF /* DepositInfoCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E6831D2E6194CC003304DF /* DepositInfoCell.swift */; };
 		94E683202E6194CC003304DF /* DepositInfoCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94E6831E2E6194CC003304DF /* DepositInfoCell.xib */; };
-		94E7F0D630A2A49100C35288 /* MaliciousTokenWarningCollectionViewCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCollectionViewCell.swift */; };
+		94E7F0D630A2A49100C35288 /* MaliciousTokenWarningCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCell.swift */; };
 		94E7F19830A308F000C35288 /* WalletSearchResultCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94E7F19730A308F000C35288 /* WalletSearchResultCell.xib */; };
 		94E82DBC2BB54A1C00092249 /* LoadingIndicatorTableFooterView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94E82DBB2BB54A1C00092249 /* LoadingIndicatorTableFooterView.xib */; };
 		94E9504E2E10082A000AEFE5 /* BuyTokenWebViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E9504D2E10082A000AEFE5 /* BuyTokenWebViewController.swift */; };
@@ -1791,7 +1791,7 @@
 		94FB2E6F2F50A51400F85AB4 /* PerpetualMarketViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FB2E6B2F50A50E00F85AB4 /* PerpetualMarketViewModel.swift */; };
 		94FB2E932F5050BD00F85AB4 /* PerpsMarketDescriptionCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94FB2E922F5050BD00F85AB4 /* PerpsMarketDescriptionCell.xib */; };
 		94FB2E942F5050BD00F85AB4 /* PerpsMarketDescriptionCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FB2E912F5050BD00F85AB4 /* PerpsMarketDescriptionCell.swift */; };
-		94FB2ED42F51516E00F85AB4 /* OpenPerpetualPositionView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94FB2ED32F51516E00F85AB4 /* OpenPerpetualPositionView.xib */; };
+		94FB2ED42F51516E00F85AB4 /* OpenPerpsPositionView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94FB2ED32F51516E00F85AB4 /* OpenPerpsPositionView.xib */; };
 		94FB2ED52F51516E00F85AB4 /* OpenPerpsPositionViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FB2ED22F51516E00F85AB4 /* OpenPerpsPositionViewController.swift */; };
 		94FB2EEA2F51672200F85AB4 /* LeverageMultiplierInputView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94FB2EE92F51672200F85AB4 /* LeverageMultiplierInputView.xib */; };
 		94FB2EEB2F51672200F85AB4 /* LeverageMultiplierInputViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94FB2EE82F51672200F85AB4 /* LeverageMultiplierInputViewController.swift */; };
@@ -1852,6 +1852,10 @@
 		C0DE00101600000000000002 /* PerpsPositionValueTextField.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00101600000000000001 /* PerpsPositionValueTextField.swift */; };
 		C0DE11030000000000000002 /* PerpsProCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE11030000000000000001 /* PerpsProCell.swift */; };
 		C764FAFA5AF64A85A5824F01 /* PopupAlertViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C764FAFA5AF64A85A5824F02 /* PopupAlertViewController.swift */; };
+		D0CA00010000000000000002 /* CandleChartViewportState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA00010000000000000001 /* CandleChartViewportState.swift */; };
+		D0CA00010000000000000004 /* PriceRangeAnimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA00010000000000000003 /* PriceRangeAnimator.swift */; };
+		D0CA00010000000000000006 /* CandleChartGestureRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA00010000000000000005 /* CandleChartGestureRecognizer.swift */; };
+		D0CA00010000000000000008 /* CandlePriceFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA00010000000000000007 /* CandlePriceFormatter.swift */; };
 		D3769BAA3010000000000001 /* ShareCardImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3769BAA3010000000000002 /* ShareCardImage.swift */; };
 		DF03C88B1FF3A58C00C1ED6B /* GroupInviteCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF03C88A1FF3A58C00C1ED6B /* GroupInviteCell.swift */; };
 		DF03C88D1FF4D9A100C1ED6B /* RegenerateGroupIconJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF03C88C1FF4D9A100C1ED6B /* RegenerateGroupIconJob.swift */; };
@@ -2092,6 +2096,7 @@
 		1988E8C2ED2C4995BB94581C /* WalletSearchResultCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletSearchResultCell.swift; sourceTree = "<group>"; };
 		1BC5DC4D300046CDA234FBEC /* AdvertisementBannerActionHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvertisementBannerActionHandler.swift; sourceTree = "<group>"; };
 		1E0F99EB92C3422C954DE299 /* StickerStoreBannerCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StickerStoreBannerCell.xib; sourceTree = "<group>"; };
+		203FB46C75224EE18698E595 /* AppsFlyerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsFlyerService.swift; sourceTree = "<group>"; };
 		25B7F9646D144D80AAE67D0D /* StickerStoreBannerView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StickerStoreBannerView.xib; sourceTree = "<group>"; };
 		273A5E0B1F95EA4500AE802F /* Contacts.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Contacts.framework; path = System/Library/Frameworks/Contacts.framework; sourceTree = SDKROOT; };
 		274264A820011BB0000A8808 /* mixin.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = mixin.caf; sourceTree = "<group>"; };
@@ -3071,7 +3076,6 @@
 		944124A82E715CF600705462 /* EnableNotificationHeaderView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = EnableNotificationHeaderView.xib; sourceTree = "<group>"; };
 		9441E1E92E8570C200526B0D /* InputReferralCodeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputReferralCodeViewController.swift; sourceTree = "<group>"; };
 		9441E1EA2E8570C200526B0D /* InputReferralCodeView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = InputReferralCodeView.xib; sourceTree = "<group>"; };
-		94425FE42DD498FB003F46DF /* MaliciousTokenWarningCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaliciousTokenWarningCell.swift; sourceTree = "<group>"; };
 		944263822DD64337003F46DF /* Web3ReputationPickerActionCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = Web3ReputationPickerActionCell.xib; sourceTree = "<group>"; };
 		944263B32DD648AB003F46DF /* Web3ReputationPickerActionCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Web3ReputationPickerActionCell.swift; sourceTree = "<group>"; };
 		944263CD2DD6CB98003F46DF /* Web3ReputationOptionCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Web3ReputationOptionCell.swift; sourceTree = "<group>"; };
@@ -3789,7 +3793,7 @@
 		94E682E72E603B38003304DF /* DepositTaggingEntryCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = DepositTaggingEntryCell.xib; sourceTree = "<group>"; };
 		94E6831D2E6194CC003304DF /* DepositInfoCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepositInfoCell.swift; sourceTree = "<group>"; };
 		94E6831E2E6194CC003304DF /* DepositInfoCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = DepositInfoCell.xib; sourceTree = "<group>"; };
-		94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCollectionViewCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaliciousTokenWarningCollectionViewCell.swift; sourceTree = "<group>"; };
+		94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaliciousTokenWarningCell.swift; sourceTree = "<group>"; };
 		94E7F19730A308F000C35288 /* WalletSearchResultCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = WalletSearchResultCell.xib; sourceTree = "<group>"; };
 		94E82DBB2BB54A1C00092249 /* LoadingIndicatorTableFooterView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = LoadingIndicatorTableFooterView.xib; sourceTree = "<group>"; };
 		94E9504D2E10082A000AEFE5 /* BuyTokenWebViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuyTokenWebViewController.swift; sourceTree = "<group>"; };
@@ -3883,7 +3887,7 @@
 		94FB2E912F5050BD00F85AB4 /* PerpsMarketDescriptionCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerpsMarketDescriptionCell.swift; sourceTree = "<group>"; };
 		94FB2E922F5050BD00F85AB4 /* PerpsMarketDescriptionCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = PerpsMarketDescriptionCell.xib; sourceTree = "<group>"; };
 		94FB2ED22F51516E00F85AB4 /* OpenPerpsPositionViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenPerpsPositionViewController.swift; sourceTree = "<group>"; };
-		94FB2ED32F51516E00F85AB4 /* OpenPerpetualPositionView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = OpenPerpetualPositionView.xib; sourceTree = "<group>"; };
+		94FB2ED32F51516E00F85AB4 /* OpenPerpsPositionView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = OpenPerpsPositionView.xib; sourceTree = "<group>"; };
 		94FB2EE82F51672200F85AB4 /* LeverageMultiplierInputViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeverageMultiplierInputViewController.swift; sourceTree = "<group>"; };
 		94FB2EE92F51672200F85AB4 /* LeverageMultiplierInputView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = LeverageMultiplierInputView.xib; sourceTree = "<group>"; };
 		94FB2F012F516AB400F85AB4 /* ManualViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualViewController.swift; sourceTree = "<group>"; };
@@ -3933,6 +3937,10 @@
 		C0DE11030000000000000001 /* PerpsProCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerpsProCell.swift; sourceTree = "<group>"; };
 		C764FAFA5AF64A85A5824F02 /* PopupAlertViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PopupAlertViewController.swift; sourceTree = "<group>"; };
 		C7FEF05A2A554FAC90DA5985 /* StickersEditingCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StickersEditingCell.xib; sourceTree = "<group>"; };
+		D0CA00010000000000000001 /* CandleChartViewportState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CandleChartViewportState.swift; sourceTree = "<group>"; };
+		D0CA00010000000000000003 /* PriceRangeAnimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PriceRangeAnimator.swift; sourceTree = "<group>"; };
+		D0CA00010000000000000005 /* CandleChartGestureRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CandleChartGestureRecognizer.swift; sourceTree = "<group>"; };
+		D0CA00010000000000000007 /* CandlePriceFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CandlePriceFormatter.swift; sourceTree = "<group>"; };
 		D0F5AB57642D4A2184DC1DFC /* ModernSegmentCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModernSegmentCell.swift; sourceTree = "<group>"; };
 		D3769BAA3010000000000002 /* ShareCardImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareCardImage.swift; sourceTree = "<group>"; };
 		DF03C88A1FF3A58C00C1ED6B /* GroupInviteCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupInviteCell.swift; sourceTree = "<group>"; };
@@ -5057,6 +5065,10 @@
 				94073A09305910B9004767E3 /* PerpPositionAdjustmentIntroductionCell.swift */,
 				940739AA3057D81F004767E3 /* PerpPositionAdjustmentSelectorViewController.swift */,
 				941C768B2F5F1FA0005B70A9 /* CandlestickChartView.swift */,
+				D0CA00010000000000000001 /* CandleChartViewportState.swift */,
+				D0CA00010000000000000003 /* PriceRangeAnimator.swift */,
+				D0CA00010000000000000005 /* CandleChartGestureRecognizer.swift */,
+				D0CA00010000000000000007 /* CandlePriceFormatter.swift */,
 				940FC5212F5031D7000C4260 /* PerpetualMarketPriceCell.xib */,
 				940FC5202F5031D7000C4260 /* PerpetualMarketPriceCell.swift */,
 				940CA18F2F59593500914435 /* PerpetualMarketInfoCell.xib */,
@@ -5069,7 +5081,7 @@
 				9484BA372FB4AA00007D4B35 /* PerpsAutoClosingIntroCell.swift */,
 				94D9DE432F5AB3C600B3B990 /* PerpetualMarketOpenPositionCell.xib */,
 				94D9DE422F5AB3C600B3B990 /* PerpetualMarketOpenPositionCell.swift */,
-				94FB2ED32F51516E00F85AB4 /* OpenPerpetualPositionView.xib */,
+				94FB2ED32F51516E00F85AB4 /* OpenPerpsPositionView.xib */,
 				94FB2ED22F51516E00F85AB4 /* OpenPerpsPositionViewController.swift */,
 				948C1CC22FAF3F22005C8653 /* FixedInputCell.xib */,
 				948C1CC12FAF3F22005C8653 /* FixedInputCell.swift */,
@@ -6046,7 +6058,7 @@
 				940D10AF2C5C9A930071E36D /* TokenBalanceCell.swift */,
 				A115D0000000000000000002 /* TokenSectionTitleCell.swift */,
 				A115D0000000000000000004 /* TokenTransactionDateHeaderView.swift */,
-				94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCollectionViewCell.swift */,
+				94E7F0D530A2A49000C35288 /* MaliciousTokenWarningCell.swift */,
 				945138B72C6622F600839CBB /* TokenMarketCell.xib */,
 				945138B62C6622F600839CBB /* TokenMarketCell.swift */,
 				940D10B42C5CC3380071E36D /* NoTransactionIndicatorCell.xib */,
@@ -6635,7 +6647,6 @@
 				944263CD2DD6CB98003F46DF /* Web3ReputationOptionCell.swift */,
 				94D07AFE2DF1883D00FDF38E /* MaliciousWarningView.xib */,
 				94D07AF62DF1882C00FDF38E /* MaliciousWarningView.swift */,
-				94425FE42DD498FB003F46DF /* MaliciousTokenWarningCell.swift */,
 				94B820682E00613100D580C9 /* AddTokenMethodCell.xib */,
 				94B820672E00613100D580C9 /* AddTokenMethodCell.swift */,
 				94F268872E16754A00A8A1E0 /* TokenProportionRepresentableCell.swift */,
@@ -7176,6 +7187,7 @@
 				941F1F5A299CC3B80063FFB6 /* Web3 */,
 				94659DA925C13793003403E5 /* DevicePerformance.swift */,
 				E0D4F5F423A9D803008F0189 /* NotificationManager.swift */,
+				203FB46C75224EE18698E595 /* AppsFlyerService.swift */,
 				E0FAE8D123CDC4F4008B056A /* MainAppReporter.swift */,
 				7B8261D024D9548E00A39635 /* PINVerificationFailureHandler.swift */,
 				94DCDA9F262DAF5B0064D1F3 /* DisplayAwakener.swift */,
@@ -7613,7 +7625,7 @@
 				94A167342FD547A10022D855 /* EmptyWalletInstructionCell.xib in Resources */,
 				9458A0752CC8EA2F00A51154 /* PopupTitledWebView.xib in Resources */,
 				9431E2BE2FCE998600B20838 /* PerpetualTopMoverCell.xib in Resources */,
-				94FB2ED42F51516E00F85AB4 /* OpenPerpetualPositionView.xib in Resources */,
+				94FB2ED42F51516E00F85AB4 /* OpenPerpsPositionView.xib in Resources */,
 				940EB0AC2EB0A3D1009B3DAA /* TradeAmountInputCell.xib in Resources */,
 				944C61F42B6BF97B00C7DF06 /* PaymentUserGroupCell.xib in Resources */,
 				944BC2E02C7DB9E9008700A8 /* MarketIndicatorCell.xib in Resources */,
@@ -9009,6 +9021,10 @@
 				7B04142B240FA09F00BE8D73 /* LocationCell.swift in Sources */,
 				949114BF2F0B9C7300B16A16 /* SyncWeb3OutputJob.swift in Sources */,
 				941C768C2F5F1FA5005B70A9 /* CandlestickChartView.swift in Sources */,
+				D0CA00010000000000000002 /* CandleChartViewportState.swift in Sources */,
+				D0CA00010000000000000004 /* PriceRangeAnimator.swift in Sources */,
+				D0CA00010000000000000006 /* CandleChartGestureRecognizer.swift in Sources */,
+				D0CA00010000000000000008 /* CandlePriceFormatter.swift in Sources */,
 				7B869C72202D7FC8009930BA /* NumberPadButton.swift in Sources */,
 				94FCC9182FD6889900AA6AA7 /* MixinTokensViewController.swift in Sources */,
 				DF03C88B1FF3A58C00C1ED6B /* GroupInviteCell.swift in Sources */,
@@ -9016,7 +9032,6 @@
 				94D0A0082E72000400ACC49B /* RecentMarketSearchCell.swift in Sources */,
 				94D0A0022E72000100ACC49B /* SearchMarketRecommendationViewController.swift in Sources */,
 				94D0A0042E72000200ACC49B /* SearchMarketResultsViewController.swift in Sources */,
-				94425FE72DD498FB003F46DF /* MaliciousTokenWarningCell.swift in Sources */,
 				7B9F06C620A9858D0095A51B /* VideoMessageViewModel.swift in Sources */,
 				942FB8972C8AE09000C8025C /* ShareInscriptionViewController.swift in Sources */,
 				7BD3860424DC56DA00A3035C /* UNNotificationConstants.swift in Sources */,
@@ -9170,6 +9185,7 @@
 				94C3E56C2DAE76CF0015AFA4 /* Web3TransactionTableHeaderView.swift in Sources */,
 				7CEB735829DB272F006FB5B2 /* RestoreChatTableViewCell.swift in Sources */,
 				94D23C522EEC06EB00934DC7 /* ReloadSafeWalletsJob.swift in Sources */,
+				0B36E72E321447A48C77BB46 /* AppsFlyerService.swift in Sources */,
 				E0FAE8D223CDC4F4008B056A /* MainAppReporter.swift in Sources */,
 				7BAD3A8E21A6D10400BAEE0B /* BusyButton.swift in Sources */,
 				948FC2962D74DE73000795E4 /* Web3TokenViewController.swift in Sources */,
@@ -9192,7 +9208,7 @@
 				94AC15602C3D77CD0029E1AB /* AppButtonGroupView.swift in Sources */,
 				94ECE1BF2FFF9D80000F434E /* SignInWithBIP39MnemonicsViewController.swift in Sources */,
 				946BBA8830244FA70080D43D /* MarketLayout.swift in Sources */,
-				94E7F0D630A2A49100C35288 /* MaliciousTokenWarningCollectionViewCell.swift in Sources */,
+				94E7F0D630A2A49100C35288 /* MaliciousTokenWarningCell.swift in Sources */,
 				7B441ADC24CAE1B80067231A /* StreamId.swift in Sources */,
 				9458A0762CC8EA2F00A51154 /* PopupTitledWebViewController.swift in Sources */,
 				E0E3301F23962B2100276746 /* EditFavoriteAppsHeaderView.swift in Sources */,

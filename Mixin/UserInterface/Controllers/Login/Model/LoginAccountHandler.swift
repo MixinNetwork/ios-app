@@ -47,7 +47,7 @@ extension LoginAccountHandler where Self: UIViewController {
         LoginManager.shared.setAccount(account, updateUserTable: false)
         
         reporter.registerUserInformation(account: account)
-        AppDelegate.current.startAppsFlyerIfReady()
+        AppsFlyerService.shared.startIfReady()
         
         if AppGroupUserDefaults.User.localVersion == AppGroupUserDefaults.User.uninitializedVersion {
             AppGroupUserDefaults.migrateUserSpecificDefaults()

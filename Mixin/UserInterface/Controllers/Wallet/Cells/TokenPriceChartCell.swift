@@ -1,7 +1,7 @@
 import UIKit
 import MixinServices
 
-final class TokenPriceChartCell: UITableViewCell {
+final class TokenPriceChartCell: UICollectionViewCell {
     
     protocol Delegate: AnyObject {
         func tokenPriceChartCell(_ cell: TokenPriceChartCell, didSelectPeriod period: PriceHistoryPeriod)
@@ -40,6 +40,8 @@ final class TokenPriceChartCell: UITableViewCell {
     
     override func awakeFromNib() {
         super.awakeFromNib()
+        backgroundColor = R.color.background()
+        layer.cornerRadius = 8
         titleStackView.setCustomSpacing(9, after: titleLabel)
         titleLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
         rankLabel.contentInset = UIEdgeInsets(top: 1, left: 4, bottom: 1, right: 4)

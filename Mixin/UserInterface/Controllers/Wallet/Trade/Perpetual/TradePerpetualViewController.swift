@@ -297,7 +297,7 @@ final class TradePerpetualViewController: UIViewController {
             selectedCategory: .all,
             ordering: nil,
         )
-        selector.onSelected = { [wallet, weak self] (market) in
+        selector.onSelected = { [weak self] (market) in
             guard let self else {
                 return
             }
@@ -305,26 +305,32 @@ final class TradePerpetualViewController: UIViewController {
                 viewModel.position.marketID == market.marketID
             }
             self.dismiss(animated: true) {
+                guard let navigationController = self.navigationController else {
+                    return
+                }
                 let viewModel = PerpetualMarketViewModel(market: market)
+                let marketController = PerpetualMarketViewController(
+                    wallet: self.wallet,
+                    viewModel: viewModel,
+                )
                 if alreadyOpened {
-                    let market = PerpetualMarketViewController(
-                        wallet: self.wallet,
-                        viewModel: viewModel
-                    )
                     reporter.report(
                         event: .marketDetail,
                         tags: ["type": "perps", "source": "perps_selector"]
                     )
-                    self.navigationController?.pushViewController(market, animated: true)
+                    navigationController.pushViewController(marketController, animated: true)
                 } else {
                     let open = OpenPerpsPositionViewController(
-                        wallet: wallet,
+                        wallet: self.wallet,
                         side: side,
                         presentMarketViewOnSuccess: true,
                         viewModel: viewModel,
                         leaderPosition: nil,
                     )
-                    self.navigationController?.pushViewController(open, animated: true)
+                    navigationController.setViewControllers(
+                        navigationController.viewControllers + [marketController, open],
+                        animated: true,
+                    )
                 }
             }
         }
@@ -451,7 +457,12 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                 return cell
             }
         case .introduction:
-            return collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.perps_introduction, for: indexPath)!
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: R.reuseIdentifier.perps_introduction,
+                for: indexPath,
+            )!
+            cell.configure(for: .manual)
+            return cell
         }
     }
     

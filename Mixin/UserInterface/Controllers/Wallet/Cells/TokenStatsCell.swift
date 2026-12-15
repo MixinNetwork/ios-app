@@ -1,6 +1,6 @@
 import UIKit
 
-final class TokenStatsCell: UITableViewCell {
+final class TokenStatsCell: UICollectionViewCell {
     
     @IBOutlet weak var leftTitleLabel: UILabel!
     @IBOutlet weak var rightTitleLabel: UILabel!

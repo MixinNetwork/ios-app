@@ -37,7 +37,14 @@ public final class AccountAPI: MixinAPI {
     }
     
     public static func me(completion: @escaping (MixinAPI.Result<Account>) -> Void) {
-        request(method: .get, path: "/safe/me", completion: completion)
+        me(options: [], completion: completion)
+    }
+    
+    public static func me(
+        options: Options,
+        completion: @escaping (MixinAPI.Result<Account>) -> Void,
+    ) {
+        request(method: .get, path: "/safe/me", options: options, completion: completion)
     }
     
     public static func me() async throws -> Account {

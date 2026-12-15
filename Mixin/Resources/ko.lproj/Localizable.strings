@@ -751,6 +751,7 @@
 "forward" = "앞으로";
 "fourth_pin_confirm_hint" = "예, 네 번째 PIN 확인이 있으며 이것이 PIN을 기억했는지 확인하는 마지막 확인임을 약속드립니다. PIN을 분실하면 복구할 수 없습니다.";
 "free" = "무료";
+"free_inheritance_service" = "무료 상속 서비스";
 "free_recovery_service" = "무료 복구 서비스";
 "free_transfers_between_wallets_description" = "한정된 기간 동안 지갑 간 무료 이체가 가능합니다.";
 "free_transfers_between_wallets_title" = "지갑 간 무료 이체";
@@ -864,6 +865,10 @@
 "joined_in" = "%@에 참여함";
 "keep_running_foreground" = "화면을 닫지 말고 포그라운드에서 Mixin을 계속 실행하세요.";
 "keep_waiting" = "계속 기다리세요";
+"kline_close" = "종가";
+"kline_high" = "고가";
+"kline_low" = "저가";
+"kline_open" = "시가";
 "label" = "라벨";
 "landing_delete_content" = "%1$@에서 계정 삭제를 요청하셨습니다. 계정은 %2$@에 삭제됩니다. 계속해서 로그인하시면 계정 삭제가 취소됩니다.";
 "landing_have_account" = "이미 계정이 있습니다";
@@ -966,11 +971,15 @@
 "max_removable" = "최대 축소 가능 %@";
 "maximum_deposit" = "최대 입금액";
 "media" = "미디어";
+"member_title_mixin_card" = "Mixin Card";
 "membership_advance" = "고급";
 "membership_advance_description" = "여러 기기에서 여러 키를 사용하여 단일 실패 지점을 방지하고 키 분실 시 분산형 복구 서비스를 받으세요.";
 "membership_benefit_create_safe" = "Mixin Safe %d개 만들기";
+"membership_benefit_free_inheritance_service" = "상속 서비스를 무료로 이용해보세요";
 "membership_benefit_free_recovery_service" = "복구 서비스를 무료로 이용해 보세요.";
 "membership_benefit_get_stars" = "%d Mixin 별을 획득하세요.";
+"membership_benefit_mixin_card_platinum" = "무료 Visa Platinum 신용카드";
+"membership_benefit_mixin_card_signature" = "무료 Visa Signature 신용카드";
 "membership_benefit_paid_recovery_service" = "복구 서비스를 이용하려면 %d Mixin 스타에게 비용을 지불하세요.";
 "membership_benefit_safe_members" = "Mixin Safe당 %1$d명, 총 %2$d명";
 "membership_elite" = "확장";
@@ -978,6 +987,9 @@
 "membership_plan" = "계획";
 "membership_prosperity" = "번영";
 "membership_prosperity_description" = "가족 사무실, 대기업 및 금융 기관에 가장 적합한 연중무휴 24시간 지원을 제공하는 전문 암호화폐 솔루션입니다.";
+"membership_renew_option_apple_pay_or_card_desc" = "Apple Pay, 신용카드 또는 직불카드로 플랜을 갱신하세요.";
+"membership_renew_option_crypto" = "암호화폐";
+"membership_renew_option_crypto_desc" = "USDT, USDC 또는 기타 암호화폐로 플랜을 갱신하세요.";
 "memo" = "메모";
 "memo_placeholder" = "메모를 입력하세요. 없는 경우 “다음”을 탭하세요.";
 "message_e2ee" = "이 대화의 메시지는 엔드투엔드 암호화됩니다. 자세한 내용을 보려면 탭하세요.";
@@ -1508,6 +1520,7 @@
 "referral_program_introduction_header" = "추천 프로그램에 참여하고 친구를 초대하여 함께 암호화폐를 획득하세요.";
 "referral_share_desc" = "스캔하여 Mixin을 설치하세요. 이 추천 코드를 사용하여 %@ 리베이트를 받으세요";
 "referral_share_desc_zero" = "스캔하여 Mixin 설치";
+"referred_by_a_friend" = "친구의 추천을 받으셨나요?";
 "refresh" = "새로고침";
 "refunded" = "환불됨";
 "reject" = "거부";
@@ -1898,6 +1911,7 @@
 "trade_pro_description" = "고급 차트, 교차 마진 및 지정가 주문.";
 "trade_simple" = "스왑";
 "trade_swap_orders" = "스왑 주문";
+"trade_with_mixin_perps" = "Mixin Perps에서 거래하세요";
 "trading_fee" = "거래 수수료";
 "transaction" = "거래";
 "transaction_approved" = "거래 승인됨";

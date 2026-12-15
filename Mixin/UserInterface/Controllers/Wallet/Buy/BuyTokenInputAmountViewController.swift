@@ -212,19 +212,23 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
     override func review(_ sender: Any) {
         switch wallet {
         case .privacy:
-            let selector = BuyTokenMethodSelectorViewController()
-            selector.onSelected = { [weak self] method in
-                switch method {
-                case .card:
-                    self?.buyWithCard()
-                case .bankTransfer:
-                    _ = UrlWindow.checkApp(
-                        userID: BotUserID.mixinCash,
-                        action: .presentHomePage(additionalQueries: ["page": "add-cash-bank"])
-                    )
+            if selectedCurrency.code == "CNY" {
+                buyWithCard()
+            } else {
+                let selector = BuyTokenMethodSelectorViewController()
+                selector.onSelected = { [weak self] method in
+                    switch method {
+                    case .card:
+                        self?.buyWithCard()
+                    case .bankTransfer:
+                        _ = UrlWindow.checkApp(
+                            userID: BotUserID.mixinCash,
+                            action: .presentHomePage(additionalQueries: ["page": "add-cash-bank"])
+                        )
+                    }
                 }
+                present(selector, animated: true)
             }
-            present(selector, animated: true)
         case .common:
             buyWithCard()
         case .safe:

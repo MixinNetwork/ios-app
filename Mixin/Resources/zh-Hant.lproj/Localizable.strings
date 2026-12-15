@@ -751,6 +751,7 @@
 "forward" = "轉發";
 "fourth_pin_confirm_hint" = "這是最後一次確認 PIN，記住：PIN 丟失將永遠無法找回！";
 "free" = "免手續費";
+"free_inheritance_service" = "免費的財富傳承服務";
 "free_recovery_service" = "免費的資產恢復服務";
 "free_transfers_between_wallets_description" = "錢包之間轉賬限時免費";
 "free_transfers_between_wallets_title" = "錢包之間轉賬免費";
@@ -864,6 +865,10 @@
 "joined_in" = "加入於 %@";
 "keep_running_foreground" = "不要關閉螢幕並保持 Mixin 在前臺執行";
 "keep_waiting" = "繼續等待";
+"kline_close" = "收盤";
+"kline_high" = "最高";
+"kline_low" = "最低";
+"kline_open" = "開盤";
 "label" = "標題";
 "landing_delete_content" = "您在 %1$@ 申請了刪除賬號，賬號將於 %2$@ 被刪除，如果您繼續登入，刪除您賬號的請求將被取消。";
 "landing_have_account" = "已有帳戶";
@@ -966,11 +971,15 @@
 "max_removable" = "最多減少 %@";
 "maximum_deposit" = "最大充值金額";
 "media" = "媒體";
+"member_title_mixin_card" = "Mixin Card";
 "membership_advance" = "進階版";
 "membership_advance_description" = "在多裝置上使用多個金鑰，避免單點故障，並在金鑰丟失時獲得去中心化的恢復服務。";
 "membership_benefit_create_safe" = "可建立 %d 個金庫。";
+"membership_benefit_free_inheritance_service" = "免費使用財富傳承服務";
 "membership_benefit_free_recovery_service" = "資產恢復服務免費使用。";
 "membership_benefit_get_stars" = "得到 %d 個 Mixin Stars。";
+"membership_benefit_mixin_card_platinum" = "免費的 Visa Platinum 信用卡";
+"membership_benefit_mixin_card_signature" = "免費的 Visa Signature 信用卡";
 "membership_benefit_paid_recovery_service" = "支付 %d Mixin Stars 使用資產恢復服務。";
 "membership_benefit_safe_members" = "每個金庫最多 %1$d 個共管人，所有金庫最多 %2$d 個共管人。";
 "membership_elite" = "開拓版";
@@ -978,6 +987,9 @@
 "membership_plan" = "級別";
 "membership_prosperity" = "傳世版";
 "membership_prosperity_description" = "提供專業的加密貨幣解決方案與 24/7 全天候支援，最適合家族辦公室、大型企業和金融機構。";
+"membership_renew_option_apple_pay_or_card_desc" = "使用 Apple Pay、信用卡或簽帳金融卡續費會員。";
+"membership_renew_option_crypto" = "加密貨幣";
+"membership_renew_option_crypto_desc" = "使用 USDT、USDC 或其他加密貨幣續費會員。";
 "memo" = "備註";
 "memo_placeholder" = "輸入地址備註（Memo），如果沒有直接點下一步。";
 "message_e2ee" = "此對話中的訊息使用端對端加密。點選瞭解更多。";
@@ -1508,6 +1520,7 @@
 "referral_program_introduction_header" = "參與邀請計劃，邀請好友分享賺幣：";
 "referral_share_desc" = "掃描安裝 Mixin，使用此邀請碼可享 %@ 返現";
 "referral_share_desc_zero" = "掃描安裝 Mixin";
+"referred_by_a_friend" = "由好友推薦？";
 "refresh" = "重新整理";
 "refunded" = "已退款";
 "reject" = "拒絕";
@@ -1898,6 +1911,7 @@
 "trade_pro_description" = "專業圖表、全倉保證金及限價訂單。";
 "trade_simple" = "閃兌";
 "trade_swap_orders" = "閃兌訂單";
+"trade_with_mixin_perps" = "使用 Mixin 永續合約";
 "trading_fee" = "手續費";
 "transaction" = "交易詳情";
 "transaction_approved" = "批准成功";

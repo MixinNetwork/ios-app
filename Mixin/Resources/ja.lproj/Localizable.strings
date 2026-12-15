@@ -751,6 +751,7 @@
 "forward" = "転送";
 "fourth_pin_confirm_hint" = "最終確認：PINコードを確実に記憶してください。ウォレットを失った場合、復元することはできません";
 "free" = "無料";
+"free_inheritance_service" = "無料相続サービス";
 "free_recovery_service" = "無料復旧サービス";
 "free_transfers_between_wallets_description" = "期間限定でウォレット間の送金が無料になります。";
 "free_transfers_between_wallets_title" = "ウォレット間の無料送金";
@@ -864,6 +865,10 @@
 "joined_in" = "参加日 %@";
 "keep_running_foreground" = "画面を閉じずに、Mixin をフォアグラウンドで実行したままにしてください。";
 "keep_waiting" = "そのままお待ちください";
+"kline_close" = "終値";
+"kline_high" = "高値";
+"kline_low" = "安値";
+"kline_open" = "始値";
 "label" = "ラベル";
 "landing_delete_content" = "%1$@ でアカウントの削除をリクエストしました。アカウントは %2$@ に削除されます。ログインを継続すると、アカウントの削除はキャンセルされます。";
 "landing_have_account" = "すでにアカウントを持っています";
@@ -966,11 +971,15 @@
 "max_removable" = "最大減少量 %@";
 "maximum_deposit" = "最大入金額";
 "media" = "メディア";
+"member_title_mixin_card" = "Mixin Card";
 "membership_advance" = "前進";
 "membership_advance_description" = "複数のデバイスで複数のキーを使用して単一障害点を回避し、キーの紛失時に分散復旧サービスを利用します。";
 "membership_benefit_create_safe" = "%d個のMixin Safeを作成";
+"membership_benefit_free_inheritance_service" = "相続サービスを無料でご利用ください。";
 "membership_benefit_free_recovery_service" = "無料で復旧サービスをご利用ください。";
 "membership_benefit_get_stars" = "%d Mixin スターを獲得します。";
+"membership_benefit_mixin_card_platinum" = "無料のVisa Platinumクレジットカード";
+"membership_benefit_mixin_card_signature" = "無料のVisa Signatureクレジットカード";
 "membership_benefit_paid_recovery_service" = "%d Mixin Stars に支払います。";
 "membership_benefit_safe_members" = "Mixin Safeごとに%1$d人、合計%2$d人。";
 "membership_elite" = "拡張";
@@ -978,6 +987,9 @@
 "membership_plan" = "計画";
 "membership_prosperity" = "繁栄";
 "membership_prosperity_description" = "ファミリーオフィス、大企業、金融機関に最適な、年中無休のサポートを提供するプロフェッショナルな暗号ソリューション。";
+"membership_renew_option_apple_pay_or_card_desc" = "Apple Pay、クレジットカードまたはデビットカードでプランを更新します。";
+"membership_renew_option_crypto" = "仮想通貨";
+"membership_renew_option_crypto_desc" = "USDT、USDC、またはその他の仮想通貨でプランを更新します。";
 "memo" = "メモ";
 "memo_placeholder" = "メモを入力します。存在しない場合は、「次へ」をタップしてください。";
 "message_e2ee" = "チャットルームでのメッセージはE2Eで暗号化されています。詳細はタップしてください。";
@@ -1508,6 +1520,7 @@
 "referral_program_introduction_header" = "紹介プログラムに参加し、友達を招待して一緒に暗号通貨を獲得しましょう:";
 "referral_share_desc" = "スキャンして Mixin をインストールします。%@ リベートにはこの紹介コードを使用してください";
 "referral_share_desc_zero" = "スキャンして Mixin をインストールします";
+"referred_by_a_friend" = "友達からの紹介ですか？";
 "refresh" = "更新";
 "refunded" = "払い戻し済み";
 "reject" = "拒否";
@@ -1898,6 +1911,7 @@
 "trade_pro_description" = "高度なチャート、クロスマージン、指値注文。";
 "trade_simple" = "スワップ";
 "trade_swap_orders" = "スワップ注文";
+"trade_with_mixin_perps" = "Mixin Perpsで取引";
 "trading_fee" = "取引手数料";
 "transaction" = "トランザクション";
 "transaction_approved" = "トランザクションが承認されました";

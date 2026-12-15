@@ -382,6 +382,8 @@ public class SendMessageService: MixinService {
                 return true
             case .failure(.unauthorized):
                 return false
+            case .failure(.clockSkewDetected):
+                return false
             case .failure(.forbidden):
                 return true
             case .failure:

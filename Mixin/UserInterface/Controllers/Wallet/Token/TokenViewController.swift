@@ -316,7 +316,7 @@ class TokenViewController<Token: HideableToken & ValuableToken & MaliciousDistin
         collectionView.backgroundColor = R.color.background_secondary()
         collectionView.alwaysBounceVertical = true
         collectionView.register(
-            MaliciousTokenWarningCollectionViewCell.self,
+            MaliciousTokenWarningCell.self,
             forCellWithReuseIdentifier: maliciousWarningReuseIdentifier,
         )
         collectionView.register(

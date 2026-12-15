@@ -4,7 +4,7 @@ protocol WebSocketConnectionDelegate: AnyObject {
     
     func webSocketConnectionDidOpen(
         _ connection: WebSocketConnection,
-        serverTime: Double?,
+        xServerTime: String?,
     )
     
     func webSocketConnection(
@@ -362,19 +362,11 @@ extension WebSocketConnection: URLSessionWebSocketDelegate {
             self.isConnected = true
             self.hasHandledTermination = false
             
-            var serverTime: Double?
-            if let response = webSocketTask.response as? HTTPURLResponse {
-                let headerValue = response.value(forHTTPHeaderField: "x-server-time")
-                    ?? (response.allHeaderFields["x-server-time"] as? String)
-                if let headerValue, let time = Double(headerValue) {
-                    serverTime = time
-                }
-            }
-            
             self.startHeartbeat()
+            let response = webSocketTask.response as? HTTPURLResponse
             self.delegate?.webSocketConnectionDidOpen(
                 self,
-                serverTime: serverTime,
+                xServerTime: response?.value(forHTTPHeaderField: "x-server-time"),
             )
         }
     }

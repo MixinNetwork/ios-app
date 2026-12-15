@@ -4,6 +4,7 @@ import MixinServices
 final class MembershipCell: UITableViewCell {
     
     protocol Delegate: AnyObject {
+        func membershipCellDidSelectRenewPlan(_ cell: MembershipCell)
         func membershipCellDidSelectViewPlan(_ cell: MembershipCell)
     }
     
@@ -13,6 +14,7 @@ final class MembershipCell: UITableViewCell {
     @IBOutlet weak var membershipLabel: UILabel!
     @IBOutlet weak var badgeImageView: UIImageView!
     @IBOutlet weak var expirationLabel: UILabel!
+    @IBOutlet weak var renewPlanButton: UIButton!
     @IBOutlet weak var viewPlanButton: UIButton!
     
     weak var delegate: Delegate?
@@ -28,8 +30,19 @@ final class MembershipCell: UITableViewCell {
             scaledFor: .systemFont(ofSize: 14),
             adjustForContentSize: true
         )
+        renewPlanButton.titleLabel?.adjustsFontForContentSizeCategory = true
         viewPlanButton.titleLabel?.adjustsFontForContentSizeCategory = true
         titleLabel.text = R.string.localizable.membership_plan()
+        renewPlanButton.configuration?.attributedTitle = AttributedString(
+            string: R.string.localizable.renew_plan(),
+            scalingByFontSize: 14,
+            weight: .medium
+        )
+        viewPlanButton.configuration?.attributedTitle = AttributedString(
+            string: R.string.localizable.view_plan(),
+            scalingByFontSize: 14,
+            weight: .medium
+        )
     }
     
     func load(plan: User.Membership.Plan, expiredAt: Date) {
@@ -45,29 +58,18 @@ final class MembershipCell: UITableViewCell {
             badgeImageView.image = UserBadgeIcon.largeProsperityImage
         }
         let date = DateFormatter.dateSimple.string(from: expiredAt)
-        let viewPlanAttributes: AttributeContainer = {
-            var container = AttributeContainer()
-            container.font = UIFontMetrics.default.scaledFont(
-                for: .systemFont(ofSize: 16, weight: .medium)
-            )
-            container.foregroundColor = .white
-            return container
-        }()
-        if expiredAt.timeIntervalSinceNow < 0 {
-            expirationLabel.text = R.string.localizable.expired_on(date)
-            expirationLabel.textColor = R.color.error_red()
-            viewPlanButton.configuration?.attributedTitle = AttributedString(
-                R.string.localizable.renew_plan(),
-                attributes: viewPlanAttributes
-            )
-        } else {
-            expirationLabel.text = R.string.localizable.expires_on(date)
-            expirationLabel.textColor = R.color.text_secondary()
-            viewPlanButton.configuration?.attributedTitle = AttributedString(
-                R.string.localizable.view_plan(),
-                attributes: viewPlanAttributes
-            )
-        }
+        let remaining = expiredAt.timeIntervalSinceNow
+        let expired = remaining <= 0
+        let showRenew = remaining <= User.Membership.renewalInterval
+        expirationLabel.text = expired ? R.string.localizable.expired_on(date) : R.string.localizable.expires_on(date)
+        expirationLabel.textColor = showRenew ? R.color.error_red() : R.color.text_secondary()
+        renewPlanButton.isHidden = !showRenew
+        viewPlanButton.configuration?.baseForegroundColor = showRenew ? R.color.theme() : .white
+        viewPlanButton.configuration?.baseBackgroundColor = showRenew ? R.color.background_quaternary() : R.color.theme()
+    }
+    
+    @IBAction func renewPlan(_ sender: Any) {
+        delegate?.membershipCellDidSelectRenewPlan(self)
     }
     
     @IBAction func viewPlan(_ sender: Any) {

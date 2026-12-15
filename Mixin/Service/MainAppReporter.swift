@@ -2,7 +2,6 @@ import UIKit
 import FirebaseCore
 import FirebaseAnalytics
 import FirebaseCrashlytics
-import AppsFlyerLib
 import MixinServices
 
 final class MainAppReporter: Reporter {
@@ -16,7 +15,7 @@ final class MainAppReporter: Reporter {
             "IdentityNumber": account.identityNumber
         ])
         Analytics.setUserID(userIDHash)
-        AppsFlyerLib.shared().customerUserID = userIDHash
+        AppsFlyerService.shared.setCustomerUserID(userIDHash)
     }
     
     override func report(error: Error) {
@@ -25,31 +24,7 @@ final class MainAppReporter: Reporter {
     }
     
     override func report(event: Event, tags: [String: String]? = nil) {
-        switch event {
-        case .buyStart,
-             .tradeSpotStart,
-             .tradeSpotEnd,
-             .tradePerpsOpenStart,
-             .tradePerpsOpenEnd,
-             .tradePerpsCloseStart,
-             .tradePerpsCloseEnd,
-             .receiveStart,
-             .receiveEnd,
-             .receiveSuccess,
-             .sendStart,
-             .sendEnd,
-             .signUpAccountCreated,
-             .signUpStart:
-            AppsFlyerLib.shared().logEvent(event.rawValue, withValues: tags)
-        case .loginEnd:
-            AppsFlyerLib.shared().logEvent(AFEventLogin, withValues: tags)
-            AppDelegate.current.startAppsFlyerIfReady()
-        case .signUpEnd:
-            AppsFlyerLib.shared().logEvent(AFEventCompleteRegistration, withValues: tags)
-            AppDelegate.current.startAppsFlyerIfReady()
-        default:
-            break
-        }
+        AppsFlyerService.shared.report(event: event, tags: tags)
         report(eventName: event.rawValue, tags: tags)
     }
     

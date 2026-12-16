@@ -231,7 +231,7 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
         view.layer.addSublayer(markerDotLayer)
         
         let timeLabel = UILabel()
-        timeLabel.font = .systemFont(ofSize: 11)
+        timeLabel.font = .systemFont(ofSize: 12, weight: .medium)
         timeLabel.textColor = R.color.text_tertiary()
         timeLabel.isHidden = true
         timeLabel.isUserInteractionEnabled = false
@@ -286,7 +286,7 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
         let guideColor = (R.color.text_quaternary() ?? .tertiaryLabel).resolvedColor(with: traitCollection)
         let linePath = CGMutablePath()
         linePath.move(to: CGPoint(x: point.x, y: plotFrame.minY))
-        linePath.addLine(to: CGPoint(x: point.x, y: plotFrame.maxY))
+        linePath.addLine(to: CGPoint(x: point.x, y: hostView.bounds.height))
         cursorLineLayer.frame = hostView.bounds
         cursorLineLayer.path = linePath
         cursorLineLayer.strokeColor = guideColor.cgColor
@@ -306,7 +306,7 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
             let minX: CGFloat = 0
             let maxX = max(hostView.bounds.width - labelSize.width, 0)
             let clampedX = min(max(point.x - labelSize.width / 2, minX), maxX)
-            let y = max(0, (plotFrame.minY - labelSize.height) / 2)
+            let y = max(0, plotFrame.minY - 4 - labelSize.height)
             scrubTimeLabel.frame = CGRect(origin: CGPoint(x: clampedX, y: y), size: labelSize)
             scrubTimeLabel.isHidden = false
         } else {
@@ -372,7 +372,7 @@ final class WalletBalanceLineChartView: UIView {
     private weak var maximumLabel: UILabel?
     private weak var minimumLabel: UILabel?
     private var points: [BalanceHistoryPoint] = []
-    private var range: BalanceHistoryRange = .day
+    private var range: BalanceHistoryRange = .week
     private var isRising = true
     private var lastLayoutBounds: CGRect = .zero
     
@@ -578,28 +578,9 @@ final class WalletPnLBarChartView: UIView {
     
     private static let topScrubSpace: CGFloat = 20
     private static let bottomInset: CGFloat = 6
-    private static let yAxisWidth: CGFloat = 44
+    private static let yAxisWidth: CGFloat = 38
     private static let yAxisPadding: CGFloat = 6
     private static let tickCount = 5
-    
-    private static let compactAxisFormatter: NumberFormatter = {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = .current
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = 1
-        formatter.usesGroupingSeparator = false
-        return formatter
-    }()
-    
-    private static let decimalAxisFormatter: NumberFormatter = {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = .current
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = 2
-        return formatter
-    }()
     
     var onHighlightIndexChanged: ((Int?) -> Void)?
     
@@ -615,9 +596,8 @@ final class WalletPnLBarChartView: UIView {
     private var barLayers: [CAShapeLayer] = []
     private var yAxisLabels: [UILabel] = []
     private var points: [BalanceHistoryPoint] = []
-    private var range: BalanceHistoryRange = .day
-    private var currencySymbol = "$"
-    private var currencyRate: Decimal = 1
+    private var range: BalanceHistoryRange = .week
+    private var baseValueUSD: Decimal?
     private var lastLayoutBounds: CGRect = .zero
     
     override init(frame: CGRect) {
@@ -630,13 +610,13 @@ final class WalletPnLBarChartView: UIView {
         for index in 0..<Self.tickCount {
             let gridLayer = CAShapeLayer()
             gridLayer.fillColor = UIColor.clear.cgColor
-            gridLayer.lineWidth = index == 2 ? 1 : 0.5
+            gridLayer.lineWidth = 0.6
             gridContainerLayer.addSublayer(gridLayer)
             gridLineLayers.append(gridLayer)
             
             let label = UILabel()
-            label.font = .systemFont(ofSize: 10)
-            label.textColor = R.color.text_tertiary()
+            label.font = .systemFont(ofSize: 8)
+            label.textColor = index == 2 ? R.color.text() : R.color.text_tertiary()
             label.lineBreakMode = .byClipping
             label.adjustsFontSizeToFitWidth = true
             label.minimumScaleFactor = 0.75
@@ -669,14 +649,12 @@ final class WalletPnLBarChartView: UIView {
     func update(
         points: [BalanceHistoryPoint],
         range: BalanceHistoryRange,
-        currencySymbol: String,
-        currencyRate: Decimal,
+        baseValueUSD: Decimal?,
     ) {
         let hasRenderableBars = points.count >= 2
         self.points = hasRenderableBars ? points : []
         self.range = range
-        self.currencySymbol = currencySymbol
-        self.currencyRate = currencyRate
+        self.baseValueUSD = baseValueUSD
         isUserInteractionEnabled = hasRenderableBars
         scrubController.resetHighlight()
         redraw()
@@ -706,6 +684,7 @@ final class WalletPnLBarChartView: UIView {
         let risingColor = MarketColor.rising.uiColor.resolvedColor(with: traitCollection)
         let fallingColor = MarketColor.falling.uiColor.resolvedColor(with: traitCollection)
         let outlineColor = (R.color.outline_primary() ?? .separator).resolvedColor(with: traitCollection)
+        let zeroLineColor = (R.color.text() ?? .label).resolvedColor(with: traitCollection)
         
         guard !points.isEmpty, plotWidth > 0, plotHeight > 0 else {
             for layer in gridLineLayers {
@@ -726,8 +705,12 @@ final class WalletPnLBarChartView: UIView {
             return
         }
         
-        let rate = (currencyRate as NSDecimalNumber).doubleValue
-        let displayValues = points.map { ($0.valueUSD as NSDecimalNumber).doubleValue * rate }
+        let baseValue = baseValueUSD.map { ($0 as NSDecimalNumber).doubleValue } ?? 0
+        let displayValues: [Double] = if baseValue > 0 {
+            points.map { ($0.valueUSD as NSDecimalNumber).doubleValue / baseValue }
+        } else {
+            Array(repeating: 0, count: points.count)
+        }
         let maxAbs = displayValues.map(abs).max() ?? 0
         
         let rawStep = maxAbs / 2
@@ -745,9 +728,16 @@ final class WalletPnLBarChartView: UIView {
             } else {
                 10
             }
-            step = max(nice * magnitude, 0.01)
+            step = max(nice * magnitude, 0.0001)
         } else {
-            step = 1
+            step = 0.1
+        }
+        let fractionDigits = if step < 0.001 {
+            4
+        } else if step < 0.01 {
+            3
+        } else {
+            2
         }
         
         let ticks = [2 * step, step, 0, -step, -2 * step]
@@ -763,28 +753,17 @@ final class WalletPnLBarChartView: UIView {
             let gridLayer = gridLineLayers[index]
             gridLayer.frame = bounds
             gridLayer.path = gridPath
-            gridLayer.strokeColor = (index == 2 ? outlineColor : outlineColor.withAlphaComponent(0.35)).cgColor
+            gridLayer.strokeColor = (index == 2 ? zeroLineColor : outlineColor.withAlphaComponent(0.35)).cgColor
             
             let labelText: String
-            let absTick = abs(tick)
-            let signPrefix = tick < 0 ? "-" : ""
-            if absTick < 0.000_1 {
-                labelText = "\(currencySymbol)0"
-            } else if absTick >= 1_000_000_000 {
-                let scaled = Self.compactAxisFormatter.string(from: NSNumber(value: absTick / 1_000_000_000)) ?? ""
-                labelText = "\(signPrefix)\(currencySymbol)\(scaled)B"
-            } else if absTick >= 1_000_000 {
-                let scaled = Self.compactAxisFormatter.string(from: NSNumber(value: absTick / 1_000_000)) ?? ""
-                labelText = "\(signPrefix)\(currencySymbol)\(scaled)M"
-            } else if absTick >= 1_000 {
-                let scaled = Self.compactAxisFormatter.string(from: NSNumber(value: absTick / 1_000)) ?? ""
-                labelText = "\(signPrefix)\(currencySymbol)\(scaled)K"
+            let roundedTick = (tick * pow(10, Double(fractionDigits))).rounded() / pow(10, Double(fractionDigits))
+            if !tick.isFinite || abs(tick) < 1e-6 || roundedTick == 0 {
+                labelText = "0"
             } else {
-                let scaled = Self.decimalAxisFormatter.string(from: NSNumber(value: absTick)) ?? ""
-                labelText = "\(signPrefix)\(currencySymbol)\(scaled)"
+                labelText = String(format: "%.\(fractionDigits)f", locale: Locale(identifier: "en_US_POSIX"), roundedTick)
             }
             let label = yAxisLabels[index]
-            label.textAlignment = isRTL ? .left : .right
+            label.textAlignment = isRTL ? .right : .left
             label.text = labelText
             let labelHeight: CGFloat = 14
             let labelY = min(max(y - labelHeight / 2, plotFrame.minY - 6), bounds.height - labelHeight)
@@ -832,7 +811,7 @@ final class WalletPnLBarChartView: UIView {
                 cornerRadii: CGSize(width: cornerRadius, height: cornerRadius),
             ).cgPath
             let baseColor = value >= 0 ? risingColor : fallingColor
-            let alpha: CGFloat = (highlightedIndex == nil || highlightedIndex == index) ? 1.0 : 0.3
+            let alpha: CGFloat = if let highlightedIndex, index > highlightedIndex { 0.3 } else { 1.0 }
             barLayer.fillColor = baseColor.withAlphaComponent(alpha).cgColor
         }
         
@@ -879,7 +858,7 @@ final class WalletBalanceChangeView: UIView {
         
         let pillLabel = InsetLabel()
         pillLabel.contentInset = UIEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
-        pillLabel.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 12, weight: .medium))
+        pillLabel.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 12, weight: .regular))
         pillLabel.adjustsFontForContentSizeCategory = true
         pillLabel.layer.cornerRadius = 4
         pillLabel.layer.masksToBounds = true
@@ -1135,7 +1114,7 @@ final class WalletBalanceChartModeToggleView: UIView {
                 config.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 6, bottom: 3, trailing: 6)
                 var attributes = AttributeContainer()
                 attributes.font = UIFontMetrics.default.scaledFont(
-                    for: .systemFont(ofSize: 12, weight: isSelected ? .medium : .regular)
+                    for: .systemFont(ofSize: 12, weight: .medium)
                 )
                 attributes.foregroundColor = isSelected ? R.color.text() : R.color.text_tertiary()
                 config.attributedTitle = AttributedString(item.title, attributes: attributes)

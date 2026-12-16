@@ -23,8 +23,8 @@ final class PrivacyWalletViewController: WalletViewController {
     private var balanceChartState = PrivacyWalletOverviewCell.BalanceChartState(
         canExpand: false,
         isExpanded: false,
-        selectedRange: .day,
-        chartMode: .value,
+        selectedRange: .week,
+        chartMode: AppGroupUserDefaults.Wallet.balanceChartMode,
         isChartLoading: false,
         todayChange: nil,
         sparklineValues: [],
@@ -1127,6 +1127,7 @@ extension PrivacyWalletViewController: PrivacyWalletOverviewCell.Delegate {
             return
         }
         balanceChartState.chartMode = mode
+        AppGroupUserDefaults.Wallet.balanceChartMode = mode
         refreshOverviewCell(animated: false)
     }
     

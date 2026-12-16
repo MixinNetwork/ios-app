@@ -231,7 +231,7 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
         view.layer.addSublayer(markerDotLayer)
         
         let timeLabel = UILabel()
-        timeLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        timeLabel.font = .systemFont(ofSize: 12, weight: .regular)
         timeLabel.textColor = R.color.text_tertiary()
         timeLabel.isHidden = true
         timeLabel.isUserInteractionEnabled = false
@@ -578,7 +578,6 @@ final class WalletPnLBarChartView: UIView {
     
     private static let topScrubSpace: CGFloat = 20
     private static let bottomInset: CGFloat = 6
-    private static let yAxisWidth: CGFloat = 38
     private static let yAxisPadding: CGFloat = 6
     private static let tickCount = 5
     
@@ -607,7 +606,7 @@ final class WalletPnLBarChartView: UIView {
         layer.addSublayer(gridContainerLayer)
         layer.addSublayer(barsContainerLayer)
         
-        for index in 0..<Self.tickCount {
+        for _ in 0..<Self.tickCount {
             let gridLayer = CAShapeLayer()
             gridLayer.fillColor = UIColor.clear.cgColor
             gridLayer.lineWidth = 0.6
@@ -615,8 +614,8 @@ final class WalletPnLBarChartView: UIView {
             gridLineLayers.append(gridLayer)
             
             let label = UILabel()
-            label.font = .systemFont(ofSize: 8)
-            label.textColor = index == 2 ? R.color.text() : R.color.text_tertiary()
+            label.font = .systemFont(ofSize: 10)
+            label.textColor = R.color.text_tertiary()
             label.lineBreakMode = .byClipping
             label.adjustsFontSizeToFitWidth = true
             label.minimumScaleFactor = 0.75
@@ -671,40 +670,6 @@ final class WalletPnLBarChartView: UIView {
         barsContainerLayer.frame = bounds
         
         let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let plotWidth = max(bounds.width - Self.yAxisWidth, 1)
-        let plotHeight = max(bounds.height - Self.topScrubSpace - Self.bottomInset, 1)
-        let plotFrame = CGRect(
-            x: isRTL ? Self.yAxisWidth : 0,
-            y: Self.topScrubSpace,
-            width: plotWidth,
-            height: plotHeight,
-        )
-        scrubController.updatePlot(pointCount: points.count, plotFrame: plotFrame)
-        
-        let risingColor = MarketColor.rising.uiColor.resolvedColor(with: traitCollection)
-        let fallingColor = MarketColor.falling.uiColor.resolvedColor(with: traitCollection)
-        let outlineColor = (R.color.outline_primary() ?? .separator).resolvedColor(with: traitCollection)
-        let zeroLineColor = (R.color.text() ?? .label).resolvedColor(with: traitCollection)
-        
-        guard !points.isEmpty, plotWidth > 0, plotHeight > 0 else {
-            for layer in gridLineLayers {
-                layer.path = nil
-            }
-            for label in yAxisLabels {
-                label.text = nil
-            }
-            for barLayer in barLayers {
-                barLayer.path = nil
-            }
-            scrubController.updateOverlay(
-                point: nil,
-                timeText: nil,
-                accentColor: risingColor,
-                traitCollection: traitCollection,
-            )
-            return
-        }
-        
         let baseValue = baseValueUSD.map { ($0 as NSDecimalNumber).doubleValue } ?? 0
         let displayValues: [Double] = if baseValue > 0 {
             points.map { ($0.valueUSD as NSDecimalNumber).doubleValue / baseValue }
@@ -739,13 +704,89 @@ final class WalletPnLBarChartView: UIView {
         } else {
             2
         }
-        
         let ticks = [2 * step, step, 0, -step, -2 * step]
-        let labelX = isRTL ? 0 : plotFrame.maxX + Self.yAxisPadding
-        let labelWidth = max(Self.yAxisWidth - Self.yAxisPadding, 1)
+        let posixLocale = Locale(identifier: "en_US_POSIX")
+        let zeroText = step >= 10 ? "0" : "0." + String(repeating: "0", count: fractionDigits)
+        for (index, label) in yAxisLabels.enumerated() {
+            label.textAlignment = isRTL ? .left : .right
+            guard !points.isEmpty else {
+                label.text = nil
+                continue
+            }
+            let tick = ticks[index]
+            let absTick = abs(tick)
+            let sign = tick < 0 ? "-" : ""
+            if !tick.isFinite {
+                label.text = zeroText
+            } else if absTick >= 1000 || (step >= 10 && absTick.rounded() >= 1000) {
+                let units: [(divisor: Double, suffix: String)] = [
+                    (1_000_000_000, "B"),
+                    (1_000_000, "M"),
+                    (1_000, "K"),
+                ]
+                var unitIndex = units.firstIndex { absTick >= $0.divisor } ?? units.count - 1
+                var scaled = (absTick / units[unitIndex].divisor * 10).rounded() / 10
+                if scaled >= 1000 && unitIndex > 0 {
+                    unitIndex -= 1
+                    scaled = (absTick / units[unitIndex].divisor * 10).rounded() / 10
+                }
+                let number = if scaled == scaled.rounded(.towardZero) {
+                    String(format: "%.0f", locale: posixLocale, scaled)
+                } else {
+                    String(format: "%.1f", locale: posixLocale, scaled)
+                }
+                label.text = sign + number + units[unitIndex].suffix
+            } else if step >= 10 {
+                let rounded = absTick.rounded()
+                label.text = rounded == 0 ? "0" : sign + String(format: "%.0f", locale: posixLocale, rounded)
+            } else {
+                let multiplier = pow(10, Double(fractionDigits))
+                let rounded = (absTick * multiplier).rounded() / multiplier
+                label.text = rounded == 0
+                    ? zeroText
+                    : sign + String(format: "%.\(fractionDigits)f", locale: posixLocale, rounded)
+            }
+        }
+        let maxLabelWidth = yAxisLabels.reduce(0) { max($0, ceil($1.intrinsicContentSize.width)) }
+        let axisWidth = maxLabelWidth + Self.yAxisPadding
+        
+        let plotWidth = max(bounds.width - axisWidth, 0)
+        let plotHeight = max(bounds.height - Self.topScrubSpace - Self.bottomInset, 1)
+        let plotFrame = CGRect(
+            x: isRTL ? axisWidth : 0,
+            y: Self.topScrubSpace,
+            width: plotWidth,
+            height: plotHeight,
+        )
+        scrubController.updatePlot(pointCount: points.count, plotFrame: plotFrame)
+        
+        let risingColor = MarketColor.rising.uiColor.resolvedColor(with: traitCollection)
+        let fallingColor = MarketColor.falling.uiColor.resolvedColor(with: traitCollection)
+        let outlineColor = (R.color.outline_primary() ?? .separator).resolvedColor(with: traitCollection)
+        
+        guard !points.isEmpty, plotWidth > 0, plotHeight > 0 else {
+            for layer in gridLineLayers {
+                layer.path = nil
+            }
+            for label in yAxisLabels {
+                label.text = nil
+            }
+            for barLayer in barLayers {
+                barLayer.path = nil
+            }
+            scrubController.updateOverlay(
+                point: nil,
+                timeText: nil,
+                accentColor: risingColor,
+                traitCollection: traitCollection,
+            )
+            return
+        }
+        
+        let labelX = isRTL ? 0 : bounds.width - maxLabelWidth
         let zeroY = plotFrame.midY
         
-        for (index, tick) in ticks.enumerated() {
+        for index in 0..<Self.tickCount {
             let y = plotFrame.minY + (CGFloat(index) / CGFloat(Self.tickCount - 1)) * plotFrame.height
             let gridPath = CGMutablePath()
             gridPath.move(to: CGPoint(x: plotFrame.minX, y: y))
@@ -753,21 +794,11 @@ final class WalletPnLBarChartView: UIView {
             let gridLayer = gridLineLayers[index]
             gridLayer.frame = bounds
             gridLayer.path = gridPath
-            gridLayer.strokeColor = (index == 2 ? zeroLineColor : outlineColor.withAlphaComponent(0.35)).cgColor
+            gridLayer.strokeColor = (index == 2 ? outlineColor : outlineColor.withAlphaComponent(0.35)).cgColor
             
-            let labelText: String
-            let roundedTick = (tick * pow(10, Double(fractionDigits))).rounded() / pow(10, Double(fractionDigits))
-            if !tick.isFinite || abs(tick) < 1e-6 || roundedTick == 0 {
-                labelText = "0"
-            } else {
-                labelText = String(format: "%.\(fractionDigits)f", locale: Locale(identifier: "en_US_POSIX"), roundedTick)
-            }
-            let label = yAxisLabels[index]
-            label.textAlignment = isRTL ? .right : .left
-            label.text = labelText
             let labelHeight: CGFloat = 14
             let labelY = min(max(y - labelHeight / 2, plotFrame.minY - 6), bounds.height - labelHeight)
-            label.frame = CGRect(x: labelX, y: labelY, width: labelWidth, height: labelHeight)
+            yAxisLabels[index].frame = CGRect(x: labelX, y: labelY, width: maxLabelWidth, height: labelHeight)
         }
         
         while barLayers.count < points.count {
@@ -869,7 +900,7 @@ final class WalletBalanceChangeView: UIView {
         var buttonConfig = UIButton.Configuration.plain()
         buttonConfig.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
         buttonConfig.baseForegroundColor = R.color.text_tertiary()
-        buttonConfig.titleLineBreakMode = .byWordWrapping
+        buttonConfig.titleLineBreakMode = .byClipping
         periodButton.configuration = buttonConfig
         periodButton.addTarget(self, action: #selector(handleTapPeriodButton), for: .touchUpInside)
         periodButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -985,8 +1016,9 @@ final class WalletBalanceChangeView: UIView {
                 amountUSD: change.changeUSD,
                 percentage: change.percentage,
             )
+            periodButton.isHidden = false
             if let periodTitle {
-                periodButton.isHidden = false
+                periodButton.alpha = 1
                 periodButton.isUserInteractionEnabled = showsTodayInfo
                 if lastPeriodTitle != periodTitle {
                     lastPeriodTitle = periodTitle
@@ -1002,7 +1034,7 @@ final class WalletBalanceChangeView: UIView {
                 underlineLayer.isHidden = !showsTodayInfo
                 setNeedsLayout()
             } else {
-                periodButton.isHidden = true
+                periodButton.alpha = 0
                 periodButton.isUserInteractionEnabled = false
                 underlineLayer.isHidden = true
             }

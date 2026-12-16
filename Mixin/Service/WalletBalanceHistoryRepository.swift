@@ -603,42 +603,16 @@ final class WalletBalanceHistoryRepository {
                 hasCollectibles: false,
             )
         }
-        var assetOutputs: [OutputAmount] = []
-        var collectibleOutputs: [OutputAmount] = []
-        for output in unspentOutputs {
-            let isCollectible = !(output.inscriptionHash?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            if isCollectible {
-                collectibleOutputs.append(output)
-            } else {
-                assetOutputs.append(output)
-            }
-        }
-        let assetBalancesByKernel = WalletBalanceCalculator.sumOutputAmountsByKernel(outputs: assetOutputs)
-        let collectibleBalancesByKernel = WalletBalanceCalculator.sumOutputAmountsByKernel(outputs: collectibleOutputs)
-        var kernelIDs = Set(assetBalancesByKernel.keys)
-        kernelIDs.formUnion(collectibleBalancesByKernel.keys)
+        let balancesByKernel = WalletBalanceCalculator.sumOutputAmountsByKernel(outputs: unspentOutputs)
         let metasByKernel = Dictionary(
             TokenDAO.shared
-                .privacyAssetMetas(kernelAssetIDs: Array(kernelIDs))
+                .privacyAssetMetas(kernelAssetIDs: Array(balancesByKernel.keys))
                 .filter { $0.hidden != true }
                 .map { ($0.kernelAssetID, $0) },
             uniquingKeysWith: { _, latest in latest }
         )
         let assetHoldings = toSpotHoldings(
-            assetBalancesByKernel.compactMap { kernelID, balance in
-                guard let meta = metasByKernel[kernelID] else {
-                    return nil
-                }
-                return PrivacyAssetBalance(
-                    assetID: meta.assetID,
-                    balance: WalletBalanceCalculator.plainDecimalString(balance),
-                    priceUSD: meta.priceUSD,
-                    changeUSD: meta.changeUSD,
-                )
-            }
-        )
-        let collectibleHoldings = toSpotHoldings(
-            collectibleBalancesByKernel.compactMap { kernelID, balance in
+            balancesByKernel.compactMap { kernelID, balance in
                 guard let meta = metasByKernel[kernelID] else {
                     return nil
                 }
@@ -653,9 +627,9 @@ final class WalletBalanceHistoryRepository {
         return CategorizedPrivacySpotHoldings(
             holdingsByCategory: [
                 .assets: assetHoldings,
-                .collectibles: collectibleHoldings,
+                .collectibles: [],
             ],
-            hasCollectibles: !collectibleBalancesByKernel.isEmpty,
+            hasCollectibles: false,
         )
     }
     

@@ -606,16 +606,21 @@ final class WalletPnLBarChartView: UIView {
         layer.addSublayer(gridContainerLayer)
         layer.addSublayer(barsContainerLayer)
         
-        for _ in 0..<Self.tickCount {
+        for index in 0..<Self.tickCount {
             let gridLayer = CAShapeLayer()
             gridLayer.fillColor = UIColor.clear.cgColor
             gridLayer.lineWidth = 0.6
-            gridContainerLayer.addSublayer(gridLayer)
+            if index == 2 {
+                // Zero baseline stays above bars so dense bar edges don't fade it, and below the scrub overlay.
+                layer.addSublayer(gridLayer)
+            } else {
+                gridContainerLayer.addSublayer(gridLayer)
+            }
             gridLineLayers.append(gridLayer)
             
             let label = UILabel()
             label.font = .systemFont(ofSize: 10)
-            label.textColor = R.color.text_tertiary()
+            label.textColor = index == 2 ? R.color.text() : R.color.text_tertiary()
             label.lineBreakMode = .byClipping
             label.adjustsFontSizeToFitWidth = true
             label.minimumScaleFactor = 0.75
@@ -763,6 +768,7 @@ final class WalletPnLBarChartView: UIView {
         let risingColor = MarketColor.rising.uiColor.resolvedColor(with: traitCollection)
         let fallingColor = MarketColor.falling.uiColor.resolvedColor(with: traitCollection)
         let outlineColor = (R.color.outline_primary() ?? .separator).resolvedColor(with: traitCollection)
+        let zeroLineColor = (R.color.text() ?? .label).resolvedColor(with: traitCollection)
         
         guard !points.isEmpty, plotWidth > 0, plotHeight > 0 else {
             for layer in gridLineLayers {
@@ -794,7 +800,7 @@ final class WalletPnLBarChartView: UIView {
             let gridLayer = gridLineLayers[index]
             gridLayer.frame = bounds
             gridLayer.path = gridPath
-            gridLayer.strokeColor = (index == 2 ? outlineColor : outlineColor.withAlphaComponent(0.35)).cgColor
+            gridLayer.strokeColor = (index == 2 ? zeroLineColor : outlineColor.withAlphaComponent(0.35)).cgColor
             
             let labelHeight: CGFloat = 14
             let labelY = min(max(y - labelHeight / 2, plotFrame.minY - 6), bounds.height - labelHeight)

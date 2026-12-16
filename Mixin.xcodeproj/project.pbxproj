@@ -920,6 +920,7 @@
 		94341BFA2862F302009C9147 /* libopus.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 94341BF62862F302009C9147 /* libopus.xcframework */; };
 		94341BFB2862F302009C9147 /* libopusenc.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 94341BF72862F302009C9147 /* libopusenc.xcframework */; };
 		94341C002863530B009C9147 /* libogg.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 94341BFF2862F454009C9147 /* libogg.xcframework */; };
+		9434DB5730D2B8C5008D1260 /* AccountDeactivatedHintView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9434DB5630D2B8C4008D1260 /* AccountDeactivatedHintView.swift */; };
 		94350E3A2BCFE8C5007283B7 /* InputAmountView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94350E362BCFE8C5007283B7 /* InputAmountView.xib */; };
 		94350E3B2BCFE8C5007283B7 /* DecimalButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94350E372BCFE8C5007283B7 /* DecimalButton.swift */; };
 		94350E3C2BCFE8C5007283B7 /* InputAmountViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94350E382BCFE8C5007283B7 /* InputAmountViewController.swift */; };
@@ -3002,6 +3003,7 @@
 		94341BF62862F302009C9147 /* libopus.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = libopus.xcframework; sourceTree = "<group>"; };
 		94341BF72862F302009C9147 /* libopusenc.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = libopusenc.xcframework; sourceTree = "<group>"; };
 		94341BFF2862F454009C9147 /* libogg.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = libogg.xcframework; sourceTree = "<group>"; };
+		9434DB5630D2B8C4008D1260 /* AccountDeactivatedHintView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountDeactivatedHintView.swift; sourceTree = "<group>"; };
 		94350E362BCFE8C5007283B7 /* InputAmountView.xib */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.xib; path = InputAmountView.xib; sourceTree = "<group>"; };
 		94350E372BCFE8C5007283B7 /* DecimalButton.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = DecimalButton.swift; sourceTree = "<group>"; };
 		94350E382BCFE8C5007283B7 /* InputAmountViewController.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = InputAmountViewController.swift; sourceTree = "<group>"; };
@@ -4439,6 +4441,7 @@
 				E039AB05237277E40071386E /* ProfileScrollView.swift */,
 				E09C5EB5236FF1860095F729 /* ProfileRelationshipView.swift */,
 				9423B6B22A6932D50092DE65 /* AccountDeactivatedHintView.xib */,
+				9434DB5630D2B8C4008D1260 /* AccountDeactivatedHintView.swift */,
 				7B7264EF209C56E500F234BE /* TextLabel.swift */,
 				7C66E7B72743988500FF24C1 /* ProfileDescriptionLabel.swift */,
 				E09C5EBB237007650095F729 /* ProfileDescriptionView.swift */,
@@ -8485,6 +8488,7 @@
 				946E99022FF4B0000083D89C /* RefreshEarnProductJob.swift in Sources */,
 				94902E3B2DA6CD6200E52FC6 /* SimpleWeb3TransactionTableHeaderView.swift in Sources */,
 				94ABAAD02FBDDCBE00FC536D /* PerpetualActivitiesViewController.swift in Sources */,
+				9434DB5730D2B8C5008D1260 /* AccountDeactivatedHintView.swift in Sources */,
 				E041064B23C5C3BC00A6F08E /* CoreTextLabelDelegate.swift in Sources */,
 				94E207722F4EE78300D65D98 /* ClosePerpetualOrderResponse.swift in Sources */,
 				7B915F74215FB0C100A562C6 /* GiphySearchViewController.swift in Sources */,

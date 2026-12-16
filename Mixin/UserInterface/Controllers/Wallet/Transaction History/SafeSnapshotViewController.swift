@@ -245,15 +245,6 @@ extension SafeSnapshotViewController {
             }
         }
         
-        var allowsCopy: Bool {
-            switch self {
-            case .transactionID, .transactionHash, .memo, .sender, .receiver, .depositHash, .withdrawalHash, .inscriptionHash:
-                true
-            default:
-                false
-            }
-        }
-        
     }
     
     private struct Row {
@@ -267,6 +258,15 @@ extension SafeSnapshotViewController {
         
         let key: SnapshotKey
         let value: Value
+        
+        var copiableText: String? {
+            switch value {
+            case let .plain(text), let .disclosureIndicator(text):
+                text
+            case .unavailable, .user:
+                nil
+            }
+        }
         
     }
     
@@ -320,7 +320,7 @@ extension SafeSnapshotViewController: UITableViewDataSource {
             cell.captionLabel.text = title
             cell.contentLeadingConstraint.constant = 20
             cell.contentTrailingConstraint.constant = 20
-            cell.contentStackView.isUserInteractionEnabled = false // The table view handles selection and copying.
+            cell.contentStackView.isUserInteractionEnabled = false // The table view handles selection.
             cell.reloadUsers(with: [user], checkmarkCondition: .never)
             return cell
         }
@@ -358,21 +358,19 @@ extension SafeSnapshotViewController: UITableViewDelegate {
     }
     
     func tableView(_ tableView: UITableView, shouldShowMenuForRowAt indexPath: IndexPath) -> Bool {
-        rows[indexPath.row].key.allowsCopy
+        rows[indexPath.row].copiableText != nil
     }
     
     func tableView(_ tableView: UITableView, canPerformAction action: Selector, forRowAt indexPath: IndexPath, withSender sender: Any?) -> Bool {
-        rows[indexPath.row].key.allowsCopy && action == #selector(copy(_:))
+        rows[indexPath.row].copiableText != nil && action == #selector(copy(_:))
     }
     
     func tableView(_ tableView: UITableView, performAction action: Selector, forRowAt indexPath: IndexPath, withSender sender: Any?) {
-        switch rows[indexPath.row].value {
-        case let .plain(text), let .unavailable(text), let .disclosureIndicator(text):
-            UIPasteboard.general.string = text
-            showAutoHiddenHud(style: .notification, text: R.string.localizable.copied())
-        case .user:
-            break
+        guard let text = rows[indexPath.row].copiableText else {
+            return
         }
+        UIPasteboard.general.string = text
+        showAutoHiddenHud(style: .notification, text: R.string.localizable.copied())
     }
     
 }

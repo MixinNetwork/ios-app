@@ -8,21 +8,6 @@ public enum BalanceHistoryRange: String, CaseIterable, Hashable {
     case year = "1Y"
     case all = "ALL"
     
-    public var priceHistoryPeriod: PriceHistoryPeriod {
-        switch self {
-        case .day:
-            .day
-        case .week:
-            .week
-        case .month:
-            .month
-        case .year:
-            .year
-        case .all:
-            .all
-        }
-    }
-    
     public var granularity: Int {
         switch self {
         case .day:

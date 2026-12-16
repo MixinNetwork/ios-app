@@ -41,6 +41,12 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                 bucketMilliseconds: WalletBalanceCalculator.hourMilliseconds
             )
             
+            do {
+                try AssetPriceHistoryDAO.shared.ensureCacheVersion()
+            } catch {
+                Logger.general.error(category: "SyncPrivacyBalanceHistory", message: "Failed to prepare cache: \(error)")
+                return
+            }
             var existing = PrivacyBalanceHistoryDAO.shared.syncState(userID: userID)
             if let existingState = existing, existingState.anchorHour > 0 {
                 PrivacyBalanceHistoryDAO.shared.clearAll()

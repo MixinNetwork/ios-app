@@ -8,7 +8,6 @@ final class WalletBalanceHistoryRepository {
         let granularity: Int
         let bucketMilliseconds: Int64
         let maxBuckets: Int
-        let period: PriceHistoryPeriod
         let pruneWindow: Bool
         
         func lastBucket(now: Int64) -> Int64 {
@@ -21,6 +20,10 @@ final class WalletBalanceHistoryRepository {
         
     }
     
+    private enum PriceSyncError: Error {
+        case unexpectedTickerCount(expected: Int, actual: Int)
+    }
+
     static let shared = WalletBalanceHistoryRepository()
     
     private static let hourlyMaxBuckets = 24
@@ -28,6 +31,7 @@ final class WalletBalanceHistoryRepository {
     private static let dailyMaxBuckets = 30
     private static let weeklyMaxBuckets = 52
     private static let allMaxBuckets = 52
+    private static let tickerBatchSize = 100
     private static let priceFetchParallelism = 4
     private static let minTrackedValueUSD: Decimal = 0.01
     
@@ -35,42 +39,39 @@ final class WalletBalanceHistoryRepository {
         granularity: AssetPriceHistory.Granularity.hourly.rawValue,
         bucketMilliseconds: WalletBalanceCalculator.hourMilliseconds,
         maxBuckets: hourlyMaxBuckets,
-        period: .day,
         pruneWindow: true,
     )
     private static let hour6Spec = GranularitySpec(
         granularity: AssetPriceHistory.Granularity.hour6.rawValue,
         bucketMilliseconds: WalletBalanceCalculator.sixHourMilliseconds,
         maxBuckets: hour6MaxBuckets,
-        period: .week,
         pruneWindow: true,
     )
     private static let dailySpec = GranularitySpec(
         granularity: AssetPriceHistory.Granularity.daily.rawValue,
         bucketMilliseconds: WalletBalanceCalculator.dayMilliseconds,
         maxBuckets: dailyMaxBuckets,
-        period: .month,
         pruneWindow: true,
     )
     private static let weeklySpec = GranularitySpec(
         granularity: AssetPriceHistory.Granularity.weekly.rawValue,
         bucketMilliseconds: WalletBalanceCalculator.weekMilliseconds,
         maxBuckets: weeklyMaxBuckets,
-        period: .year,
         pruneWindow: true,
     )
     private static let allSpec = GranularitySpec(
         granularity: AssetPriceHistory.Granularity.all.rawValue,
         bucketMilliseconds: WalletBalanceCalculator.weekMilliseconds,
         maxBuckets: allMaxBuckets,
-        period: .all,
         pruneWindow: false,
     )
     
     private init() {}
     
     func shouldScheduleHistorySync(userID: String) -> Bool {
-        guard let state = PrivacyBalanceHistoryDAO.shared.syncState(userID: userID) else {
+        guard (try? AssetPriceHistoryDAO.shared.ensureCacheVersion()) != nil,
+              let state = PrivacyBalanceHistoryDAO.shared.syncState(userID: userID)
+        else {
             return true
         }
         if !state.completed {
@@ -108,7 +109,9 @@ final class WalletBalanceHistoryRepository {
     
     // Strictly local-first 1D privacy wallet sparkline (<= 25 points), zero remote API requests.
     func privacySparkline(userID: String) -> [Double] {
-        guard let assets = loadPrivacyAssetSeries(userID: userID), !assets.isEmpty else {
+        guard (try? AssetPriceHistoryDAO.shared.ensureCacheVersion()) != nil,
+              let assets = loadPrivacyAssetSeries(userID: userID), !assets.isEmpty
+        else {
             return []
         }
         let (values, _) = computeLocalPrivacySeries(assets: assets, range: .day)
@@ -132,7 +135,9 @@ final class WalletBalanceHistoryRepository {
             changeUSD: change,
             totalUSD: total
         )
-        guard let assets = loadPrivacyAssetSeries(userID: userID), !assets.isEmpty else {
+        guard (try? AssetPriceHistoryDAO.shared.ensureCacheVersion()) != nil,
+              let assets = loadPrivacyAssetSeries(userID: userID), !assets.isEmpty
+        else {
             return WalletBalanceDetailData(
                 currentTotalUSD: total,
                 todayChange: todayChange,
@@ -158,6 +163,8 @@ final class WalletBalanceHistoryRepository {
         range: BalanceHistoryRange,
         forceRefresh: Bool,
     ) async throws -> Bool {
+        try Self.checkPriceSync(userID: userID)
+        try AssetPriceHistoryDAO.shared.ensureCacheVersion()
         guard let assets = loadPrivacyAssetSeries(userID: userID), !assets.isEmpty else {
             return false
         }
@@ -193,208 +200,215 @@ final class WalletBalanceHistoryRepository {
             return false
         }
         
-        var anyUpdated = false
-        var firstError: Error?
-        
-        for chunk in pending.slices(ofSize: Self.priceFetchParallelism) {
-            if Task.isCancelled || !LoginManager.shared.isLoggedIn || MixinService.isStopProcessMessages {
-                break
+        let grid = Self.buildBuckets(from: windowStart, to: lastBucket, step: spec.bucketMilliseconds)
+        let buckets = spec.pruneWindow ? grid : Self.sampledIndices(count: grid.count, limit: spec.maxBuckets).map { grid[$0] }
+        let cached = forceRefresh ? [:] : AssetPriceHistoryDAO.shared.cachedPrices(
+            assetIDs: pending.map(\.assetID),
+            buckets: Set(buckets),
+        )
+        typealias Batch = (bucketAt: Int64, assetIDs: [String])
+        var batches: [Batch] = []
+        let isResampled = grid.count > spec.maxBuckets
+        let ranges = pending.map { asset in
+            let state = states[asset.assetID]
+            let previous = state?.syncedTo(granularity: spec.granularity) ?? 0
+            let allSyncedFrom = state?.allSyncedFrom ?? 0
+            let fullWindow = forceRefresh || previous <= 0 || previous > lastBucket || previous < windowStart
+            return (assetID: asset.assetID, previous: previous, allSyncedFrom: allSyncedFrom, fullWindow: fullWindow)
+        }
+        for bucket in buckets {
+            let missing = ranges.compactMap { range -> String? in
+                guard cached[range.assetID]?[bucket] == nil else {
+                    return nil
+                }
+                // Buckets at or before `previous` were already fetched; zero-price results are never stored,
+                // so re-requesting them would repeat on every incremental sync.
+                let needed = if range.fullWindow || (!spec.pruneWindow && isResampled) {
+                    true
+                } else if spec.pruneWindow {
+                    bucket > range.previous
+                } else {
+                    bucket > range.previous || (range.allSyncedFrom > 0 && bucket < range.allSyncedFrom)
+                }
+                return needed ? range.assetID : nil
             }
-            let chunkResults = await withTaskGroup(of: Result<Bool, Error>.self) { group in
-                for asset in chunk {
-                    let initialState = states[asset.assetID]
+            for chunk in missing.slices(ofSize: Self.tickerBatchSize) {
+                batches.append((bucket, chunk))
+            }
+        }
+
+        var fetched: [String: [Int64: String]] = [:]
+        var failedAssetIDs: Set<String> = []
+        var firstError: Error?
+        typealias BatchResult = (Batch, Result<[TickerResponse], Error>)
+        let stopError = await withTaskGroup(of: BatchResult.self, returning: Error?.self) { group in
+            var iterator = batches.makeIterator()
+            var inFlight = 0
+            while true {
+                while inFlight < Self.priceFetchParallelism, let batch = iterator.next() {
                     group.addTask {
+                        let seconds = TimeInterval(batch.bucketAt) / Double(MSEC_PER_SEC)
+                        let offset = Date(timeIntervalSince1970: seconds).toUTCString()
+                        var retries = 0
                         do {
-                            let assetID = asset.assetID
-                            let lastBucket = spec.lastBucket(now: now)
-                            let syncedTo = initialState?.syncedTo(granularity: spec.granularity) ?? 0
-                            let syncedFrom = initialState?.allSyncedFrom ?? 0
-                            let needsEarlierAllBackfill = spec.granularity == AssetPriceHistory.Granularity.all.rawValue
-                                && (syncedFrom <= 0 || windowStart < syncedFrom)
-                            
-                            let clockRolledBack = syncedTo > lastBucket
-                            let fullWindow = forceRefresh || syncedTo <= 0 || clockRolledBack || syncedTo < windowStart || needsEarlierAllBackfill
-                            let gapStart: Int64 = if fullWindow {
-                                windowStart
-                            } else {
-                                min(
-                                    max(
-                                        windowStart,
-                                        WalletBalanceCalculator.floorToBucket(syncedTo, bucketMilliseconds: spec.bucketMilliseconds) + spec.bucketMilliseconds
-                                    ),
-                                    lastBucket
-                                )
-                            }
-                            let lookback = now - gapStart
-                            let period: PriceHistoryPeriod = if spec.granularity == AssetPriceHistory.Granularity.hourly.rawValue {
-                                .day
-                            } else if fullWindow {
-                                spec.period
-                            } else if lookback <= WalletBalanceCalculator.dayMilliseconds - WalletBalanceCalculator.hourMilliseconds {
-                                .day
-                            } else if lookback <= 7 * WalletBalanceCalculator.dayMilliseconds - WalletBalanceCalculator.sixHourMilliseconds {
-                                .week
-                            } else if lookback <= 30 * WalletBalanceCalculator.dayMilliseconds - WalletBalanceCalculator.dayMilliseconds,
-                                      spec.granularity != AssetPriceHistory.Granularity.hour6.rawValue
-                            {
-                                .month
-                            } else {
-                                spec.period
-                            }
-                            
-                            let quotes: [PriceQuote]
-                            do {
-                                let history = try await RouteAPI.priceHistory(id: assetID, period: period)
-                                quotes = history.prices.compactMap { item in
-                                    guard item.timestamp > 0,
-                                          let decimal = Decimal(string: item.price, locale: .enUSPOSIX),
-                                          decimal > 0
-                                    else {
-                                        return nil
-                                    }
-                                    return PriceQuote(timestampMilliseconds: Int64(item.timestamp), priceUSD: decimal)
-                                }
-                            } catch MixinAPIError.response(.notFound) {
-                                quotes = []
-                            } catch let MixinAPIError.httpTransport(.responseValidationFailed(reason: .unacceptableStatusCode(code))) where code == 404 {
-                                quotes = []
-                            }
-                            
-                            let updated = try AssetPriceHistoryDAO.shared.updateSyncResult(assetID: assetID) { latest in
-                                var clearGranularities: Set<Int> = []
-                                var insertIgnoreItems: [AssetPriceHistory] = []
-                                var upsertItems: [AssetPriceHistory] = []
-                                var pruneCutoffs: [Int: Int64] = [:]
-                                var nextState = latest
-                                
-                                func applyGranularity(_ targetSpec: GranularitySpec, targetWindowStart: Int64, force: Bool) {
-                                    let targetLast = targetSpec.lastBucket(now: now)
-                                    let currentNow = Int64(floor(Date().timeIntervalSince1970 * Double(MSEC_PER_SEC)))
-                                    let currentLast = targetSpec.lastBucket(now: currentNow)
-                                    let previousSynced = nextState.syncedTo(granularity: targetSpec.granularity)
-                                    let targetRolledBack = previousSynced > currentLast
-                                    let targetEarlierAllBackfill = targetSpec.granularity == AssetPriceHistory.Granularity.all.rawValue
-                                        && (nextState.allSyncedFrom <= 0 || targetWindowStart < nextState.allSyncedFrom)
-                                    if !targetRolledBack && previousSynced > targetLast {
-                                        return
-                                    }
-                                    if !force && !targetEarlierAllBackfill && previousSynced == targetLast {
-                                        return
-                                    }
-                                    let targetFull = force || previousSynced <= 0 || targetRolledBack || previousSynced < targetWindowStart || targetEarlierAllBackfill
-                                    let nextBucket = WalletBalanceCalculator.floorToBucket(
-                                        previousSynced,
-                                        bucketMilliseconds: targetSpec.bucketMilliseconds
-                                    ) + targetSpec.bucketMilliseconds
-                                    let targetGapStart = (targetFull || nextBucket > targetLast) ? targetWindowStart : max(targetWindowStart, nextBucket)
-                                    let buckets = Self.buildBuckets(from: targetGapStart, to: targetLast, step: targetSpec.bucketMilliseconds)
-                                    var aligned = WalletBalanceCalculator.alignPricesToBuckets(quotes: quotes, buckets: buckets)
-                                    if aligned.last?.bucketAt != targetLast && !quotes.isEmpty && asset.livePriceUSD > 0 {
-                                        aligned.append((targetLast, asset.livePriceUSD))
-                                    }
-                                    let rows = aligned.map { item in
-                                        AssetPriceHistory(
-                                            assetID: assetID,
-                                            granularity: targetSpec.granularity,
-                                            bucketAt: item.bucketAt,
-                                            priceUSD: WalletBalanceCalculator.plainDecimalString(item.priceUSD),
+                            while true {
+                                try Self.checkPriceSync(userID: userID)
+                                do {
+                                    let tickers = try await AssetAPI.tickers(assetIDs: batch.assetIDs, offset: offset)
+                                    guard tickers.count == batch.assetIDs.count else {
+                                        throw PriceSyncError.unexpectedTickerCount(
+                                            expected: batch.assetIDs.count,
+                                            actual: tickers.count,
                                         )
                                     }
-                                    let shouldClear = force || targetRolledBack || (targetFull && previousSynced > 0)
-                                    if shouldClear {
-                                        clearGranularities.insert(targetSpec.granularity)
-                                        upsertItems.append(contentsOf: rows)
-                                    } else {
-                                        insertIgnoreItems.append(contentsOf: rows)
-                                    }
-                                    if targetSpec.pruneWindow {
-                                        pruneCutoffs[targetSpec.granularity] = targetWindowStart
-                                    }
-                                    let updatedAllSyncedFrom: Int64? = if targetSpec.granularity == AssetPriceHistory.Granularity.all.rawValue {
-                                        if targetFull || nextState.allSyncedFrom <= 0 {
-                                            targetWindowStart
-                                        } else {
-                                            min(nextState.allSyncedFrom, targetWindowStart)
-                                        }
-                                    } else {
-                                        nil
-                                    }
-                                    nextState = nextState.updating(
-                                        granularity: targetSpec.granularity,
-                                        syncedTo: targetLast,
-                                        allSyncedFrom: updatedAllSyncedFrom,
-                                    )
-                                }
-                                
-                                applyGranularity(spec, targetWindowStart: windowStart, force: forceRefresh)
-                                if period == .week && spec.granularity != AssetPriceHistory.Granularity.hourly.rawValue {
-                                    applyGranularity(
-                                        Self.hourlySpec,
-                                        targetWindowStart: Self.hourlySpec.windowStart(lastBucket: Self.hourlySpec.lastBucket(now: now)),
-                                        force: false
-                                    )
-                                }
-                                if period == .year && spec.granularity != AssetPriceHistory.Granularity.daily.rawValue {
-                                    applyGranularity(
-                                        Self.dailySpec,
-                                        targetWindowStart: Self.dailySpec.windowStart(lastBucket: Self.dailySpec.lastBucket(now: now)),
-                                        force: false
-                                    )
-                                }
-                                if clearGranularities.isEmpty,
-                                   upsertItems.isEmpty,
-                                   insertIgnoreItems.isEmpty,
-                                   pruneCutoffs.isEmpty,
-                                   nextState == latest
+                                    return (batch, .success(tickers))
+                                } catch MixinAPIError.response(MixinAPIResponseError.tooManyRequests) where retries < 3,
+                                        MixinAPIError.httpTransport(.responseValidationFailed(reason: .unacceptableStatusCode(429))) where retries < 3
                                 {
-                                    return nil
+                                    try Self.checkPriceSync(userID: userID)
+                                    try await Task.sleep(nanoseconds: NSEC_PER_SEC << retries)
+                                    retries += 1
                                 }
-                                return AssetPriceSyncMutation(
-                                    clearGranularities: clearGranularities,
-                                    insertIgnoreItems: insertIgnoreItems,
-                                    upsertItems: upsertItems,
-                                    pruneCutoffs: pruneCutoffs,
-                                    syncState: nextState,
-                                )
                             }
-                            return .success(updated)
                         } catch {
-                            return .failure(error)
+                            return (batch, .failure(error))
                         }
                     }
+                    inFlight += 1
                 }
-                var collected: [Result<Bool, Error>] = []
-                for await result in group {
-                    collected.append(result)
+                guard let (batch, result) = await group.next() else {
+                    return nil
                 }
-                return collected
-            }
-            for result in chunkResults {
+                inFlight -= 1
                 switch result {
-                case .success(let updated):
-                    if updated {
-                        anyUpdated = true
+                case .success(let tickers):
+                    for (assetID, ticker) in zip(batch.assetIDs, tickers) {
+                        guard let price = Decimal(string: ticker.priceUsd, locale: .enUSPOSIX), price > 0 else {
+                            continue
+                        }
+                        fetched[assetID, default: [:]][batch.bucketAt] = WalletBalanceCalculator.plainDecimalString(price)
                     }
                 case .failure(let error):
-                    if firstError == nil {
-                        firstError = error
+                    if Self.shouldStopPriceSync(after: error) {
+                        group.cancelAll()
+                        return error
                     }
+                    failedAssetIDs.formUnion(batch.assetIDs)
+                    firstError = firstError ?? error
+                }
+                do {
+                    try Self.checkPriceSync(userID: userID)
+                } catch {
+                    group.cancelAll()
+                    return error
                 }
             }
         }
-        
-        if anyUpdated {
-            if let firstError {
-                Logger.general.warn(category: "WalletBalanceHistory", message: "Partial price sync error: \(firstError)")
+        if let stopError {
+            throw stopError
+        }
+        try Self.checkPriceSync(userID: userID)
+        let emptyAssetIDs = pending.map(\.assetID).filter {
+            !failedAssetIDs.contains($0) && fetched[$0] == nil && cached[$0] == nil
+        }
+        let existingIDs = Set(AssetPriceHistoryDAO.shared.pricesSince(
+            assetIDs: emptyAssetIDs,
+            granularity: spec.granularity,
+            fromBucket: 0,
+        ).map(\.assetID))
+        var anyUpdated = false
+        for asset in pending {
+            try Self.checkPriceSync(userID: userID)
+            let assetID = asset.assetID
+            let complete = !failedAssetIDs.contains(assetID)
+            var prices = fetched[assetID] ?? [:]
+            if complete {
+                prices.merge(cached[assetID] ?? [:]) { current, _ in current }
+                if prices[lastBucket] == nil, asset.livePriceUSD > 0, !prices.isEmpty || existingIDs.contains(assetID) {
+                    prices[lastBucket] = WalletBalanceCalculator.plainDecimalString(asset.livePriceUSD)
+                }
+            } else if prices.isEmpty {
+                continue
             }
-            return true
+            let rows = prices.map { bucket, price in
+                AssetPriceHistory(assetID: assetID, granularity: spec.granularity, bucketAt: bucket, priceUSD: price)
+            }
+            do {
+                let updated = try AssetPriceHistoryDAO.shared.updateSyncResult(assetID: assetID) { latest in
+                    let previous = latest.syncedTo(granularity: spec.granularity)
+                    let current = Int64(floor(Date().timeIntervalSince1970 * Double(MSEC_PER_SEC)))
+                    let rolledBack = previous > spec.lastBucket(now: current)
+                    let earlier = !spec.pruneWindow && (latest.allSyncedFrom <= 0 || windowStart < latest.allSyncedFrom)
+                    if !rolledBack && previous > lastBucket {
+                        return nil
+                    }
+                    if !forceRefresh && !earlier && previous == lastBucket {
+                        return nil
+                    }
+                    let clear = complete && (forceRefresh || rolledBack || (previous > 0 && previous < windowStart))
+                    let allSyncedFrom: Int64? = if spec.pruneWindow {
+                        nil
+                    } else if clear || latest.allSyncedFrom <= 0 {
+                        windowStart
+                    } else {
+                        min(latest.allSyncedFrom, windowStart)
+                    }
+                    let next = complete ? latest.updating(
+                        granularity: spec.granularity,
+                        syncedTo: lastBucket,
+                        allSyncedFrom: allSyncedFrom,
+                    ) : latest
+                    return AssetPriceSyncMutation(
+                        clearGranularities: clear ? [spec.granularity] : [],
+                        insertIgnoreItems: clear ? [] : rows,
+                        upsertItems: clear ? rows : [],
+                        pruneCutoffs: complete && spec.pruneWindow ? [spec.granularity: windowStart] : [:],
+                        syncState: next,
+                    )
+                }
+                anyUpdated = anyUpdated || updated
+            } catch {
+                firstError = firstError ?? error
+            }
         }
+
         if let firstError {
-            throw firstError
+            guard anyUpdated else {
+                throw firstError
+            }
+            Logger.general.warn(category: "WalletBalanceHistory", message: "Partial price sync error: \(firstError)")
         }
-        return false
+        return anyUpdated
     }
-    
+
+    static func shouldStopPriceSync(after error: Error) -> Bool {
+        switch error {
+        case is CancellationError,
+             MixinAPIError.response(MixinAPIResponseError.unauthorized),
+             MixinAPIError.httpTransport(.responseValidationFailed(reason: .unacceptableStatusCode(401))):
+            true
+        default:
+            false
+        }
+    }
+
+    private static func checkPriceSync(userID: String) throws(CancellationError) {
+        guard !Task.isCancelled,
+              !MixinService.isStopProcessMessages,
+              LoginManager.shared.isLoggedIn,
+              LoginManager.shared.account?.userID == userID
+        else {
+            throw CancellationError()
+        }
+    }
+
+    private static func sampledIndices(count: Int, limit: Int) -> [Int] {
+        guard count > limit else {
+            return Array(0..<count)
+        }
+        return (0..<limit).map { $0 * (count - 1) / (limit - 1) }
+    }
+
     private static func buildBuckets(from startBucket: Int64, to endBucket: Int64, step: Int64) -> [Int64] {
         guard startBucket <= endBucket, step > 0 else {
             return []
@@ -539,15 +553,7 @@ final class WalletBalanceHistoryRepository {
            spec.maxBuckets >= 2,
            fullValues.count == fullTimestamps.count
         {
-            let lastHistoricalIndex = fullHistorical.count - 1
-            var sampledIndices: [Int] = []
-            var seen: Set<Int> = []
-            for i in 0..<spec.maxBuckets {
-                let idx = i * lastHistoricalIndex / (spec.maxBuckets - 1)
-                if seen.insert(idx).inserted {
-                    sampledIndices.append(idx)
-                }
-            }
+            var sampledIndices = Self.sampledIndices(count: fullHistorical.count, limit: spec.maxBuckets)
             sampledIndices.append(fullTimestamps.count - 1)
             return (
                 sampledIndices.map { fullValues[$0] },

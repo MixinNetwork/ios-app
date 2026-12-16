@@ -10,8 +10,7 @@ final class SyncPrivacyBalancePriceHistoryJob: AsynchronousJob, @unchecked Senda
     
     static let didFinishNotification = Notification.Name("one.mixin.messenger.SyncPrivacyBalancePriceHistoryJob.DidFinish")
     
-    // Week populates day and year populates month on initial sync; day/month remain for incremental bucket updates.
-    private static let preSyncRanges: [BalanceHistoryRange] = [.week, .day, .year, .month, .all]
+    private static let preSyncRanges: [BalanceHistoryRange] = [.day, .week, .month, .year, .all]
     private static let preSyncAllJobID = "sync-privacy-balance-prices-all"
     
     private let ranges: [BalanceHistoryRange]
@@ -92,6 +91,7 @@ final class SyncPrivacyBalancePriceHistoryJob: AsynchronousJob, @unchecked Senda
                     break
                 }
                 var didUpdate = false
+                var shouldStop = false
                 do {
                     didUpdate = try await WalletBalanceHistoryRepository.shared.syncMissingPrivacyPricesIfNeeded(
                         userID: userID,
@@ -99,6 +99,7 @@ final class SyncPrivacyBalancePriceHistoryJob: AsynchronousJob, @unchecked Senda
                         forceRefresh: forceRefresh,
                     )
                 } catch {
+                    shouldStop = WalletBalanceHistoryRepository.shouldStopPriceSync(after: error)
                     Logger.general.warn(category: "SyncPrivacyBalancePrices", message: "Range \(range.rawValue) failed: \(error)")
                 }
                 NotificationCenter.default.post(
@@ -109,6 +110,9 @@ final class SyncPrivacyBalancePriceHistoryJob: AsynchronousJob, @unchecked Senda
                         UserInfoKey.didUpdate: didUpdate,
                     ]
                 )
+                if shouldStop {
+                    break
+                }
             }
         }
         return true

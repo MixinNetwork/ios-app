@@ -32,6 +32,52 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
     private static let sqliteBindChunkSize = 500
     private static let syncStateKeyPrefix = "asset_price_sync_state:"
     
+    private let cacheVersionLock = NSLock()
+    private weak var checkedDatabase: UserDatabase?
+
+    public func ensureCacheVersion() throws {
+        try cacheVersionLock.withLock {
+            guard let database = UserDatabase.current else {
+                throw CancellationError()
+            }
+            guard checkedDatabase !== database else {
+                return
+            }
+            try database.writeAndReturnError { db in
+                let key = "asset_price_cache_version"
+                guard try Property.fetchOne(db, key: key)?.value != "2" else {
+                    return
+                }
+                try db.execute(sql: """
+                    DELETE FROM properties
+                    WHERE key GLOB 'asset_prices:*'
+                       OR key GLOB 'asset_price_sync_state:*'
+                       OR key GLOB 'privacy_balance_delta:*'
+                       OR key GLOB 'privacy_balance_sync_state:*'
+                    """)
+                try Property(key: key, value: "2", updatedAt: Date().toUTCString()).save(db)
+            }
+            checkedDatabase = database
+        }
+    }
+
+    public func cachedPrices(assetIDs: [String], buckets: Set<Int64>) -> [String: [Int64: String]] {
+        guard !assetIDs.isEmpty, let firstBucket = buckets.min() else {
+            return [:]
+        }
+        var cached: [String: [Int64: String]] = [:]
+        for granularity in AssetPriceHistory.Granularity.allCases {
+            let prices = pricesSince(assetIDs: assetIDs, granularity: granularity.rawValue, fromBucket: firstBucket)
+            for price in prices where buckets.contains(price.bucketAt) && cached[price.assetID]?[price.bucketAt] == nil {
+                guard let value = Decimal(string: price.priceUSD, locale: .enUSPOSIX), value > 0 else {
+                    continue
+                }
+                cached[price.assetID, default: [:]][price.bucketAt] = price.priceUSD
+            }
+        }
+        return cached
+    }
+
     public func syncStates(assetIDs: [String]) -> [AssetPriceSyncState] {
         properties(keys: assetIDs.map(Self.syncStateKey(assetID:))).compactMap(Self.decodeSyncState(property:))
     }

@@ -262,14 +262,20 @@ public final class Web3Database: Database {
             guard !addresses.isEmpty else {
                 return
             }
-            let sql = """
-            SELECT chain_id, receivers, transaction_at
-            FROM transactions
-            WHERE transaction_type = 'transfer_out' AND status = 'success' AND receivers IS NOT NULL
+            let query: GRDB.SQL = """
+            SELECT t.chain_id, t.receivers, t.transaction_at
+            FROM transactions t
+                JOIN addresses a ON a.chain_id = t.chain_id
+                    AND a.destination = t.address COLLATE NOCASE
+                    AND (a.destination = t.address OR t.chain_id IN \(Array(ChainID.evmChainIDs)))
+                JOIN wallets w ON w.wallet_id = a.wallet_id
+            WHERE w.category <> \(Web3Wallet.Category.watchAddress.rawValue)
+                AND t.transaction_type = 'transfer_out' AND t.status = 'success' AND t.receivers IS NOT NULL
             """
             let addressKeys = Set(addresses.map(Address.MatchKey.init))
             var latest: [Address.MatchKey: Date] = [:]
-            let rows = try Row.fetchCursor(db, sql: sql)
+            let (sql, arguments) = try query.build(db)
+            let rows = try Row.fetchCursor(db, sql: sql, arguments: arguments)
             while let row = try rows.next() {
                 let data: Data = row["receivers"]
                 let timestamp: String = row["transaction_at"]

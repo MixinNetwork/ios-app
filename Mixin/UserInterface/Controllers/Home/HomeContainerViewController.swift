@@ -181,6 +181,12 @@ final class HomeContainerViewController: UIViewController {
         present(qrCode, animated: true)
     }
     
+    func presentReferralInput(code: String?) {
+        let input = InputReferralCodeViewController(code: code, source: .manualSelection)
+        present(input, animated: true)
+        reporter.report(event: .referralStart, tags: ["source": "url"])
+    }
+    
     @objc private func applicationDidBecomeActive(_ sender: Notification) {
         initializeFTSIfNeeded()
         refreshExternalSchemesIfNeeded()

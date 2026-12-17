@@ -160,9 +160,7 @@ class UrlWindow {
                 }
                 return true
             case let .referral(code):
-                let input = InputReferralCodeViewController(code: code, source: .manualSelection)
-                UIApplication.shared.homeContainerViewController?.present(input, animated: true)
-                reporter.report(event: .referralStart, tags: ["source": "url"])
+                UIApplication.shared.homeContainerViewController?.presentReferralInput(code: code)
                 return true
             }
         } else if let mixinURL = MixinURL(url: url) {
@@ -253,7 +251,7 @@ class UrlWindow {
                 return true
             }
         } else {
-            return false
+            return AppsFlyerService.shared.handleURL(url)
         }
     }
     
@@ -889,6 +887,9 @@ class UrlWindow {
     
     class func checkExternalScheme(url: String) -> Bool {
         guard let url = URL(string: url), let host = url.host else {
+            return false
+        }
+        if AppsFlyerService.shared.isOneLink(url) {
             return false
         }
         let externalSchemeHosts = AppGroupUserDefaults.User.externalSchemes

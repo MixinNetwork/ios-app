@@ -842,11 +842,9 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             
             let headerChange: WalletBalanceChange?
             if pnlPoints.indices.contains(index) {
-                let point = pnlPoints[index]
-                let basis = point.basisUSD > 0 ? point.basisUSD : valuePoints.first?.valueUSD
                 headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
-                    change: point.valueUSD,
-                    openingValue: basis,
+                    change: pnlPoints[index].valueUSD,
+                    openingValue: valuePoints.first?.valueUSD,
                 )
             } else {
                 headerChange = nil

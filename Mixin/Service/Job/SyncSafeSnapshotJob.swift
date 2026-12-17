@@ -36,7 +36,7 @@ final class SyncSafeSnapshotJob: BaseJob {
                 result = SafeAPI.snapshots(offset: offset, limit: limit)
             }
         }
-        let missingAssetIDs = AddressDAO.shared.missingWithdrawalAssetIDsBeforeCutoff()
+        let missingAssetIDs = AddressDAO.shared.missingWithdrawalAssetIDs()
         if !missingAssetIDs.isEmpty {
             switch SafeAPI.assets(ids: missingAssetIDs) {
             case let .success(tokens):

@@ -158,24 +158,13 @@ public final class AddressDAO: UserDatabaseDAO {
         }
     }
     
-    public func missingWithdrawalAssetIDsBeforeCutoff() -> [String] {
+    public func missingWithdrawalAssetIDs() -> [String] {
         try! db.read { db in
-            let cutoffString = try String.fetchOne(
-                db,
-                sql: "SELECT value FROM properties WHERE key = ?",
-                arguments: [PropertiesDAO.Key.addressLastUsedCutoff.rawValue]
-            )
-            guard
-                let cutoffString,
-                let cutoff = Self.parseISO8601Date(cutoffString),
-                try Address.fetchCount(db) > 0
-            else {
+            guard try Address.fetchCount(db) > 0 else {
                 return []
             }
-            // Keep the text index usable even for timestamps with an RFC 3339 offset.
-            let cutoffUpperBound = cutoff.addingTimeInterval(24 * 60 * 60).toUTCString()
             let query: GRDB.SQL = """
-            SELECT s.asset_id, s.created_at, s.type, s.withdrawal, rt.receiver_id
+            SELECT s.asset_id, s.type, s.withdrawal, rt.receiver_id
             FROM safe_snapshots s
                 LEFT JOIN tokens t ON s.asset_id = t.asset_id
                 LEFT JOIN raw_transactions rt
@@ -185,7 +174,6 @@ public final class AddressDAO: UserDatabaseDAO {
                     AND rt.state = \(RawTransaction.State.signed.rawValue)
             WHERE s.type IN \(Self.withdrawalSnapshotTypes)
                 AND s.withdrawal IS NOT NULL
-                AND s.created_at < \(cutoffUpperBound)
                 AND t.asset_id IS NULL
             """
             let (sql, arguments) = try query.build(db)
@@ -196,11 +184,7 @@ public final class AddressDAO: UserDatabaseDAO {
                 if assetIDs.contains(assetID) {
                     continue
                 }
-                guard
-                    Self.withdrawalReceiver(from: row) != nil,
-                    let createdAt = Self.parseISO8601Date(row["created_at"]),
-                    createdAt < cutoff
-                else {
+                guard Self.withdrawalReceiver(from: row) != nil else {
                     continue
                 }
                 assetIDs.insert(assetID)
@@ -357,10 +341,6 @@ public final class AddressDAO: UserDatabaseDAO {
         }
     }
     
-    private static func parseISO8601Date(_ string: String) -> Date? {
-        DateFormatter.iso8601Full.date(from: string) ?? (try? Date(string, strategy: .iso8601))
-    }
-
     private static func withdrawalReceiver(from row: Row) -> String? {
         struct Withdrawal: Decodable {
 
@@ -382,24 +362,13 @@ public final class AddressDAO: UserDatabaseDAO {
         return receiver
     }
     
-    // Privacy wallet withdrawals before the cutoff are history synced from server,
-    // later ones are recorded by `markAddressUsed` or `markWithdrawalAddressesUsed` when sent from this device.
     // Idempotent and only increases, so addresses, snapshots, and tokens may arrive in any order.
     private static func lastUsedDates(
         for addresses: [Address],
         withdrawalCondition: GRDB.SQL?,
         db: GRDB.Database,
     ) throws -> [String: Date] {
-        let cutoffString = try String.fetchOne(
-            db,
-            sql: "SELECT value FROM properties WHERE key = ?",
-            arguments: [PropertiesDAO.Key.addressLastUsedCutoff.rawValue]
-        )
-        guard
-            !addresses.isEmpty,
-            let cutoffString,
-            let cutoff = parseISO8601Date(cutoffString)
-        else {
+        guard !addresses.isEmpty else {
             return [:]
         }
         var chainIDs: Set<String> = []
@@ -424,8 +393,6 @@ public final class AddressDAO: UserDatabaseDAO {
                 nonEVMLookup[address.chainId, default: [:]][full, default: []].append(address.addressId)
             }
         }
-        // Keep the text index usable even for timestamps with an RFC 3339 offset.
-        let cutoffUpperBound = cutoff.addingTimeInterval(24 * 60 * 60).toUTCString()
         var query: GRDB.SQL = """
         SELECT s.created_at, t.chain_id AS token_chain_id, s.type, s.withdrawal, rt.receiver_id
         FROM safe_snapshots s
@@ -437,7 +404,6 @@ public final class AddressDAO: UserDatabaseDAO {
                 AND rt.state = \(RawTransaction.State.signed.rawValue)
         WHERE s.type IN \(withdrawalSnapshotTypes)
             AND s.withdrawal IS NOT NULL
-            AND s.created_at < \(cutoffUpperBound)
             AND t.chain_id IN \(Array(chainIDs))
         """
         if let withdrawalCondition {
@@ -467,10 +433,13 @@ public final class AddressDAO: UserDatabaseDAO {
             } else if let matched = nonEVMLookup[chainID]?[receiver] {
                 matchedAddressIDs.append(contentsOf: matched)
             }
+            guard !matchedAddressIDs.isEmpty else {
+                continue
+            }
+            let createdAtString: String = row["created_at"]
             guard
-                !matchedAddressIDs.isEmpty,
-                let createdAt = parseISO8601Date(row["created_at"]),
-                createdAt < cutoff
+                let createdAt = DateFormatter.iso8601Full.date(from: createdAtString)
+                    ?? (try? Date(createdAtString, strategy: .iso8601))
             else {
                 continue
             }

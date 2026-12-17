@@ -16,7 +16,6 @@ public final class PropertiesDAO: UserDatabaseDAO {
         case earnProducts       = "earn_products"
         case walletBanners      = "wallet_banners"
         case walletRecentSearches = "wallet_recent_searches"
-        case addressLastUsedCutoff = "address_last_used_cutoff"
     }
     
     public enum Change {

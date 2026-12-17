@@ -214,7 +214,7 @@ final class AddressBookViewController: UIViewController {
                     supportedChainIDs: AddressBookNetwork.currentWalletChainIDs(),
                 ).map(\.chainID)
             }
-            let missingAssetIDs = AddressDAO.shared.missingWithdrawalAssetIDsBeforeCutoff()
+            let missingAssetIDs = AddressDAO.shared.missingWithdrawalAssetIDs()
             if !missingAssetIDs.isEmpty {
                 switch SafeAPI.assets(ids: missingAssetIDs) {
                 case let .success(tokens):

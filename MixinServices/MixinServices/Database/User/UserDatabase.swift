@@ -1048,13 +1048,6 @@ public final class UserDatabase: Database {
             if !columns.contains("last_used_at") {
                 try db.execute(sql: "ALTER TABLE `addresses` ADD COLUMN `last_used_at` TEXT")
             }
-            // Privacy wallet withdrawals before the cutoff are backfilled from synced snapshots,
-            // later ones are recorded only when sent from this device.
-            let now = Date().toUTCString()
-            try db.execute(
-                sql: "INSERT OR IGNORE INTO properties (key, value, updated_at) VALUES (?, ?, ?)",
-                arguments: [PropertiesDAO.Key.addressLastUsedCutoff.rawValue, now, now]
-            )
             try AddressDAO.backfillLastUsedAt(db: db)
         }
         

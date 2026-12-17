@@ -352,6 +352,12 @@ struct WithdrawPaymentOperation {
         }
         Logger.general.info(category: "Withdraw", message: "Will sign raw txs")
         RawTransactionDAO.shared.signRawTransactions(requestIDs: broadcastRequestIDs)
+        AddressDAO.shared.markAddressUsed(
+            chainID: withdrawalToken.chainID,
+            destination: address.destination,
+            tag: address.tag,
+            usedAt: Date(),
+        )
         NotificationCenter.default.post(onMainThread: dismissSearchNotification, object: nil)
         Logger.general.info(category: "Withdraw", message: "RawTx signed")
         if let addressID {

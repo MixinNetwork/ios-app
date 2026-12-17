@@ -130,21 +130,12 @@ class Web3TransferOperation {
     @MainActor
     final func updateState(_ newState: State) {
         // Success is terminal, including when an earlier fee request finishes late.
-        switch (state, newState) {
-        case (.success, _):
+        switch state {
+        case .success:
             return
-        case (_, .success):
-            state = newState
-            transferDidSucceed()
         default:
             state = newState
         }
-    }
-    
-    // Called once when the transaction is sent
-    @MainActor
-    func transferDidSucceed() {
-        
     }
     
     @MainActor

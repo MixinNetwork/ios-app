@@ -566,26 +566,11 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
     }
     
     override func respond(signature: String, transactionHash: String?) async throws {
-        
+        payment.markAddressUsed()
     }
     
     override func reject() {
         
-    }
-    
-    @MainActor
-    override func transferDidSucceed() {
-        let chainID = payment.chain.chainID
-        let destination = payment.toAddress
-        let usedAt = Date()
-        DispatchQueue.global().async {
-            AddressDAO.shared.markAddressUsed(
-                chainID: chainID,
-                destination: destination,
-                tag: "",
-                usedAt: usedAt,
-            )
-        }
     }
     
     @MainActor func load(

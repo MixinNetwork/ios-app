@@ -24,12 +24,15 @@ class BitcoinTransferOperation: Web3TransferOperation {
     @MainActor
     fileprivate var spendingOutputs: [Web3Output]?
     
+    private let markAddressUsed: Bool
+    
     fileprivate init(
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         toAddress: String,
         simulationDisplay: SimulationDisplay,
         isFeeWaived: Bool,
+        markAddressUsed: Bool,
         sendAmount: Decimal,
     ) throws {
         let token = Web3TokenDAO.shared.token(
@@ -41,6 +44,7 @@ class BitcoinTransferOperation: Web3TransferOperation {
         }
         self.token = token
         self.sendAmount = sendAmount
+        self.markAddressUsed = markAddressUsed
         super.init(
             wallet: wallet,
             fromAddress: fromAddress,
@@ -106,6 +110,14 @@ class BitcoinTransferOperation: Web3TransferOperation {
                 .replacingNonce(with: feeRate)
             let hash = rawTransaction.hash
             Logger.web3.info(category: "BTCTransfer", message: "Tx sent, hash: \(hash)")
+            if markAddressUsed {
+                AddressDAO.shared.markAddressUsed(
+                    chainID: chain.chainID,
+                    destination: toAddress,
+                    tag: "",
+                    usedAt: Date(),
+                )
+            }
             let pendingTransaction = Web3Transaction(
                 rawTransaction: rawTransaction,
                 fee: fee,
@@ -175,6 +187,7 @@ final class BitcoinTransferToAddressOperation: BitcoinTransferOperation {
             toAddress: payment.toAddress,
             simulationDisplay: .byLocal(simulation),
             isFeeWaived: isFeeWaived,
+            markAddressUsed: true,
             sendAmount: decimalAmount,
         )
     }
@@ -204,21 +217,6 @@ final class BitcoinTransferToAddressOperation: BitcoinTransferOperation {
             }
         }
         return fee
-    }
-    
-    @MainActor
-    override func transferDidSucceed() {
-        let chainID = payment.chain.chainID
-        let destination = payment.toAddress
-        let usedAt = Date()
-        DispatchQueue.global().async {
-            AddressDAO.shared.markAddressUsed(
-                chainID: chainID,
-                destination: destination,
-                tag: "",
-                usedAt: usedAt,
-            )
-        }
     }
     
 }
@@ -292,6 +290,7 @@ class BitcoinRBFOperation: BitcoinTransferOperation {
             toAddress: newToAddress,
             simulationDisplay: .hidden,
             isFeeWaived: false,
+            markAddressUsed: false,
             sendAmount: newSendAmount,
         )
     }

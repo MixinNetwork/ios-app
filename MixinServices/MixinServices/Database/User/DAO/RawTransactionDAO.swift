@@ -29,7 +29,6 @@ public final class RawTransactionDAO: UserDatabaseDAO {
         guard !ids.isEmpty else {
             return
         }
-        let now = Date()
         db.write { db in
             let query: GRDB.SQL = """
             UPDATE raw_transactions
@@ -38,7 +37,6 @@ public final class RawTransactionDAO: UserDatabaseDAO {
             """
             let (sql, arguments) = try query.build(db)
             try db.execute(sql: sql, arguments: arguments)
-            try AddressDAO.shared.markWithdrawalAddressesUsed(requestIDs: ids, usedAt: now, db: db)
         }
     }
     

@@ -259,51 +259,29 @@ public final class TokenDAO: UserDatabaseDAO {
         guard !assets.isEmpty else {
             return
         }
-        var newAssetIDs: [String] = []
-        let didWrite = db.write { db in
-            let existingIDs = try String.fetchSet(db, sql: "SELECT asset_id FROM tokens")
-            newAssetIDs = Array(Set(assets.map(\.assetID)).subtracting(existingIDs))
-            try assets.save(db)
-            db.afterNextTransaction { _ in
-                let center = NotificationCenter.default
-                if assets.count == 1 {
-                    center.post(onMainThread: Self.tokensDidChangeNotification,
-                                object: self,
-                                userInfo: [Self.UserInfoKey.assetId: assets[0].assetID])
-                } else {
-                    center.post(onMainThread: Self.tokensDidChangeNotification,
-                                object: nil)
-                }
-                completion?()
+        db.save(assets) { _ in
+            let center = NotificationCenter.default
+            if assets.count == 1 {
+                center.post(onMainThread: Self.tokensDidChangeNotification,
+                            object: self,
+                            userInfo: [Self.UserInfoKey.assetId: assets[0].assetID])
+            } else {
+                center.post(onMainThread: Self.tokensDidChangeNotification,
+                            object: nil)
             }
-        }
-        if didWrite && !newAssetIDs.isEmpty {
-            AddressDAO.shared.backfillLastUsedAt(assetIDs: newAssetIDs)
+            completion?()
         }
     }
     
     public func save(token: MixinToken) {
-        var isNew = false
-        let didWrite = db.write { db in
-            isNew = try !token.exists(db)
-            try token.save(db)
-        }
-        if didWrite && isNew {
-            AddressDAO.shared.backfillLastUsedAt(assetIDs: [token.assetID])
-        }
+        db.save(token)
     }
     
     public func saveAndFetch(token: MixinToken) -> MixinTokenItem? {
-        var isNew = false
-        let item = try! db.writeAndReturnError { db in
-            isNew = try !token.exists(db)
+        try! db.writeAndReturnError { db in
             try token.save(db)
             return try MixinTokenItem.fetchOne(db, sql: SQL.selectWithAssetID, arguments: [token.assetID])
         }
-        if isNew {
-            AddressDAO.shared.backfillLastUsedAt(assetIDs: [token.assetID])
-        }
-        return item
     }
     
 }

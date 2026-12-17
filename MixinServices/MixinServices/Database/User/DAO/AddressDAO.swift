@@ -106,11 +106,10 @@ public final class AddressDAO: UserDatabaseDAO {
             }
             if let dates, !dates.isEmpty {
                 db.write { db in
-                    for (addressID, date) in dates {
+                    for (addressID, usedAt) in dates {
                         guard let address = addressesNeedingBackfillByID[addressID] else {
                             continue
                         }
-                        let usedAt = date.toUTCString()
                         try db.execute(
                             sql: """
                             UPDATE addresses
@@ -193,44 +192,32 @@ public final class AddressDAO: UserDatabaseDAO {
         }
     }
     
-    public func backfillLastUsedAt(withdrawalSnapshotIDs ids: [String], db: GRDB.Database) throws {
-        guard !ids.isEmpty else {
+    public static func backfillLastUsedAt(scope: BackfillScope, db: GRDB.Database) throws {
+        guard !scope.isEmpty else {
             return
         }
         let addresses = try Address.fetchAll(db)
-        let dates = try Self.lastUsedDates(
+        let dates = try lastUsedDates(
             for: addresses,
-            withdrawalCondition: "s.snapshot_id IN \(ids)",
+            withdrawalCondition: scope.withdrawalCondition,
             db: db
         )
-        if try Self.apply(lastUsedDates: dates, db: db) {
+        if try apply(lastUsedDates: dates, db: db) {
             db.afterNextTransaction { _ in
-                NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: self)
+                NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: nil)
             }
         }
     }
     
-    public func deleteAddress(addressId: String) {
-        db.delete(Address.self, where: Address.column(of: .addressId) == addressId) { _ in
-            NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: self)
-        }
-    }
-    
-    static func backfillLastUsedAt(db: GRDB.Database) throws {
-        let addresses = try Address.fetchAll(db)
-        let dates = try lastUsedDates(for: addresses, withdrawalCondition: nil, db: db)
-        _ = try apply(lastUsedDates: dates, db: db)
-    }
-    
-    func backfillLastUsedAt(assetIDs: [String]) {
-        guard !assetIDs.isEmpty else {
+    public func backfillLastUsedAt(scope: BackfillScope) {
+        guard !scope.isEmpty else {
             return
         }
         let dates = try? db.read { db in
             let addresses = try Address.fetchAll(db)
             return try Self.lastUsedDates(
                 for: addresses,
-                withdrawalCondition: "s.asset_id IN \(assetIDs)",
+                withdrawalCondition: scope.withdrawalCondition,
                 db: db
             )
         }
@@ -243,6 +230,12 @@ public final class AddressDAO: UserDatabaseDAO {
                     NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: self)
                 }
             }
+        }
+    }
+    
+    public func deleteAddress(addressId: String) {
+        db.delete(Address.self, where: Address.column(of: .addressId) == addressId) { _ in
+            NotificationCenter.default.post(onMainThread: Self.addressDidChangeNotification, object: self)
         }
     }
     
@@ -367,16 +360,20 @@ public final class AddressDAO: UserDatabaseDAO {
         for addresses: [Address],
         withdrawalCondition: GRDB.SQL?,
         db: GRDB.Database,
-    ) throws -> [String: Date] {
+    ) throws -> [String: String] {
         guard !addresses.isEmpty else {
             return [:]
         }
         var chainIDs: Set<String> = []
+        var existingLastUsedAt: [String: String] = [:]
         var nonEVMLookup: [String: [String: [String]]] = [:]
         var evmUntaggedLookup: [String: [String: [String]]] = [:]
         var evmTaggedAddresses: [String: [(addressID: String, lowercasedDestination: String, tagSuffix: String)]] = [:]
         for address in addresses {
             chainIDs.insert(address.chainId)
+            if let lastUsedAt = address.lastUsedAt {
+                existingLastUsedAt[address.addressId] = lastUsedAt
+            }
             if ChainID.evmChainIDs.contains(address.chainId) {
                 let lowercasedDestination = address.destination.lowercased()
                 if address.tag.isEmpty {
@@ -447,13 +444,20 @@ public final class AddressDAO: UserDatabaseDAO {
                 lastUsedDates[addressID] = createdAt
             }
         }
-        return lastUsedDates
-    }
-    
-    private static func apply(lastUsedDates: [String: Date], db: GRDB.Database) throws -> Bool {
-        var isChanged = false
+        var pendingDates: [String: String] = [:]
         for (addressID, date) in lastUsedDates {
             let usedAt = date.toUTCString()
+            if let existing = existingLastUsedAt[addressID], existing >= usedAt {
+                continue
+            }
+            pendingDates[addressID] = usedAt
+        }
+        return pendingDates
+    }
+    
+    private static func apply(lastUsedDates: [String: String], db: GRDB.Database) throws -> Bool {
+        var isChanged = false
+        for (addressID, usedAt) in lastUsedDates {
             try db.execute(
                 sql: "UPDATE addresses SET last_used_at = ? WHERE address_id = ? AND (last_used_at IS NULL OR last_used_at < ?)",
                 arguments: [usedAt, addressID, usedAt]
@@ -461,6 +465,38 @@ public final class AddressDAO: UserDatabaseDAO {
             isChanged = isChanged || db.changesCount > 0
         }
         return isChanged
+    }
+    
+}
+
+extension AddressDAO {
+    
+    public enum BackfillScope {
+        
+        case all
+        case withdrawalSnapshots([String])
+        case assets([String])
+        
+        fileprivate var isEmpty: Bool {
+            switch self {
+            case .all:
+                false
+            case let .withdrawalSnapshots(ids), let .assets(ids):
+                ids.isEmpty
+            }
+        }
+        
+        fileprivate var withdrawalCondition: GRDB.SQL? {
+            switch self {
+            case .all:
+                nil
+            case let .withdrawalSnapshots(ids):
+                "s.snapshot_id IN \(ids)"
+            case let .assets(ids):
+                "s.asset_id IN \(ids)"
+            }
+        }
+        
     }
     
 }

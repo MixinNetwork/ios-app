@@ -223,6 +223,7 @@ final class AddressBookViewController: UIViewController {
                     Logger.general.error(category: "AddressBook", message: "Failed to sync withdrawal tokens: \(error)")
                 }
             }
+            AddressDAO.shared.backfillLastUsedAt(scope: .all)
             for chainID in syncingChainIDs {
                 AddressAPI.addresses(chainID: chainID) { result in
                     guard case let .success(addresses) = result else {

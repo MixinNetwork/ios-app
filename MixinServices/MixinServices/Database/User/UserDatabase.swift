@@ -1048,7 +1048,7 @@ public final class UserDatabase: Database {
             if !columns.contains("last_used_at") {
                 try db.execute(sql: "ALTER TABLE `addresses` ADD COLUMN `last_used_at` TEXT")
             }
-            try AddressDAO.backfillLastUsedAt(db: db)
+            try AddressDAO.backfillLastUsedAt(scope: .all, db: db)
         }
         
         return migrator

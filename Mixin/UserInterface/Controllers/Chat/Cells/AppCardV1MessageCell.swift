@@ -20,7 +20,7 @@ final class AppCardV1MessageCell: DetailInfoMessageCell {
         super.prepare()
         messageContentView.addSubview(cardContentView)
         cardContentView.snp.makeConstraints { make in
-            make.top.equalTo(backgroundImageView.snp.top).offset(1)
+            make.top.equalTo(backgroundImageView.snp.top).offset(AppCardV1MessageViewModel.contentTopOffset)
         }
         contentLeadingConstraint = cardContentView.leadingAnchor
             .constraint(equalTo: backgroundImageView.leadingAnchor)
@@ -119,9 +119,70 @@ extension AppCardV1MessageCell {
     
     class CardContentView: UIStackView {
         
+        struct LayoutMetrics {
+            let height: CGFloat
+            let lastTextLineWidth: CGFloat?
+        }
+        
+        static let labelLayoutMargins = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        
+        private static let coverBottomSpacing: CGFloat = 10
+        private static let otherSpacing: CGFloat = 8
+        private static let descriptionLineSpacing: CGFloat = 3
+        
         private var coverImageView: SDAnimatedImageView?
-        private var titleLabel: UILabel?
+        private var titleContainerView: UIStackView?
+        private var titleLabel: TextLabel?
+        private var descriptionContainerView: UIStackView?
         private(set) var descriptionLabel: TextLabel?
+        
+        static func layoutMetrics(for content: AppCardData.V1Content, width: CGFloat) -> LayoutMetrics {
+            let hasCover = content.cover != nil
+            let hasTitle = !(content.title?.isEmpty ?? true)
+            let hasDescription = !(content.description?.isEmpty ?? true)
+            let labelFittingSize = CGSize(
+                width: width - labelLayoutMargins.horizontal,
+                height: UIView.layoutFittingExpandedSize.height
+            )
+            
+            var height: CGFloat = 0
+            var lastTextLineWidth: CGFloat?
+            if !hasCover && (hasTitle || hasDescription) {
+                height += otherSpacing
+            }
+            if let cover = content.cover {
+                let ratio = cover.ratio.isFinite && cover.ratio > 0 ? cover.ratio : 1
+                height += ceil(width / ratio)
+                if hasTitle || hasDescription {
+                    height += coverBottomSpacing
+                }
+            }
+            if let title = content.title, !title.isEmpty {
+                let titleMetrics = TextLabel.layoutMetrics(
+                    text: title,
+                    font: MessageFontSet.appCardV1Title.scaled,
+                    textAlignment: .left,
+                    fittingSize: labelFittingSize
+                )
+                height += titleMetrics.size.height
+                lastTextLineWidth = titleMetrics.lastLineWidth
+                if hasDescription {
+                    height += otherSpacing
+                }
+            }
+            if let description = content.description, !description.isEmpty {
+                let descriptionMetrics = TextLabel.layoutMetrics(
+                    text: description,
+                    font: MessageFontSet.cardSubtitle.scaled,
+                    textAlignment: .left,
+                    lineSpacing: descriptionLineSpacing,
+                    fittingSize: labelFittingSize
+                )
+                height += descriptionMetrics.size.height
+                lastTextLineWidth = descriptionMetrics.lastLineWidth
+            }
+            return LayoutMetrics(height: height, lastTextLineWidth: lastTextLineWidth)
+        }
         
         init() {
             super.init(frame: .zero)
@@ -151,7 +212,7 @@ extension AppCardV1MessageCell {
                     imageView.layer.cornerRadius = 5
                     imageView.contentMode = .scaleAspectFill
                     insertArrangedSubview(imageView, at: 0)
-                    setCustomSpacing(AppCardV1MessageViewModel.coverBottomSpacing, after: imageView)
+                    setCustomSpacing(Self.coverBottomSpacing, after: imageView)
                     self.coverImageView = imageView
                 }
                 let ratio = cover.ratio.isFinite && cover.ratio > 0 ? cover.ratio : 1
@@ -172,63 +233,67 @@ extension AppCardV1MessageCell {
             
             let hasTitle: Bool
             if let title = content.title, !title.isEmpty {
-                let titleLabel: UILabel
-                if let label = self.titleLabel {
-                    label.isHidden = false
+                let titleLabel: TextLabel
+                let containerView: UIStackView
+                if let label = self.titleLabel, let container = self.titleContainerView {
+                    container.isHidden = false
                     titleLabel = label
+                    containerView = container
                 } else {
-                    titleLabel = UILabel()
-                    titleLabel.numberOfLines = 0
-                    titleLabel.font = MessageFontSet.appCardV1Title.scaled
+                    titleLabel = TextLabel()
+                    titleLabel.backgroundColor = .clear
+                    titleLabel.textAlignment = .left
+                    titleLabel.detectLinks = false
+                    titleLabel.isUserInteractionEnabled = false
+                    titleLabel.textColor = R.color.text()!
                     let marginStackView = UIStackView(arrangedSubviews: [titleLabel])
                     marginStackView.axis = .horizontal
-                    marginStackView.layoutMargins = AppCardV1MessageViewModel.labelLayoutMargins
-                    if !hasCoverImage {
-                        marginStackView.layoutMargins.top = 8
-                    }
+                    marginStackView.layoutMargins = Self.labelLayoutMargins
                     marginStackView.insetsLayoutMarginsFromSafeArea = false
                     marginStackView.isLayoutMarginsRelativeArrangement = true
-                    if coverImageView == nil {
-                        addArrangedSubview(marginStackView)
-                    } else {
-                        insertArrangedSubview(marginStackView, at: 1)
-                    }
-                    setCustomSpacing(AppCardV1MessageViewModel.otherSpacing, after: marginStackView)
+                    insertArrangedSubview(marginStackView, at: coverImageView == nil ? 0 : 1)
+                    setCustomSpacing(Self.otherSpacing, after: marginStackView)
+                    self.titleContainerView = marginStackView
                     self.titleLabel = titleLabel
+                    containerView = marginStackView
                 }
+                containerView.layoutMargins.top = hasCoverImage ? 0 : Self.otherSpacing
+                titleLabel.font = MessageFontSet.appCardV1Title.scaled
                 titleLabel.text = title
                 hasTitle = true
             } else {
-                titleLabel?.isHidden = true
+                titleContainerView?.isHidden = true
                 hasTitle = false
             }
             
             if let description = content.description, !description.isEmpty {
                 let descriptionLabel: TextLabel
-                if let label = self.descriptionLabel {
-                    label.isHidden = false
+                let containerView: UIStackView
+                if let label = self.descriptionLabel, let container = self.descriptionContainerView {
+                    container.isHidden = false
                     descriptionLabel = label
+                    containerView = container
                 } else {
                     descriptionLabel = TextLabel()
                     descriptionLabel.backgroundColor = .clear
                     descriptionLabel.textAlignment = .left
-                    descriptionLabel.lineSpacing = AppCardV1MessageViewModel.descriptionLineSpacing
-                    descriptionLabel.font = MessageFontSet.cardSubtitle.scaled
+                    descriptionLabel.lineSpacing = Self.descriptionLineSpacing
                     descriptionLabel.textColor = R.color.text()!
                     let marginStackView = UIStackView(arrangedSubviews: [descriptionLabel])
                     marginStackView.axis = .horizontal
-                    marginStackView.layoutMargins = AppCardV1MessageViewModel.labelLayoutMargins
-                    if !hasCoverImage && !hasTitle {
-                        marginStackView.layoutMargins.top = 8
-                    }
+                    marginStackView.layoutMargins = Self.labelLayoutMargins
                     marginStackView.insetsLayoutMarginsFromSafeArea = false
                     marginStackView.isLayoutMarginsRelativeArrangement = true
                     addArrangedSubview(marginStackView)
+                    self.descriptionContainerView = marginStackView
                     self.descriptionLabel = descriptionLabel
+                    containerView = marginStackView
                 }
+                containerView.layoutMargins.top = (!hasCoverImage && !hasTitle) ? Self.otherSpacing : 0
+                descriptionLabel.font = MessageFontSet.cardSubtitle.scaled
                 descriptionLabel.setText(description, additionalLinks: content.descriptionLinks)
             } else {
-                descriptionLabel?.isHidden = true
+                descriptionContainerView?.isHidden = true
             }
         }
     }

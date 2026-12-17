@@ -4,6 +4,7 @@ import MixinServices
 
 final class MembershipInvoiceCell: UITableViewCell {
 
+    @IBOutlet weak var dateLabel: UILabel!
     @IBOutlet weak var contentStackView: UIStackView!
     @IBOutlet weak var iconImageView: SDAnimatedImageView!
     @IBOutlet weak var titleLabel: UILabel!
@@ -13,6 +14,8 @@ final class MembershipInvoiceCell: UITableViewCell {
     
     override func awakeFromNib() {
         super.awakeFromNib()
+        dateLabel.setFont(scaledFor: .systemFont(ofSize: 12), adjustForContentSize: true)
+        dateLabel.textColor = R.color.text_quaternary()
         statusLabel.setFont(
             scaledFor: .systemFont(ofSize: 14),
             adjustForContentSize: true
@@ -25,6 +28,7 @@ final class MembershipInvoiceCell: UITableViewCell {
     }
     
     func load(order: MembershipOrder) {
+        dateLabel.isHidden = true
         switch order.transition {
         case .upgrade(let plan):
             let title = R.string.localizable.invoice_upgrade_plan

@@ -75,7 +75,9 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
     private weak var headerTapView: UIView?
     private weak var headerTapRecognizer: UITapGestureRecognizer?
     private weak var titleLabel: UILabel?
-    private weak var valueLabel: UILabel?
+    private weak var valueLabel: RollingNumberLabel?
+    private weak var currencyLabel: UILabel?
+    private weak var currencyBaselineConstraint: NSLayoutConstraint?
     private weak var balanceChangeView: WalletBalanceChangeView?
     private weak var rightAccessoryView: UIView?
     private weak var sparklineView: WalletBalanceSparklineView?
@@ -127,9 +129,36 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = R.color.text_secondary()
         
-        let valueLabel = UILabel()
-        valueLabel.numberOfLines = 0
+        let valueLabel = RollingNumberLabel()
+        valueLabel.textColor = R.color.text()!
+        valueLabel.highlightChangedSuffix = false
+        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
+        valueLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         valueLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        
+        let currencyLabel = UILabel()
+        currencyLabel.font = UIFont.preferredFont(forTextStyle: .caption1)
+        currencyLabel.adjustsFontForContentSizeCategory = true
+        currencyLabel.textColor = R.color.text()
+        currencyLabel.setContentHuggingPriority(.required, for: .horizontal)
+        currencyLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        
+        let valueRowView = UIView()
+        valueRowView.backgroundColor = .clear
+        valueRowView.addSubview(valueLabel)
+        valueRowView.addSubview(currencyLabel)
+        valueLabel.snp.makeConstraints { make in
+            make.top.leading.bottom.equalToSuperview()
+        }
+        currencyLabel.snp.makeConstraints { make in
+            make.leading.equalTo(valueLabel.snp.trailing).offset(3)
+            make.trailing.equalToSuperview()
+        }
+        let currencyBaselineConstraint = currencyLabel.lastBaselineAnchor.constraint(
+            equalTo: valueLabel.bottomAnchor,
+            constant: 0,
+        )
+        currencyBaselineConstraint.isActive = true
         
         let balanceChangeView = WalletBalanceChangeView()
         balanceChangeView.onTapTodayInfo = { [weak self] in
@@ -139,7 +168,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             self.delegate?.privacyWalletOverviewCellDidTapTodayInfo(self)
         }
         
-        let leftHeaderStack = UIStackView(arrangedSubviews: [titleLabel, valueLabel, balanceChangeView])
+        let leftHeaderStack = UIStackView(arrangedSubviews: [titleLabel, valueRowView, balanceChangeView])
         leftHeaderStack.axis = .vertical
         leftHeaderStack.alignment = .leading
         leftHeaderStack.spacing = 6
@@ -361,6 +390,8 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         self.headerTapRecognizer = headerTapRecognizer
         self.titleLabel = titleLabel
         self.valueLabel = valueLabel
+        self.currencyLabel = currencyLabel
+        self.currencyBaselineConstraint = currencyBaselineConstraint
         self.balanceChangeView = balanceChangeView
         self.rightAccessoryView = rightAccessoryView
         self.sparklineView = sparklineView
@@ -382,6 +413,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         self.tokenActionView = tokenActionView
         
         tokenActionView.delegate = self
+        updateValueFonts()
         updateRangeButtons(selectedRange: .week)
     }
     
@@ -394,6 +426,8 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         delegate = nil
         highlightedIndex = nil
         currentOverview = nil
+        valueLabel?.reset()
+        balanceChangeView?.reset()
         headerTapRecognizer?.isEnabled = false
         rangeStackView?.isHidden = false
         timeTicksStackView?.isHidden = true
@@ -403,6 +437,9 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
     
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            updateValueFonts()
+        }
         if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
             lastRenderedRange = nil
             updateRangeButtons(selectedRange: currentState.selectedRange)
@@ -430,7 +467,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             }
             applyExpandedLayout(isExpanded: effectiveState.isExpanded)
             rightAccessoryView?.isHidden = !effectiveState.isExpanded && !hasPositiveSparkline(in: effectiveState)
-            updateHeaderAndAxisForHighlight()
+            updateHeaderAndAxisForHighlight(animated: false)
             contentView.layoutIfNeeded()
         }
     }
@@ -446,7 +483,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             configureExpandedContent(for: effectiveState)
             applyExpandedLayout(isExpanded: false)
             rightAccessoryView?.isHidden = false
-            updateHeaderAndAxisForHighlight()
+            updateHeaderAndAxisForHighlight(animated: false)
             contentView.layoutIfNeeded()
         }
     }
@@ -463,7 +500,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             headerTapRecognizer?.isEnabled = effectiveState.canExpand
             updateSparklineValues(for: effectiveState)
             rightAccessoryView?.isHidden = false
-            updateHeaderAndAxisForHighlight()
+            updateHeaderAndAxisForHighlight(animated: false)
         }
     }
     
@@ -694,7 +731,19 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
     
     private func handleHighlightIndexChanged(_ index: Int?) {
         highlightedIndex = index
-        updateHeaderAndAxisForHighlight()
+        updateHeaderAndAxisForHighlight(animated: true)
+    }
+    
+    private func updateValueFonts() {
+        guard let valueLabel else {
+            return
+        }
+        let amountFont = UIFontMetrics.default.scaledFont(
+            for: .condensed(size: 32),
+            compatibleWith: traitCollection,
+        )
+        valueLabel.font = amountFont
+        currencyBaselineConstraint?.constant = amountFont.descender - amountFont.leading
     }
     
     private func updateRangeButtons(selectedRange: BalanceHistoryRange) {
@@ -738,7 +787,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         }
     }
     
-    private func updateHeaderAndAxisForHighlight() {
+    private func updateHeaderAndAxisForHighlight(animated: Bool) {
         let valuePoints = currentState.detailData?.valuePoints ?? []
         let pnlPoints = currentState.detailData?.pnlPoints ?? []
         let activePoints = currentState.chartMode == .value ? valuePoints : pnlPoints
@@ -763,12 +812,12 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             amount = currentOverview?.value
         }
         if let amount {
-            valueLabel?.attributedText = AttributedAmount.attributedString(
-                amount: amount,
-                symbol: Currency.current.code,
-            )
+            valueLabel?.setText(amount, animated: animated)
+            currencyLabel?.text = Currency.current.code
+            currencyLabel?.isHidden = false
         } else {
-            valueLabel?.text = "-"
+            valueLabel?.setText("-", animated: false)
+            currencyLabel?.isHidden = true
         }
         rangeStackView?.isHidden = selectedIndex != nil
         timeTicksStackView?.isHidden = selectedIndex == nil
@@ -805,6 +854,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
                 periodTitle: nil,
                 showsTodayInfo: false,
                 reserveSpaceWhenEmpty: true,
+                animated: animated,
             )
             return
         }
@@ -814,6 +864,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             periodTitle: R.string.localizable.today(),
             showsTodayInfo: true,
             reserveSpaceWhenEmpty: currentState.isExpanded,
+            animated: animated,
         )
     }
     

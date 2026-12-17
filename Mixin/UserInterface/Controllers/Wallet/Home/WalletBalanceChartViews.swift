@@ -883,24 +883,62 @@ final class WalletBalanceChangeView: UIView {
     
     private let underlineLayer = CAShapeLayer()
     
-    private weak var pillLabel: InsetLabel?
+    private weak var pillContainerView: UIView?
+    private weak var changeAmountLabel: RollingNumberLabel?
+    private weak var percentagePrefixLabel: UILabel?
+    private weak var changePercentageLabel: RollingNumberLabel?
+    private weak var percentageSuffixLabel: UILabel?
     private weak var periodButton: UIButton?
     
     private var showsTodayInfo = false
     private var lastPeriodTitle: String?
+    private var pillMarketColor: MarketColor?
     
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         
-        let pillLabel = InsetLabel()
-        pillLabel.contentInset = UIEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
-        pillLabel.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 12, weight: .regular))
-        pillLabel.adjustsFontForContentSizeCategory = true
-        pillLabel.layer.cornerRadius = 4
-        pillLabel.layer.masksToBounds = true
-        pillLabel.setContentHuggingPriority(.required, for: .horizontal)
-        pillLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let changeAmountLabel = RollingNumberLabel()
+        changeAmountLabel.highlightChangedSuffix = false
+        changeAmountLabel.setContentHuggingPriority(.required, for: .horizontal)
+        changeAmountLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        
+        let percentagePrefixLabel = UILabel()
+        percentagePrefixLabel.text = " ("
+        percentagePrefixLabel.adjustsFontForContentSizeCategory = true
+        percentagePrefixLabel.setContentHuggingPriority(.required, for: .horizontal)
+        percentagePrefixLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        
+        let changePercentageLabel = RollingNumberLabel()
+        changePercentageLabel.highlightChangedSuffix = false
+        changePercentageLabel.setContentHuggingPriority(.required, for: .horizontal)
+        changePercentageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        
+        let percentageSuffixLabel = UILabel()
+        percentageSuffixLabel.text = ")"
+        percentageSuffixLabel.adjustsFontForContentSizeCategory = true
+        percentageSuffixLabel.setContentHuggingPriority(.required, for: .horizontal)
+        percentageSuffixLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        
+        let pillStackView = UIStackView(arrangedSubviews: [
+            changeAmountLabel,
+            percentagePrefixLabel,
+            changePercentageLabel,
+            percentageSuffixLabel,
+        ])
+        pillStackView.axis = .horizontal
+        pillStackView.alignment = .center
+        pillStackView.spacing = 0
+        
+        let pillContainerView = UIView()
+        pillContainerView.layer.cornerRadius = 4
+        pillContainerView.layer.masksToBounds = true
+        pillContainerView.setContentHuggingPriority(.required, for: .horizontal)
+        pillContainerView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        pillContainerView.addSubview(pillStackView)
+        pillStackView.snp.makeConstraints { make in
+            make.edges.equalToSuperview().inset(UIEdgeInsets(top: 2, left: 4, bottom: 2, right: 4))
+        }
         
         let periodButton = UIButton(type: .system)
         var buttonConfig = UIButton.Configuration.plain()
@@ -918,7 +956,7 @@ final class WalletBalanceChangeView: UIView {
         underlineLayer.isHidden = true
         periodButton.layer.addSublayer(underlineLayer)
         
-        let stackView = UIStackView(arrangedSubviews: [pillLabel, periodButton])
+        let stackView = UIStackView(arrangedSubviews: [pillContainerView, periodButton])
         stackView.axis = .horizontal
         stackView.alignment = .center
         stackView.spacing = 4
@@ -927,12 +965,28 @@ final class WalletBalanceChangeView: UIView {
             make.edges.equalToSuperview()
         }
         
-        self.pillLabel = pillLabel
+        self.pillContainerView = pillContainerView
+        self.changeAmountLabel = changeAmountLabel
+        self.percentagePrefixLabel = percentagePrefixLabel
+        self.changePercentageLabel = changePercentageLabel
+        self.percentageSuffixLabel = percentageSuffixLabel
         self.periodButton = periodButton
+        
+        updatePillFonts()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(updatePillColors),
+            name: AppGroupUserDefaults.User.marketColorAppearanceDidChangeNotification,
+            object: nil,
+        )
     }
     
     required init?(coder: NSCoder) {
         fatalError("Storyboard is not supported")
+    }
+    
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
     
     override func layoutSubviews() {
@@ -964,7 +1018,11 @@ final class WalletBalanceChangeView: UIView {
     
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            updatePillFonts()
+        }
         if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            updatePillColors()
             setNeedsLayout()
         }
     }
@@ -1004,24 +1062,49 @@ final class WalletBalanceChangeView: UIView {
         return periodButton.bounds.contains(touch.location(in: periodButton))
     }
     
+    func reset() {
+        changeAmountLabel?.reset()
+        changePercentageLabel?.reset()
+    }
+    
     func update(
         change: WalletBalanceChange?,
         periodTitle: String?,
         showsTodayInfo: Bool,
         reserveSpaceWhenEmpty: Bool,
+        animated: Bool,
     ) {
-        guard let pillLabel, let periodButton else {
+        guard let periodButton else {
             return
         }
         self.showsTodayInfo = showsTodayInfo
         if let change {
             alpha = 1
             isHidden = false
-            Self.applyPillStyle(
-                to: pillLabel,
-                amountUSD: change.changeUSD,
-                percentage: change.percentage,
+            let fiatChange = change.changeUSD * Currency.current.decimalRate
+            let absFiatRounded = abs(WalletBalanceCalculator.rounded(fiatChange, scale: 2, mode: .down))
+            let displayChange = absFiatRounded == 0 ? Decimal.zero : fiatChange
+            let formattedFiat = CurrencyFormatter.localizedString(
+                from: displayChange,
+                format: .fiatMoneyPrecision,
+                sign: .always,
+                symbol: .currencySymbol,
             )
+            let marketColor = MarketColor.byValue(displayChange)
+            pillMarketColor = marketColor
+            updatePillColors()
+            changeAmountLabel?.setText(formattedFiat, animated: animated)
+            if let percentText = NumberFormatter.percentage.string(decimal: abs(change.percentage) / 100) {
+                percentagePrefixLabel?.isHidden = false
+                changePercentageLabel?.isHidden = false
+                percentageSuffixLabel?.isHidden = false
+                changePercentageLabel?.setText(percentText, animated: animated)
+            } else {
+                percentagePrefixLabel?.isHidden = true
+                changePercentageLabel?.isHidden = true
+                percentageSuffixLabel?.isHidden = true
+                changePercentageLabel?.reset()
+            }
             periodButton.isHidden = false
             if let periodTitle {
                 periodButton.alpha = 1
@@ -1063,6 +1146,29 @@ final class WalletBalanceChangeView: UIView {
             return
         }
         onTapTodayInfo?()
+    }
+    
+    @objc private func updatePillColors() {
+        guard let pillMarketColor else {
+            return
+        }
+        let color = pillMarketColor.uiColor
+        changeAmountLabel?.marketColor = pillMarketColor
+        changePercentageLabel?.marketColor = pillMarketColor
+        percentagePrefixLabel?.textColor = color
+        percentageSuffixLabel?.textColor = color
+        pillContainerView?.backgroundColor = color.withAlphaComponent(0.1)
+    }
+    
+    private func updatePillFonts() {
+        let font = UIFontMetrics.default.scaledFont(
+            for: .systemFont(ofSize: 12, weight: .regular),
+            compatibleWith: traitCollection,
+        )
+        changeAmountLabel?.font = font
+        changePercentageLabel?.font = font
+        percentagePrefixLabel?.font = font
+        percentageSuffixLabel?.font = font
     }
     
 }

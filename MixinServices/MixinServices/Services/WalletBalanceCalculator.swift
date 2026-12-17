@@ -114,10 +114,16 @@ public struct BalanceHistoryPoint: Equatable {
     
     public let timestampMilliseconds: Int64
     public let valueUSD: Decimal
+    public let basisUSD: Decimal
     
-    public init(timestampMilliseconds: Int64, valueUSD: Decimal) {
+    public init(
+        timestampMilliseconds: Int64,
+        valueUSD: Decimal,
+        basisUSD: Decimal,
+    ) {
         self.timestampMilliseconds = timestampMilliseconds
         self.valueUSD = valueUSD
+        self.basisUSD = basisUSD
     }
     
 }
@@ -352,9 +358,12 @@ public enum WalletBalanceCalculator {
     
     // Computes historical portfolio values and cumulative price-only PnL from hourly UTXO deltas
     // and historical asset prices:
-    //   value(t_k) = sum_i amount_i(floorToHour(t_k)) * price_i(t_k)
-    //   pnl(t_k)   = pnl(t_{k-1}) + sum_i amount_i(t_{k-1}) * (price_i(t_k) - price_i(t_{k-1}))
-    // Deposits and withdrawals change value(t_k) without fabricating gains or losses in pnl(t_k).
+    //   value(t_k)   = sum_i amount_i(floorToHour(t_k)) * price_i(t_k)
+    //   pnl(t_k)     = pnl(t_{k-1}) + sum_i amount_i(t_{k-1}) * (price_i(t_k) - price_i(t_{k-1}))
+    //   netFlow(t_k) = sum_i (amount_i(t_k) - amount_i(t_{k-1})) * price_i(t_k)
+    //   basis(t_k)   = value(t_0) + sum_{j=1..k} max(netFlow(t_j), 0)
+    // Deposits and withdrawals change value(t_k) without fabricating gains or losses in pnl(t_k),
+    // while basis(t_k) tracks initial capital plus cumulative positive net inflows for PnL %.
     public static func computeValueAndPnLSeries(
         assets: [AssetBalanceSeries],
         storedPricesByAsset: [String: [AssetPriceHistory]],
@@ -373,6 +382,7 @@ public enum WalletBalanceCalculator {
         
         var values = Array(repeating: Decimal.zero, count: timestamps.count)
         var pnls = Array(repeating: Decimal.zero, count: timestamps.count)
+        var stepNetFlows = Array(repeating: Decimal.zero, count: timestamps.count)
         
         for asset in assets {
             let history: [(bucketAt: Int64, priceUSD: Decimal)] = (storedPricesByAsset[asset.assetID] ?? [])
@@ -419,6 +429,12 @@ public enum WalletBalanceCalculator {
                 if index > 0, let prevPrice = previousPrice, let currentPrice = priceAtTime, previousAmount > 0 {
                     cumulativeAssetPnL += previousAmount * (currentPrice - prevPrice)
                 }
+                if index > 0, let currentPrice = priceAtTime {
+                    let deltaAmount = amountAtTime - previousAmount
+                    if deltaAmount != 0 {
+                        stepNetFlows[index] += deltaAmount * currentPrice
+                    }
+                }
                 if let currentPrice = priceAtTime, amountAtTime > 0 {
                     values[index] += amountAtTime * currentPrice
                 }
@@ -428,11 +444,32 @@ public enum WalletBalanceCalculator {
             }
         }
         
-        let valuePoints = zip(timestamps, values).map {
-            BalanceHistoryPoint(timestampMilliseconds: $0, valueUSD: $1)
+        var basis = Array(repeating: Decimal.zero, count: timestamps.count)
+        var cumulativeBasis = values[0]
+        basis[0] = cumulativeBasis
+        for index in 1..<timestamps.count {
+            if stepNetFlows[index] > 0 {
+                cumulativeBasis += stepNetFlows[index]
+            }
+            if cumulativeBasis == 0, values[index] > 0 {
+                cumulativeBasis = values[index]
+            }
+            basis[index] = cumulativeBasis
         }
-        let pnlPoints = zip(timestamps, pnls).map {
-            BalanceHistoryPoint(timestampMilliseconds: $0, valueUSD: $1)
+        
+        let valuePoints = zip(timestamps, values).map {
+            BalanceHistoryPoint(
+                timestampMilliseconds: $0,
+                valueUSD: $1,
+                basisUSD: 0,
+            )
+        }
+        let pnlPoints = timestamps.indices.map { index in
+            BalanceHistoryPoint(
+                timestampMilliseconds: timestamps[index],
+                valueUSD: pnls[index],
+                basisUSD: basis[index],
+            )
         }
         return (valuePoints, pnlPoints)
     }

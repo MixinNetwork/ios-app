@@ -675,11 +675,10 @@ final class WalletPnLBarChartView: UIView {
         barsContainerLayer.frame = bounds
         
         let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let baseValue = baseValueUSD.map { ($0 as NSDecimalNumber).doubleValue } ?? 0
-        let displayValues: [Double] = if baseValue > 0 {
-            points.map { ($0.valueUSD as NSDecimalNumber).doubleValue / baseValue }
-        } else {
-            Array(repeating: 0, count: points.count)
+        let fallbackBase = baseValueUSD.map { ($0 as NSDecimalNumber).doubleValue } ?? 0
+        let displayValues: [Double] = points.map { point in
+            let basis = point.basisUSD > 0 ? (point.basisUSD as NSDecimalNumber).doubleValue : fallbackBase
+            return basis > 0 ? (point.valueUSD as NSDecimalNumber).doubleValue / basis : 0
         }
         let maxAbs = displayValues.map(abs).max() ?? 0
         

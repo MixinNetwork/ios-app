@@ -840,17 +840,19 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
                 }
             }
             
-            let change: Decimal = switch currentState.chartMode {
-            case .value:
-                activePoints[index].valueUSD - activePoints[0].valueUSD
-            case .pnl:
-                activePoints[index].valueUSD
+            let headerChange: WalletBalanceChange?
+            if pnlPoints.indices.contains(index) {
+                let point = pnlPoints[index]
+                let basis = point.basisUSD > 0 ? point.basisUSD : valuePoints.first?.valueUSD
+                headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
+                    change: point.valueUSD,
+                    openingValue: basis,
+                )
+            } else {
+                headerChange = nil
             }
             balanceChangeView?.update(
-                change: WalletBalanceCalculator.balanceChangeWithPercentage(
-                    change: change,
-                    openingValue: valuePoints.first?.valueUSD,
-                ),
+                change: headerChange,
                 periodTitle: nil,
                 showsTodayInfo: false,
                 reserveSpaceWhenEmpty: true,

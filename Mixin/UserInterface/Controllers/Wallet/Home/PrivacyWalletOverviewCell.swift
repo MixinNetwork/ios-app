@@ -329,8 +329,11 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         expandedClipView.snp.makeConstraints { make in
             expandedTopConstraint = make.top.equalTo(headerTapView.snp.bottom).offset(0).constraint.layoutConstraints.first
             make.leading.trailing.equalToSuperview().inset(20)
+            make.height.greaterThanOrEqualTo(0).priority(.almostRequired)
             collapsedHeightConstraint = make.height.equalTo(0).constraint.layoutConstraints.first
-            expandedBottomConstraint = make.bottom.equalTo(expandedContentStack.snp.bottom).priority(.almostRequired).constraint.layoutConstraints.first
+            // Below the action stack's bottom, so while the cell is still short the clip view shrinks
+            // and reveals the chart progressively instead of pushing the actions out of bounds.
+            expandedBottomConstraint = make.bottom.equalTo(expandedContentStack.snp.bottom).priority(UILayoutPriority.defaultHigh - 2).constraint.layoutConstraints.first
         }
         expandedBottomConstraint?.isActive = false
         
@@ -349,7 +352,9 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         actionStackView.snp.makeConstraints { make in
             actionTopConstraint = make.top.equalTo(expandedClipView.snp.bottom).offset(20).constraint.layoutConstraints.first
             make.leading.trailing.equalToSuperview()
-            make.bottom.equalToSuperview().inset(20).priority(.almostRequired)
+            // Below the header labels' compression resistance, so when the expanded content is laid out
+            // before the cell grows, the overflow is clipped at the bottom instead of squeezing the header.
+            make.bottom.equalToSuperview().inset(20).priority(UILayoutPriority.defaultHigh - 1)
         }
         
         self.headerTapView = headerTapView

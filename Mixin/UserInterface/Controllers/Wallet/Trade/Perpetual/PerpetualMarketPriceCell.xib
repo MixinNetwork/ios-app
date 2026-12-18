@@ -33,18 +33,12 @@
                     <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" alignment="top" spacing="8" translatesAutoresizingMaskIntoConstraints="NO" id="qGY-tn-vsb">
                         <rect key="frame" x="16" y="45" width="243" height="62"/>
                         <subviews>
-                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="500" text="$3,598.56" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="6UO-ZT-8RV">
+                            <view opaque="NO" userInteractionEnabled="NO" contentMode="redraw" horizontalHuggingPriority="251" verticalHuggingPriority="500" translatesAutoresizingMaskIntoConstraints="NO" id="6UO-ZT-8RV" customClass="RollingNumberLabel" customModule="Mixin" customModuleProvider="target">
                                 <rect key="frame" x="0.0" y="0.0" width="105" height="26.333333333333332"/>
-                                <fontDescription key="fontDescription" type="system" weight="medium" pointSize="22"/>
-                                <color key="textColor" name="text"/>
-                                <nil key="highlightedColor"/>
-                            </label>
-                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" text="-0.06%" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="osU-FB-z0g" customClass="MarketColoredLabel" customModule="Mixin" customModuleProvider="target">
+                            </view>
+                            <view opaque="NO" userInteractionEnabled="NO" contentMode="redraw" horizontalHuggingPriority="251" translatesAutoresizingMaskIntoConstraints="NO" id="osU-FB-z0g" customClass="RollingNumberLabel" customModule="Mixin" customModuleProvider="target">
                                 <rect key="frame" x="0.0" y="34.333333333333329" width="48.333333333333336" height="27.666666666666671"/>
-                                <fontDescription key="fontDescription" type="system" pointSize="14"/>
-                                <color key="textColor" name="market_red"/>
-                                <nil key="highlightedColor"/>
-                            </label>
+                            </view>
                         </subviews>
                     </stackView>
                     <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="zXK-72-1GI" customClass="PlainTokenIconView" customModule="Mixin" customModuleProvider="target">

@@ -51,6 +51,37 @@ enum CandlePriceFormatter {
     static let minimumAxisWidth: CGFloat = 48
     static let axisHorizontalPadding: CGFloat = 16
     
+    static func nicePriceStep(span: Double, targetLines: Int) -> Double {
+        guard span.isFinite, span > 0 else { return 1 }
+        let rawStep = span / Double(max(1, targetLines))
+        let magnitude = pow(10, floor(log10(rawStep)))
+        let normalized = rawStep / magnitude
+        let multiplier: Double = switch normalized {
+        case ...1.25: 1
+        case ...2.25: 2
+        case ...3.5: 2.5
+        case ...7: 5
+        default: 10
+        }
+        return multiplier * magnitude
+    }
+    
+    static func nicePriceTicks(minPrice: Double, maxPrice: Double, step: Double) -> [Double] {
+        guard step.isFinite, step > 0, maxPrice > minPrice,
+              let first = Int64(exactly: ceil(minPrice / step)),
+              let last = Int64(exactly: floor(maxPrice / step)), first <= last
+        else { return [] }
+        let (distance, overflow) = last.subtractingReportingOverflow(first)
+        guard !overflow, distance <= 20 else { return [] }
+        return (first...last).map { Double($0) * step }
+    }
+    
+    static func isMultipleOfStep(_ value: Double, step: Double) -> Bool {
+        guard step > 0 else { return false }
+        let quotient = value / step
+        return abs(quotient - quotient.rounded()) < 1e-4
+    }
+    
     static func priceDecimals(candles: [PerpetualCandleViewModel], priceScale: Int?) -> Int {
         if let priceScale {
             return max(0, min(18, priceScale))

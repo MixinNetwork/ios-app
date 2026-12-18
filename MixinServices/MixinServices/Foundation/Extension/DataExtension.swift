@@ -25,7 +25,7 @@ public extension Data {
         if remainder != 0 {
             str.append(String(repeating: "=", count: 4 - remainder))
         }
-        self.init(base64Encoded: str)
+        self.init(base64Encoded: str, options: .ignoreUnknownCharacters)
     }
     
     func toString() -> String {

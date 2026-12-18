@@ -35,6 +35,25 @@ public class TaskDatabase: Database {
             try db.execute(sql: "DROP INDEX IF EXISTS messages_blaze_conversation_indexs")
         }
         
+        migrator.registerMigration("messages_blaze_data_base64") { db in
+            let rows = try Row.fetchCursor(db, sql: "SELECT rowid, message FROM messages_blaze")
+            while let row = try rows.next() {
+                let rowID: Int64 = row[0]
+                let blob: Data = row[1]
+                guard
+                    var message = try? JSONSerialization.jsonObject(with: blob) as? [String: Any],
+                    let content = message.removeValue(forKey: "data") as? String
+                else {
+                    continue
+                }
+                message["data_base64"] = Data(base64URLEncoded: content)?.base64RawURLEncodedString() ?? content
+                try db.execute(
+                    sql: "UPDATE messages_blaze SET message = ? WHERE rowid = ?",
+                    arguments: [JSONSerialization.data(withJSONObject: message), rowID],
+                )
+            }
+        }
+        
         return migrator
     }
     

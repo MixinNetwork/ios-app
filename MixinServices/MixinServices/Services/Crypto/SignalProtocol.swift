@@ -200,17 +200,17 @@ public class SignalProtocol {
             let header: [UInt8] = [3, data.keyType, 0, 0, 0, 0, 0, 0]
             let headerData = Data(header)
             let cipherText = headerData + data.cipher
-            return cipherText.base64EncodedString()
+            return cipherText.base64RawURLEncodedString()
         } else {
             let header = [3, data.keyType, 1, 0, 0, 0, 0, 0]
             let messageId = data.resendMessageId!
             let cipherText = Data(header) + messageId.data(using: .utf8)! + data.cipher
-            return cipherText.base64EncodedString()
+            return cipherText.base64RawURLEncodedString()
         }
     }
 
     func decodeMessageData(encoded: String) -> ComposeMessageData {
-        let cipherText = Data(base64Encoded: encoded)!
+        let cipherText = Data(base64URLEncoded: encoded)!
         let header = cipherText.subdata(in: 0..<8)
         _ = header.bytes[0]
         let dataType = header.bytes[1]

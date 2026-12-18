@@ -325,15 +325,9 @@ extension DepositViewModel {
                     symbol: "USDT"
                 ),
                 SwitchableToken(
-                    chainID: ChainID.tron,
-                    chainName: "TRON",
-                    assetID: AssetID.tronUSDT,
-                    symbol: "USDT"
-                ),
-                SwitchableToken(
-                    chainID: ChainID.polygon,
-                    chainName: "Polygon",
-                    assetID: AssetID.polygonUSDT,
+                    chainID: ChainID.solana,
+                    chainName: "Solana",
+                    assetID: AssetID.solanaUSDT,
                     symbol: "USDT"
                 ),
                 SwitchableToken(
@@ -343,9 +337,27 @@ extension DepositViewModel {
                     symbol: "USDT"
                 ),
                 SwitchableToken(
-                    chainID: ChainID.solana,
-                    chainName: "Solana",
-                    assetID: AssetID.solanaUSDT,
+                    chainID: ChainID.polygon,
+                    chainName: "Polygon",
+                    assetID: AssetID.polygonUSDT,
+                    symbol: "USDT"
+                ),
+                SwitchableToken(
+                    chainID: ChainID.tron,
+                    chainName: "TRON",
+                    assetID: AssetID.tronUSDT,
+                    symbol: "USDT"
+                ),
+                SwitchableToken(
+                    chainID: ChainID.arbitrumOne,
+                    chainName: "Arbitrum",
+                    assetID: AssetID.arbitrumUSD₮0,
+                    symbol: "USD₮0"
+                ),
+                SwitchableToken(
+                    chainID: ChainID.opMainnet,
+                    chainName: "Optimism",
+                    assetID: AssetID.optimismUSDT,
                     symbol: "USDT"
                 ),
                 SwitchableToken(
@@ -363,9 +375,9 @@ extension DepositViewModel {
                     symbol: "USDC"
                 ),
                 SwitchableToken(
-                    chainID: ChainID.polygon,
-                    chainName: "Polygon",
-                    assetID: AssetID.polygonUSDC,
+                    chainID: ChainID.solana,
+                    chainName: "Solana",
+                    assetID: AssetID.solanaUSDC,
                     symbol: "USDC"
                 ),
                 SwitchableToken(
@@ -381,9 +393,21 @@ extension DepositViewModel {
                     symbol: "USDC"
                 ),
                 SwitchableToken(
-                    chainID: ChainID.solana,
-                    chainName: "Solana",
-                    assetID: AssetID.solanaUSDC,
+                    chainID: ChainID.polygon,
+                    chainName: "Polygon",
+                    assetID: AssetID.polygonUSDC,
+                    symbol: "USDC"
+                ),
+                SwitchableToken(
+                    chainID: ChainID.arbitrumOne,
+                    chainName: "Arbitrum",
+                    assetID: AssetID.arbitrumUSDC,
+                    symbol: "USDC"
+                ),
+                SwitchableToken(
+                    chainID: ChainID.opMainnet,
+                    chainName: "Optimism",
+                    assetID: AssetID.optimismUSDC,
                     symbol: "USDC"
                 ),
             ],

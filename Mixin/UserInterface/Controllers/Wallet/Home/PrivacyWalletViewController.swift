@@ -108,7 +108,7 @@ final class PrivacyWalletViewController: WalletViewController {
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleBalanceHistoryDidUpdate),
+            selector: #selector(handleBalanceHistoryDidUpdate(_:)),
             name: SyncPrivacyBalanceHistoryJob.didUpdateNotification,
             object: nil
         )
@@ -684,8 +684,12 @@ final class PrivacyWalletViewController: WalletViewController {
         }
     }
     
-    @objc private func handleBalanceHistoryDidUpdate() {
+    @objc private func handleBalanceHistoryDidUpdate(_ notification: Notification) {
         reloadData()
+        let didSchedulePreSync = (notification.userInfo?[SyncPrivacyBalanceHistoryJob.UserInfoKey.didSchedulePreSync] as? Bool) ?? false
+        if didSchedulePreSync && balanceChartState.selectedRange == SyncPrivacyBalancePriceHistoryJob.preSyncDefaultRange {
+            return
+        }
         ConcurrentJobQueue.shared.addJob(
             job: SyncPrivacyBalancePriceHistoryJob(
                 range: balanceChartState.selectedRange,
@@ -704,7 +708,7 @@ final class PrivacyWalletViewController: WalletViewController {
         if didUpdate {
             let isExpanded = balanceChartState.isExpanded
             let selectedRange = balanceChartState.selectedRange
-            guard finishedRange == selectedRange else {
+            guard finishedRange == selectedRange || !balanceChartState.canExpand else {
                 return
             }
             dataLoadingQueue.async { [weak self] in
@@ -736,43 +740,17 @@ final class PrivacyWalletViewController: WalletViewController {
     private func fetchBalanceChartSnapshot(
         isExpanded: Bool,
         selectedRange: BalanceHistoryRange,
-    ) -> (
-        todayChange: WalletBalanceChange?,
-        sparklineValues: [Double],
-        detailData: WalletBalanceDetailData?,
-        canExpand: Bool,
-    ) {
+    ) -> WalletBalanceHistoryRepository.PrivacyBalanceChartSnapshot {
         let userID = LoginManager.shared.account?.userID ?? ""
-        let summary = WalletBalanceHistoryRepository.shared.privacyTodaySummary()
-        let detailData: WalletBalanceDetailData?
-        let sparklineValues: [Double]
-        if isExpanded && !userID.isEmpty {
-            let loaded = WalletBalanceHistoryRepository.shared.loadLocalPrivacyBalanceDetail(
-                userID: userID,
-                range: selectedRange
-            )
-            sparklineValues = WalletBalanceHistoryRepository.sparklineValues(from: loaded.valuePoints)
-            detailData = (summary.totalUSD > 0 || !sparklineValues.isEmpty) ? loaded : nil
-        } else {
-            detailData = nil
-            sparklineValues = userID.isEmpty
-                ? []
-                : WalletBalanceHistoryRepository.shared.privacySparkline(
-                    userID: userID,
-                    range: selectedRange
-                )
-        }
-        let canExpand = summary.totalUSD > 0 || !sparklineValues.isEmpty
-        return (summary.change, sparklineValues, detailData, canExpand)
+        return WalletBalanceHistoryRepository.shared.loadLocalPrivacyChartSnapshot(
+            userID: userID,
+            isExpanded: isExpanded,
+            selectedRange: selectedRange,
+        )
     }
     
     private func applyChartSnapshot(
-        _ chartSnapshot: (
-            todayChange: WalletBalanceChange?,
-            sparklineValues: [Double],
-            detailData: WalletBalanceDetailData?,
-            canExpand: Bool,
-        ),
+        _ chartSnapshot: WalletBalanceHistoryRepository.PrivacyBalanceChartSnapshot,
         forRange selectedRange: BalanceHistoryRange,
     ) {
         balanceChartState.todayChange = chartSnapshot.todayChange
@@ -824,12 +802,7 @@ final class PrivacyWalletViewController: WalletViewController {
     ) {
         let targetRange = balanceChartState.selectedRange
         let isExpanded = balanceChartState.isExpanded
-        dataLoadingQueue.async {
-            let userID = LoginManager.shared.account?.userID ?? ""
-            if !userID.isEmpty && WalletBalanceHistoryRepository.shared.shouldScheduleHistorySync(userID: userID) {
-                ConcurrentJobQueue.shared.addJob(job: SyncPrivacyBalanceHistoryJob())
-            }
-        }
+        SyncPrivacyBalanceHistoryJob.scheduleIfNeeded()
         let priceJob: SyncPrivacyBalancePriceHistoryJob = if isExpanded {
             SyncPrivacyBalancePriceHistoryJob(range: targetRange, forceRefresh: forcePriceRefresh)
         } else {

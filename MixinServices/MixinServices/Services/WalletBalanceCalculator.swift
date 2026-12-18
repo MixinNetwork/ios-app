@@ -439,6 +439,9 @@ public enum WalletBalanceCalculator {
             guard sequence > lastSequence else {
                 continue
             }
+            guard output.inscriptionHash?.isEmpty ?? true else {
+                continue
+            }
             guard let amount = Decimal(string: output.amount, locale: .enUSPOSIX), amount > 0 else {
                 continue
             }
@@ -481,6 +484,9 @@ public enum WalletBalanceCalculator {
     public static func sumOutputAmountsByKernel(outputs: [OutputAmount]) -> [String: Decimal] {
         var totals: [String: Decimal] = [:]
         for output in outputs {
+            guard output.inscriptionHash?.isEmpty ?? true else {
+                continue
+            }
             guard let amount = Decimal(string: output.amount, locale: .enUSPOSIX), amount > 0 else {
                 continue
             }

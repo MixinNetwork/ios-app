@@ -27,7 +27,12 @@ public final class OutputDAO: UserDatabaseDAO {
     }
     
     public func unspentOutputAmounts() -> [OutputAmount] {
-        let sql = "SELECT asset, amount, inscription_hash FROM outputs WHERE state IN ('unspent', 'pending')"
+        let sql = """
+        SELECT asset, amount, inscription_hash
+        FROM outputs
+        WHERE state IN ('unspent', 'pending')
+            AND (inscription_hash IS NULL OR inscription_hash = '')
+        """
         return db.select(with: sql)
     }
     

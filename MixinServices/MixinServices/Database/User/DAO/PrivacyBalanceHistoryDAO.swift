@@ -59,11 +59,27 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
     
     public func applyPageDeltas(
         pageDeltas: [DeltaKey: Decimal],
+        expectedLastSequence: Int64,
         state: PrivacyBalanceSyncState,
-    ) throws {
+    ) throws -> Bool {
         try db.writeAndReturnError { db in
-            try Self.merge(pageDeltas, userID: state.userID, db: db)
+            let key = Self.syncStateKey(userID: state.userID)
+            let stored = try Property.fetchOne(db, key: key)
+                .flatMap { Self.decodeSyncState(userID: state.userID, raw: $0.value) }
+            let currentLastSequence = stored?.lastSequence ?? -1
+            guard currentLastSequence == expectedLastSequence,
+                  state.lastSequence >= currentLastSequence
+            else {
+                return false
+            }
+            if !pageDeltas.isEmpty {
+                guard state.lastSequence > currentLastSequence else {
+                    return false
+                }
+                try Self.merge(pageDeltas, userID: state.userID, db: db)
+            }
             try Self.saveSyncState(state, db: db)
+            return true
         }
     }
     
@@ -71,13 +87,15 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
         diffs: [String: Decimal],
         bucketHour: Int64,
         userID: String,
-    ) throws {
+        expectedLastSequence: Int64,
+    ) throws -> Bool {
         try db.writeAndReturnError { db in
             let key = Self.syncStateKey(userID: userID)
             guard let property = try Property.fetchOne(db, key: key),
-                  let current = Self.decodeSyncState(userID: userID, raw: property.value)
+                  let current = Self.decodeSyncState(userID: userID, raw: property.value),
+                  current.lastSequence == expectedLastSequence
             else {
-                return
+                return false
             }
             let deltas = Dictionary(uniqueKeysWithValues: diffs.map { kernelAssetID, diff in
                 (DeltaKey(kernelAssetID: kernelAssetID, bucketHour: bucketHour), diff)
@@ -92,6 +110,7 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
                 completed: current.completed,
             )
             try Self.saveSyncState(updated, db: db)
+            return true
         }
     }
     

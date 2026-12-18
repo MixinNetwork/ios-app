@@ -3,15 +3,39 @@ import MixinServices
 
 final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
     
+    enum UserInfoKey {
+        static let didSchedulePreSync = "p"
+    }
+    
     static let didUpdateNotification = Notification.Name("one.mixin.messenger.SyncPrivacyBalanceHistoryJob.DidUpdate")
+    
+    private static let jobID = "sync-privacy-balance-history"
+    private static let schedulingQueue = DispatchQueue(label: "one.mixin.messenger.SyncPrivacyBalanceHistory.Scheduling")
+    private static let executionLock = NSLock()
+    private static var isRunning = false
     
     private let pageLimit = 500
     private let maxRateLimitRetries = 5
     private let rateLimitBaseDelaySeconds: UInt64 = 1
     private let tokenFetchChunkSize = 100
     
+    static func scheduleIfNeeded() {
+        schedulingQueue.async {
+            let userID = LoginManager.shared.account?.userID ?? ""
+            guard !userID.isEmpty else {
+                return
+            }
+            guard !ConcurrentJobQueue.shared.isExistJob(jodId: jobID) else {
+                return
+            }
+            if WalletBalanceHistoryRepository.shared.shouldScheduleHistorySync(userID: userID) {
+                ConcurrentJobQueue.shared.addJob(job: SyncPrivacyBalanceHistoryJob())
+            }
+        }
+    }
+    
     override func getJobId() -> String {
-        "sync-privacy-balance-history"
+        Self.jobID
     }
     
     override func execute() -> Bool {
@@ -21,8 +45,21 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
         guard ReachabilityManger.shared.isReachable else {
             return false
         }
+        let acquired = Self.executionLock.withLock { () -> Bool in
+            guard !Self.isRunning else {
+                return false
+            }
+            Self.isRunning = true
+            return true
+        }
+        guard acquired else {
+            return false
+        }
         Task.detached {
             defer {
+                Self.executionLock.withLock {
+                    Self.isRunning = false
+                }
                 self.finishJob()
             }
             guard
@@ -100,15 +137,25 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                     
                     if rawOutputs.isEmpty {
                         if !state.completed || state.syncedToHour < currentHour {
-                            state = PrivacyBalanceSyncState(
+                            let expectedLastSequence = state.lastSequence
+                            let nextState = PrivacyBalanceSyncState(
                                 userID: state.userID,
-                                lastSequence: state.lastSequence,
+                                lastSequence: expectedLastSequence,
                                 anchorHour: state.anchorHour,
                                 syncedToHour: currentHour,
                                 lastPrunedAt: state.lastPrunedAt,
                                 completed: true,
                             )
-                            try PrivacyBalanceHistoryDAO.shared.applyPageDeltas(pageDeltas: [:], state: state)
+                            let applied = try PrivacyBalanceHistoryDAO.shared.applyPageDeltas(
+                                pageDeltas: [:],
+                                expectedLastSequence: expectedLastSequence,
+                                state: nextState,
+                            )
+                            guard applied else {
+                                Logger.general.warn(category: "SyncPrivacyBalanceHistory", message: "Cursor advanced concurrently, aborting")
+                                return
+                            }
+                            state = nextState
                             if !wasAlreadyCompleted {
                                 changed = true
                             }
@@ -116,17 +163,18 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                         break
                     }
                     
-                    let pageMaxSequence = rawOutputs.map { Int64($0.sequence) }.max() ?? state.lastSequence
+                    let expectedLastSequence = state.lastSequence
+                    let pageMaxSequence = rawOutputs.map { Int64($0.sequence) }.max() ?? expectedLastSequence
                     let (pageDeltas, pageAssets) = WalletBalanceCalculator.accumulateOutputDeltas(
                         outputs: rawOutputs,
-                        lastSequence: state.lastSequence
+                        lastSequence: expectedLastSequence
                     )
                     touchedKernelAssets.formUnion(pageAssets)
                     
-                    let reachedEnd = rawOutputs.count < self.pageLimit || pageMaxSequence <= state.lastSequence
-                    let nextLastSequence = max(state.lastSequence, pageMaxSequence)
+                    let reachedEnd = rawOutputs.count < self.pageLimit || pageMaxSequence <= expectedLastSequence
+                    let nextLastSequence = max(expectedLastSequence, pageMaxSequence)
                     let nextCompleted = state.completed || reachedEnd
-                    state = PrivacyBalanceSyncState(
+                    let nextState = PrivacyBalanceSyncState(
                         userID: state.userID,
                         lastSequence: nextLastSequence,
                         anchorHour: state.anchorHour,
@@ -134,7 +182,16 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                         lastPrunedAt: state.lastPrunedAt,
                         completed: nextCompleted,
                     )
-                    try PrivacyBalanceHistoryDAO.shared.applyPageDeltas(pageDeltas: pageDeltas, state: state)
+                    let applied = try PrivacyBalanceHistoryDAO.shared.applyPageDeltas(
+                        pageDeltas: pageDeltas,
+                        expectedLastSequence: expectedLastSequence,
+                        state: nextState,
+                    )
+                    guard applied else {
+                        Logger.general.warn(category: "SyncPrivacyBalanceHistory", message: "Cursor advanced concurrently, aborting")
+                        return
+                    }
+                    state = nextState
                     if !pageDeltas.isEmpty || (!wasAlreadyCompleted && state.completed) {
                         changed = true
                     }
@@ -188,12 +245,13 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                         liveBalancesByKernel: liveBalances
                     )
                     reconcileDiffCount = diffs.count
-                    try PrivacyBalanceHistoryDAO.shared.applyReconcileDeltas(
+                    let reconciled = try PrivacyBalanceHistoryDAO.shared.applyReconcileDeltas(
                         diffs: diffs,
                         bucketHour: currentHour,
-                        userID: userID
+                        userID: userID,
+                        expectedLastSequence: state.lastSequence,
                     )
-                    if !diffs.isEmpty {
+                    if reconciled && !diffs.isEmpty {
                         changed = true
                     }
                 }
@@ -202,12 +260,17 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                     category: "SyncPrivacyBalanceHistory",
                     message: "Done mode=\(mode), pages=\(pages), outputs=\(totalRawOutputs), deltas=\(allDeltas.count), reconcileDiffs=\(reconcileDiffCount), lastSequence=\(state.lastSequence)"
                 )
-                if changed {
-                    NotificationCenter.default.post(onMainThread: Self.didUpdateNotification, object: self)
-                }
+                var didSchedulePreSync = false
                 if state.completed {
-                    ConcurrentJobQueue.shared.addJob(
+                    didSchedulePreSync = ConcurrentJobQueue.shared.addJob(
                         job: SyncPrivacyBalancePriceHistoryJob.preSyncAll()
+                    )
+                }
+                if changed {
+                    NotificationCenter.default.post(
+                        onMainThread: Self.didUpdateNotification,
+                        object: self,
+                        userInfo: [UserInfoKey.didSchedulePreSync: didSchedulePreSync],
                     )
                 }
             } catch MixinAPIError.response(MixinAPIResponseError.unauthorized) {

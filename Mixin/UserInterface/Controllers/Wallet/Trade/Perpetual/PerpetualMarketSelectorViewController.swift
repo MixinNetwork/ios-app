@@ -205,6 +205,9 @@ final class PerpetualMarketSelectorViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         marketLoader.start()
+        ConcurrentJobQueue.shared.addJob(
+            job: ReloadWatchlistRecommendationJob(category: .perps)
+        )
     }
     
     override func viewDidDisappear(_ animated: Bool) {

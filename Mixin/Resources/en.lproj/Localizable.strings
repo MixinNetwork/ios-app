@@ -957,6 +957,7 @@
 "market_cap" = "Market Cap";
 "market_change_short" = "Change";
 "market_display" = "Market Display";
+"market_sentiment" = "Market Sentiment";
 "market_share_card_asset" = "🔥 %1$@ (%2$@)";
 "market_share_card_market_button" = "Market";
 "market_share_card_market_cap" = "📈 Market Cap: %@";
@@ -1686,6 +1687,11 @@
 "sending_success" = "Sending Success";
 "sending_transfer_request" = "Sending Transfer Request";
 "sending_withdrawal_request" = "Sending Withdrawal Request";
+"sentiment_extreme_fear" = "Extreme Fear";
+"sentiment_extreme_greed" = "Extreme Greed";
+"sentiment_fear" = "Fear";
+"sentiment_greed" = "Greed";
+"sentiment_neutral" = "Neutral";
 "session_not_found" = "Session not found";
 "set" = "Set";
 "set_amount" = "Set Amount";

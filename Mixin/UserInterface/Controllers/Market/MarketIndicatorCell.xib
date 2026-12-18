@@ -252,6 +252,7 @@
                 <outlet property="otherPercentageContentLabel" destination="1js-e8-K6N" id="UwL-yV-Ttr"/>
                 <outlet property="otherPercentageTitleLabel" destination="Fkj-Kx-OL8" id="fhq-AQ-i3O"/>
                 <outlet property="topView" destination="ZWh-YO-Sy5" id="3cc-sb-I07"/>
+                <outlet property="topViewTopConstraint" destination="21F-TP-zoQ" id="f6b-1m-8kL"/>
                 <outlet property="volumeChangeLabel" destination="Bhc-Lo-Wvd" id="Bgt-qk-8EQ"/>
                 <outlet property="volumeContentLabel" destination="BMQ-Ah-bl6" id="e7d-2e-9Qv"/>
                 <outlet property="volumeTitleLabel" destination="R93-BK-LB2" id="xOI-nB-OCk"/>

@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class AddressInfoInputHeaderView: UIView {
     
@@ -9,15 +8,12 @@ final class AddressInfoInputHeaderView: UIView {
     }
     
     @IBOutlet weak var contentStackView: UIStackView!
-    @IBOutlet weak var titleStackView: UIStackView!
-    @IBOutlet weak var tokenIconView: PlainTokenIconView!
-    @IBOutlet weak var tokenNameLabel: UILabel!
-    @IBOutlet weak var tokenChainLabel: InsetLabel!
-    @IBOutlet weak var tokenBalanceLabel: UILabel!
     @IBOutlet weak var textViewBackgroundView: UIView!
     @IBOutlet weak var textView: UITextView!
     @IBOutlet weak var placeholderLabel: UILabel!
     @IBOutlet weak var actionButton: UIButton!
+    @IBOutlet weak var contentBottomConstraint: NSLayoutConstraint!
+    @IBOutlet weak var contentTopConstraint: NSLayoutConstraint!
     
     weak var delegate: Delegate?
     
@@ -31,11 +27,11 @@ final class AddressInfoInputHeaderView: UIView {
         textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     
+    private weak var tokenInfoView: AddressTokenSummaryView?
+    private weak var networkSelectorView: NetworkSelectorView?
+    
     override func awakeFromNib() {
         super.awakeFromNib()
-        tokenChainLabel.contentInset = UIEdgeInsets(top: 1, left: 4, bottom: 1, right: 4)
-        tokenChainLabel.layer.cornerRadius = 4
-        tokenChainLabel.layer.masksToBounds = true
         textViewBackgroundView.layer.cornerRadius = 8
         textViewBackgroundView.layer.masksToBounds = true
         textView.textContainerInset = .zero
@@ -49,23 +45,26 @@ final class AddressInfoInputHeaderView: UIView {
         updateActionButton()
     }
     
-    func load(token: any OnChainToken & ValuableToken) {
-        tokenIconView.setIcon(token: token)
-        tokenNameLabel.text = token.name
-        if let tag = token.chainTag {
-            tokenChainLabel.text = tag
-            tokenChainLabel.isHidden = false
-        } else {
-            tokenChainLabel.isHidden = true
+    func loadTokenSummaryView() -> AddressTokenSummaryView {
+        networkSelectorView?.removeFromSuperview()
+        if let tokenInfoView, tokenInfoView.superview != nil {
+            return tokenInfoView
         }
-        tokenBalanceLabel.text = R.string.localizable.balance_abbreviation(token.localizedBalanceWithSymbol)
+        let summary = R.nib.addressTokenSummaryView(withOwner: nil)!
+        contentStackView.insertArrangedSubview(summary, at: 0)
+        tokenInfoView = summary
+        return summary
     }
     
-    func load(web3Token token: Web3Token) {
-        tokenIconView.setIcon(token: token)
-        tokenNameLabel.text = token.name
-        tokenChainLabel.isHidden = true
-        tokenBalanceLabel.text = R.string.localizable.balance_abbreviation(token.localizedBalanceWithSymbol)
+    func loadNetworkSelectorView() -> NetworkSelectorView {
+        tokenInfoView?.removeFromSuperview()
+        if let networkSelectorView, networkSelectorView.superview != nil {
+            return networkSelectorView
+        }
+        let selector = NetworkSelectorView(frame: .zero)
+        contentStackView.insertArrangedSubview(selector, at: 0)
+        networkSelectorView = selector
+        return selector
     }
     
     func setContent(_ content: String) {
@@ -73,31 +72,6 @@ final class AddressInfoInputHeaderView: UIView {
         placeholderLabel.isHidden = !content.isEmpty
         updateActionButton()
         delegate?.addressInfoInputHeaderView(self, didUpdateContent: trimmedContent)
-    }
-    
-    func addAddressView(configure: (UILabel) -> Void) {
-        let titleLabel = UILabel()
-        titleLabel.textColor = R.color.text_tertiary()
-        titleLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
-        titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        titleLabel.text = R.string.localizable.address()
-        
-        let contentLabel = UILabel()
-        contentLabel.textColor = R.color.text_tertiary()
-        contentLabel.setFont(scaledFor: .systemFont(ofSize: 14), adjustForContentSize: true)
-        contentLabel.numberOfLines = 0
-        contentLabel.textAlignment = .right
-        contentLabel.lineBreakMode = .byCharWrapping
-        contentLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        contentLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        configure(contentLabel)
-        
-        let stackView = UIStackView(arrangedSubviews: [titleLabel, contentLabel])
-        stackView.axis = .horizontal
-        stackView.alignment = .top
-        stackView.spacing = 16
-        contentStackView.addArrangedSubview(stackView)
     }
     
     @objc private func textViewDidChange(_ notification: Notification) {

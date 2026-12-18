@@ -19,13 +19,9 @@
                 <outlet property="inputBackgroundView" destination="IDT-va-69m" id="DOs-Wn-20G"/>
                 <outlet property="inputPlaceholderLabel" destination="qld-Nv-bm9" id="Fat-sE-AqR"/>
                 <outlet property="inputTextView" destination="zUQ-jA-Cgr" id="BVf-2t-3ZI"/>
-                <outlet property="networkNameLabel" destination="wJn-lp-rot" id="uIA-a1-OAC"/>
-                <outlet property="networkSelectorBackgroundView" destination="lVb-Yo-YMJ" id="jh5-ht-Zhv"/>
-                <outlet property="networkTitleLabel" destination="dfK-YU-PJy" id="aif-cJ-dfm"/>
+                <outlet property="networkSelectorView" destination="lVb-Yo-YMJ" id="jh5-ht-Zhv"/>
                 <outlet property="pasteInputButton" destination="W1x-JQ-LMO" id="r2w-80-U3w"/>
                 <outlet property="scanInputButton" destination="9gV-23-mwB" id="d36-Qh-diT"/>
-                <outlet property="selectNetworkButton" destination="B2g-ge-BOF" id="78P-2d-Mq6"/>
-                <outlet property="selectNetworkDisclosureImageView" destination="BNK-4E-AMf" id="1u4-wi-0Eb"/>
                 <outlet property="view" destination="8DR-Ue-cRa" id="LZc-gc-9ha"/>
             </connections>
         </placeholder>
@@ -43,48 +39,8 @@
                                 <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" spacing="9" translatesAutoresizingMaskIntoConstraints="NO" id="uLN-aU-bC2">
                                     <rect key="frame" x="20" y="10" width="353" height="197"/>
                                     <subviews>
-                                        <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="lVb-Yo-YMJ">
+                                        <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="lVb-Yo-YMJ" customClass="NetworkSelectorView" customModule="Mixin" customModuleProvider="target">
                                             <rect key="frame" x="0.0" y="0.0" width="353" height="68"/>
-                                            <subviews>
-                                                <stackView opaque="NO" contentMode="scaleToFill" horizontalCompressionResistancePriority="250" axis="vertical" spacing="6" translatesAutoresizingMaskIntoConstraints="NO" id="zu9-XR-GDG">
-                                                    <rect key="frame" x="20" y="14" width="271" height="40"/>
-                                                    <subviews>
-                                                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Network" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontForContentSizeCategory="YES" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="dfK-YU-PJy">
-                                                            <rect key="frame" x="0.0" y="0.0" width="271" height="14.666666666666666"/>
-                                                            <fontDescription key="fontDescription" style="UICTFontTextStyleCaption1"/>
-                                                            <color key="textColor" name="text_tertiary"/>
-                                                            <nil key="highlightedColor"/>
-                                                        </label>
-                                                        <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Solana" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontForContentSizeCategory="YES" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="wJn-lp-rot">
-                                                            <rect key="frame" x="0.0" y="20.666666666666664" width="271" height="19.333333333333336"/>
-                                                            <fontDescription key="fontDescription" style="UICTFontTextStyleCallout"/>
-                                                            <color key="textColor" name="text"/>
-                                                            <nil key="highlightedColor"/>
-                                                        </label>
-                                                    </subviews>
-                                                </stackView>
-                                                <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" horizontalHuggingPriority="750" verticalHuggingPriority="251" image="ic_arrow_down" translatesAutoresizingMaskIntoConstraints="NO" id="BNK-4E-AMf">
-                                                    <rect key="frame" x="311" y="19" width="30" height="30"/>
-                                                </imageView>
-                                                <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="B2g-ge-BOF" customClass="MenuTriggerButton" customModule="Mixin" customModuleProvider="target">
-                                                    <rect key="frame" x="0.0" y="0.0" width="353" height="68"/>
-                                                    <state key="normal" title="Button"/>
-                                                    <buttonConfiguration key="configuration" style="plain"/>
-                                                </button>
-                                            </subviews>
-                                            <color key="backgroundColor" name="background"/>
-                                            <constraints>
-                                                <constraint firstItem="BNK-4E-AMf" firstAttribute="leading" secondItem="zu9-XR-GDG" secondAttribute="trailing" constant="20" id="H2o-E2-Mvj"/>
-                                                <constraint firstItem="BNK-4E-AMf" firstAttribute="centerY" secondItem="lVb-Yo-YMJ" secondAttribute="centerY" id="IKS-5D-g04"/>
-                                                <constraint firstAttribute="trailing" secondItem="B2g-ge-BOF" secondAttribute="trailing" id="QO4-86-XKx"/>
-                                                <constraint firstItem="B2g-ge-BOF" firstAttribute="leading" secondItem="lVb-Yo-YMJ" secondAttribute="leading" id="W3h-OL-fZ3"/>
-                                                <constraint firstItem="zu9-XR-GDG" firstAttribute="top" secondItem="lVb-Yo-YMJ" secondAttribute="top" constant="14" id="iXa-IR-4O4"/>
-                                                <constraint firstItem="zu9-XR-GDG" firstAttribute="leading" secondItem="lVb-Yo-YMJ" secondAttribute="leading" constant="20" id="ieK-MD-3Gr"/>
-                                                <constraint firstAttribute="bottom" secondItem="B2g-ge-BOF" secondAttribute="bottom" id="mkh-Fn-ck4"/>
-                                                <constraint firstAttribute="bottom" secondItem="zu9-XR-GDG" secondAttribute="bottom" constant="14" id="oJJ-FH-8gF"/>
-                                                <constraint firstAttribute="trailing" secondItem="BNK-4E-AMf" secondAttribute="trailing" constant="12" id="tdS-j7-uUE"/>
-                                                <constraint firstItem="B2g-ge-BOF" firstAttribute="top" secondItem="lVb-Yo-YMJ" secondAttribute="top" id="zji-zw-4aK"/>
-                                            </constraints>
                                         </view>
                                         <view opaque="NO" contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="IDT-va-69m">
                                             <rect key="frame" x="0.0" y="77" width="353" height="120"/>
@@ -228,7 +184,6 @@
     <resources>
         <image name="Explore/web3_send_delete" width="24" height="24"/>
         <image name="ic_app_category_scan" width="24" height="24"/>
-        <image name="ic_arrow_down" width="30" height="30"/>
         <image name="paste" width="24" height="24"/>
         <namedColor name="background">
             <color red="1" green="1" blue="1" alpha="1" colorSpace="custom" customColorSpace="displayP3"/>

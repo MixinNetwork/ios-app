@@ -34,4 +34,9 @@ public enum ChainID {
     public static let robinhood = "b304e03d-d004-3102-875b-8266f8407a1a"
     public static let arc = "3f42cb95-274e-366b-9ab7-e1528d929a06"
     
+    public static let evmChainIDs: Set<String> = [
+        ethereum, polygon, bnbSmartChain, base, arbitrumOne, opMainnet,
+        avalancheCChain, hyperEVM, xLayer, robinhood, arc,
+    ]
+    
 }

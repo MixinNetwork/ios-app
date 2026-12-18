@@ -1,3 +1,4 @@
+import Foundation
 import GRDB
 
 public final class UserDatabase: Database {
@@ -1080,6 +1081,67 @@ public final class UserDatabase: Database {
                     sql: "UPDATE jobs SET blaze_message_data = ? WHERE rowid = ?",
                     arguments: [JSONSerialization.data(withJSONObject: message), rowID],
                 )
+            }
+        }
+        
+        migrator.registerMigration("addresses_last_used_at") { db in
+            let columns = try TableInfo.fetchAll(db, sql: "PRAGMA table_info(addresses)").map(\.name)
+            // A database rebuild can reset GRDB's migration history.
+            guard !columns.contains("last_used_at") else {
+                return
+            }
+            try db.execute(sql: "ALTER TABLE `addresses` ADD COLUMN `last_used_at` TEXT")
+            let addresses = try Address.fetchAll(db)
+            guard !addresses.isEmpty else {
+                return
+            }
+            
+            // Local withdrawals store the full receiver (including tag) in the signed raw transaction.
+            let sql = """
+            SELECT t.chain_id, s.created_at, s.type, s.withdrawal, r.receiver_id
+            FROM safe_snapshots s
+                JOIN tokens t ON t.asset_id = s.asset_id
+                LEFT JOIN raw_transactions r ON s.type = 'withdrawal'
+                    AND r.request_id = s.trace_id AND r.type = ? AND r.state = ?
+            WHERE s.withdrawal IS NOT NULL AND s.type IN ('snapshot', 'transaction', 'withdrawal')
+            """
+            let rows = try Row.fetchCursor(
+                db,
+                sql: sql,
+                arguments: [RawTransaction.TransactionType.withdrawal.rawValue, RawTransaction.State.signed.rawValue],
+            )
+            let addressKeys = Set(addresses.map(Address.MatchKey.init))
+            var latest: [Address.MatchKey: Date] = [:]
+            while let row = try rows.next() {
+                let receiver: String?
+                if row["type"] as String == "withdrawal" {
+                    receiver = row["receiver_id"]
+                } else {
+                    let data: Data = row["withdrawal"]
+                    receiver = try? JSONDecoder.default.decode(SafeSnapshot.Withdrawal.self, from: data).receiver
+                }
+                guard let receiver, !receiver.isEmpty else {
+                    continue
+                }
+                guard let key = Address.MatchKey.matching(
+                    chainID: row["chain_id"],
+                    receiver: receiver,
+                    in: addressKeys,
+                ) else {
+                    continue
+                }
+                let timestamp: String = row["created_at"]
+                if let date = DateFormatter.iso8601Full.date(from: timestamp) ?? (try? Date(timestamp, strategy: .iso8601)) {
+                    latest[key] = max(latest[key] ?? .distantPast, date)
+                }
+            }
+            for address in addresses {
+                if let date = latest[Address.MatchKey(address)] {
+                    try db.execute(
+                        sql: "UPDATE addresses SET last_used_at = ? WHERE address_id = ?",
+                        arguments: [date.toUTCString(), address.addressId],
+                    )
+                }
             }
         }
         

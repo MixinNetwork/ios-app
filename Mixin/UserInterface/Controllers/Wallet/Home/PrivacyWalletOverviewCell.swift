@@ -581,7 +581,9 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
     
     private func updateSparklineValues(for state: BalanceChartState) {
         if hasPositiveSparkline(in: state) {
-            let sparklineIsRising: Bool = if let todayChange = state.todayChange {
+            let sparklineIsRising: Bool = if state.selectedRange == .day,
+                                             let todayChange = state.todayChange
+            {
                 todayChange.changeUSD >= 0
             } else {
                 (state.sparklineValues.last ?? 0) >= (state.sparklineValues.first ?? 0)

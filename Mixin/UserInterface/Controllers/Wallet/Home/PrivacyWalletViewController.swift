@@ -685,14 +685,12 @@ final class PrivacyWalletViewController: WalletViewController {
     
     @objc private func handleBalanceHistoryDidUpdate() {
         reloadData()
-        if balanceChartState.isExpanded && balanceChartState.selectedRange != .day {
-            ConcurrentJobQueue.shared.addJob(
-                job: SyncPrivacyBalancePriceHistoryJob(
-                    range: balanceChartState.selectedRange,
-                    forceRefresh: false
-                )
+        ConcurrentJobQueue.shared.addJob(
+            job: SyncPrivacyBalancePriceHistoryJob(
+                range: balanceChartState.selectedRange,
+                forceRefresh: false
             )
-        }
+        )
     }
     
     @objc private func handleBalancePriceSyncDidFinish(_ notification: Notification) {
@@ -705,7 +703,7 @@ final class PrivacyWalletViewController: WalletViewController {
         if didUpdate {
             let isExpanded = balanceChartState.isExpanded
             let selectedRange = balanceChartState.selectedRange
-            guard isExpanded || finishedRange == .day || finishedRange == .week else {
+            guard finishedRange == selectedRange else {
                 return
             }
             dataLoadingQueue.async { [weak self] in
@@ -745,16 +743,25 @@ final class PrivacyWalletViewController: WalletViewController {
     ) {
         let userID = LoginManager.shared.account?.userID ?? ""
         let summary = WalletBalanceHistoryRepository.shared.privacyTodaySummary()
-        let sparklineValues = userID.isEmpty ? [] : WalletBalanceHistoryRepository.shared.privacySparkline(userID: userID)
-        let canExpand = summary.totalUSD > 0 || !sparklineValues.isEmpty
-        let detailData: WalletBalanceDetailData? = if canExpand && isExpanded && !userID.isEmpty {
-            WalletBalanceHistoryRepository.shared.loadLocalPrivacyBalanceDetail(
+        let detailData: WalletBalanceDetailData?
+        let sparklineValues: [Double]
+        if isExpanded && !userID.isEmpty {
+            let loaded = WalletBalanceHistoryRepository.shared.loadLocalPrivacyBalanceDetail(
                 userID: userID,
                 range: selectedRange
             )
+            sparklineValues = WalletBalanceHistoryRepository.sparklineValues(from: loaded.valuePoints)
+            detailData = (summary.totalUSD > 0 || !sparklineValues.isEmpty) ? loaded : nil
         } else {
-            nil
+            detailData = nil
+            sparklineValues = userID.isEmpty
+                ? []
+                : WalletBalanceHistoryRepository.shared.privacySparkline(
+                    userID: userID,
+                    range: selectedRange
+                )
         }
+        let canExpand = summary.totalUSD > 0 || !sparklineValues.isEmpty
         return (summary.change, sparklineValues, detailData, canExpand)
     }
     
@@ -768,11 +775,14 @@ final class PrivacyWalletViewController: WalletViewController {
         forRange selectedRange: BalanceHistoryRange,
     ) {
         balanceChartState.todayChange = chartSnapshot.todayChange
-        balanceChartState.sparklineValues = chartSnapshot.sparklineValues
+        if balanceChartState.selectedRange == selectedRange {
+            balanceChartState.sparklineValues = chartSnapshot.sparklineValues
+        }
         balanceChartState.canExpand = chartSnapshot.canExpand
         if !chartSnapshot.canExpand {
             balanceChartState.isExpanded = false
             balanceChartState.isChartLoading = false
+            balanceChartState.sparklineValues = []
             balanceChartState.detailData = nil
         } else if balanceChartState.selectedRange == selectedRange, let detailData = chartSnapshot.detailData {
             balanceChartState.detailData = detailData
@@ -811,7 +821,7 @@ final class PrivacyWalletViewController: WalletViewController {
         forcePriceRefresh: Bool,
         reconfigureOverview: Bool,
     ) {
-        let targetRange: BalanceHistoryRange = balanceChartState.isExpanded ? balanceChartState.selectedRange : .day
+        let targetRange = balanceChartState.selectedRange
         let isExpanded = balanceChartState.isExpanded
         dataLoadingQueue.async {
             let userID = LoginManager.shared.account?.userID ?? ""

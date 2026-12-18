@@ -10,7 +10,7 @@ final class SyncPrivacyBalancePriceHistoryJob: AsynchronousJob, @unchecked Senda
     
     static let didFinishNotification = Notification.Name("one.mixin.messenger.SyncPrivacyBalancePriceHistoryJob.DidFinish")
     
-    private static let preSyncRanges: [BalanceHistoryRange] = [.day, .week, .month, .year, .all]
+    private static let preSyncRanges: [BalanceHistoryRange] = [.week, .day, .month, .year, .all]
     private static let preSyncAllJobID = "sync-privacy-balance-prices-all"
     
     private let ranges: [BalanceHistoryRange]

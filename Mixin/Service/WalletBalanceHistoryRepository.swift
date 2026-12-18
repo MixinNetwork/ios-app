@@ -107,19 +107,23 @@ final class WalletBalanceHistoryRepository {
         return (todayChange, total)
     }
     
-    // Strictly local-first 1D privacy wallet sparkline (<= 25 points), zero remote API requests.
-    func privacySparkline(userID: String) -> [Double] {
+    static func sparklineValues(from valuePoints: [BalanceHistoryPoint]) -> [Double] {
+        let doubles = valuePoints.map { ($0.valueUSD as NSDecimalNumber).doubleValue }
+        guard doubles.count >= 2, doubles.contains(where: { $0 > 0 }) else {
+            return []
+        }
+        return doubles
+    }
+    
+    // Strictly local-first privacy wallet sparkline for the requested range, zero remote API requests.
+    func privacySparkline(userID: String, range: BalanceHistoryRange) -> [Double] {
         guard (try? AssetPriceHistoryDAO.shared.ensureCacheVersion()) != nil,
               let assets = loadPrivacyAssetSeries(userID: userID), !assets.isEmpty
         else {
             return []
         }
-        let (values, _) = computeLocalPrivacySeries(assets: assets, range: .day)
-        let doubles = values.map { ($0.valueUSD as NSDecimalNumber).doubleValue }
-        guard doubles.count >= 2, doubles.contains(where: { $0 > 0 }) else {
-            return []
-        }
-        return doubles
+        let (values, _) = computeLocalPrivacySeries(assets: assets, range: range)
+        return Self.sparklineValues(from: values)
     }
     
     // Strictly local-first privacy wallet balance detail for the selected range, zero remote API requests.

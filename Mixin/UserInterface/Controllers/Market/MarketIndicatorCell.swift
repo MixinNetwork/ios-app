@@ -74,7 +74,7 @@ final class MarketIndicatorCell: UICollectionViewCell {
             sentimentValueLabel,
         ])
         textStackView.axis = .vertical
-        textStackView.spacing = 8
+        textStackView.spacing = 4
         textStackView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         
         let gaugeView = MarketSentimentGaugeView()
@@ -83,15 +83,15 @@ final class MarketIndicatorCell: UICollectionViewCell {
         sentimentView.addSubview(textStackView)
         sentimentView.addSubview(gaugeView)
         textStackView.snp.makeConstraints { make in
-            make.top.equalToSuperview().offset(20)
-            make.bottom.equalToSuperview().offset(-20)
+            make.top.equalToSuperview().offset(16)
+            make.bottom.equalToSuperview().offset(-16)
             make.leading.equalToSuperview().offset(20)
             make.trailing.lessThanOrEqualTo(gaugeView.snp.leading).offset(-12)
         }
         gaugeView.snp.makeConstraints { make in
             make.width.equalTo(84)
             make.height.equalTo(52)
-            make.top.equalToSuperview().offset(24)
+            make.top.equalToSuperview().offset(20)
             make.trailing.equalToSuperview().offset(-20)
         }
         

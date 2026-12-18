@@ -74,7 +74,7 @@ final class MarketIndicatorCell: UICollectionViewCell {
             sentimentValueLabel,
         ])
         textStackView.axis = .vertical
-        textStackView.spacing = 4
+        textStackView.spacing = 8
         textStackView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         
         let gaugeView = MarketSentimentGaugeView()
@@ -83,16 +83,16 @@ final class MarketIndicatorCell: UICollectionViewCell {
         sentimentView.addSubview(textStackView)
         sentimentView.addSubview(gaugeView)
         textStackView.snp.makeConstraints { make in
-            make.top.equalToSuperview().offset(16)
-            make.bottom.equalToSuperview().offset(-16)
+            make.top.equalToSuperview().offset(20)
+            make.bottom.equalToSuperview().offset(-20)
             make.leading.equalToSuperview().offset(20)
             make.trailing.lessThanOrEqualTo(gaugeView.snp.leading).offset(-12)
         }
         gaugeView.snp.makeConstraints { make in
             make.width.equalTo(84)
             make.height.equalTo(52)
+            make.top.equalToSuperview().offset(24)
             make.trailing.equalToSuperview().offset(-20)
-            make.centerY.equalToSuperview()
         }
         
         sentimentToTopViewConstraint = topView.topAnchor.constraint(
@@ -250,7 +250,7 @@ private final class MarketSentimentGaugeView: UIView {
         activeGradientLayer.colors = [
             UIColor(displayP3RgbValue: 0xDB4444).cgColor,
             UIColor(displayP3RgbValue: 0xE88D02).cgColor,
-            UIColor(displayP3RgbValue: 0xEEBA00).cgColor,
+            UIColor(displayP3RgbValue: 0xF4D22B).cgColor,
             UIColor(displayP3RgbValue: 0x8ACC00).cgColor,
             UIColor(displayP3RgbValue: 0x15C983).cgColor,
             UIColor(displayP3RgbValue: 0x15C983).cgColor,
@@ -270,16 +270,16 @@ private final class MarketSentimentGaugeView: UIView {
         let offsetY = (bounds.height - 52 * scale) / 2
         
         let cx = offsetX + 42 * scale
-        let cy = offsetY + 42.4 * scale
+        let cy = offsetY + 42.42 * scale
         let outerRadius = 42 * scale
-        let innerRadius = 32.8 * scale
+        let innerRadius = 32.79 * scale
         let midRadius = (outerRadius + innerRadius) / 2
-        let cornerRadius = 1.8 * scale
+        let cornerRadius = 2.0 * scale
         
-        let startDeg: CGFloat = 167.4
-        let totalSweepDeg: CGFloat = 205.2
+        let startDeg: CGFloat = 167.32
+        let totalSweepDeg: CGFloat = 205.22
         let endDeg = startDeg + totalSweepDeg
-        let gapDeg: CGFloat = 3.0
+        let gapDeg: CGFloat = 2.4
         let clamped = min(max(value, 0), 100)
         let progress = CGFloat(clamped) / 100
         let splitDeg = startDeg + totalSweepDeg * progress
@@ -301,8 +301,8 @@ private final class MarketSentimentGaugeView: UIView {
         activeGradientLayer.locations = [
             0.0,
             NSNumber(value: 0.30 * sweepFraction),
-            NSNumber(value: 0.50 * sweepFraction),
-            NSNumber(value: 0.70 * sweepFraction),
+            NSNumber(value: 0.55 * sweepFraction),
+            NSNumber(value: 0.75 * sweepFraction),
             NSNumber(value: sweepFraction),
             0.85,
             1.0,
@@ -360,13 +360,13 @@ private final class MarketSentimentGaugeView: UIView {
                 : nil
         }
         
-        let pivot = CGPoint(x: cx, y: offsetY + 46.5 * scale)
+        let pivot = CGPoint(x: cx, y: offsetY + 48.13 * scale)
         let splitRad = splitDeg * .pi / 180
         let targetX = cx + midRadius * cos(splitRad)
         let targetY = cy + midRadius * sin(splitRad)
         let needleAngle = atan2(targetY - pivot.y, targetX - pivot.x)
-        let needleLength = 26.5 * scale
-        let baseHalfWidth = 2.4 * scale
+        let needleLength = 27.64 * scale
+        let baseHalfWidth = 2.47 * scale
         
         let tip = CGPoint(
             x: pivot.x + needleLength * cos(needleAngle),
@@ -383,7 +383,7 @@ private final class MarketSentimentGaugeView: UIView {
         needlePath.close()
         needleLayer.path = needlePath.cgPath
         
-        let ringRadius = 5.5 * scale
+        let ringRadius = 5.0 * scale
         pivotRingLayer.path = UIBezierPath(
             ovalIn: CGRect(
                 x: pivot.x - ringRadius,
@@ -393,7 +393,7 @@ private final class MarketSentimentGaugeView: UIView {
             )
         ).cgPath
         
-        let dotRadius = 3.5 * scale
+        let dotRadius = 3.0 * scale
         pivotDotLayer.path = UIBezierPath(
             ovalIn: CGRect(
                 x: pivot.x - dotRadius,

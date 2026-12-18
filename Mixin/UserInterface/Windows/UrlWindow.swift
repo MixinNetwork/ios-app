@@ -218,6 +218,8 @@ class UrlWindow {
                 UIApplication.shared.homeNavigationController?.pushViewController(buy, animated: true)
                 reporter.report(event: .buyStart, tags: ["wallet": "main", "source": "url"])
                 return true
+            case .info:
+                result = checkInfo(from: source)
             case .unknown:
                 if source.isExternal && url.scheme == MixinURL.scheme {
                     let window = UnknownURLWindow(url: url)
@@ -2243,6 +2245,24 @@ extension UrlWindow {
                 
             }
         }
+    }
+    
+    private class func checkInfo(from source: Source) -> Bool {
+        if case .webView = source {
+            // Consume navigation from embedded web views so they do not fall through to UIApplication.open.
+            return true
+        }
+        var presenter: UIViewController? = UIApplication.shared.homeContainerViewController
+        while let next = presenter?.presentedViewController, !next.isBeingDismissed {
+            presenter = next
+        }
+        guard let presenter else {
+            return false
+        }
+        if !(presenter is AppInfoViewController) {
+            presenter.present(AppInfoViewController(), animated: true)
+        }
+        return true
     }
 }
 

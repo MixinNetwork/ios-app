@@ -294,47 +294,13 @@ final class TradePerpetualViewController: UIViewController {
             return
         }
         let selector = PerpetualMarketSelectorViewController(
-            selectedCategory: .all,
+            wallet: wallet,
+            category: nil,
             ordering: nil,
+            intent: .openPosition(side: side),
+            analyticSource: "perps_selector",
         )
-        selector.onSelected = { [weak self] (market) in
-            guard let self else {
-                return
-            }
-            let alreadyOpened = self.openPositions.contains { viewModel in
-                viewModel.position.marketID == market.marketID
-            }
-            self.dismiss(animated: true) {
-                guard let navigationController = self.navigationController else {
-                    return
-                }
-                let viewModel = PerpetualMarketViewModel(market: market)
-                let marketController = PerpetualMarketViewController(
-                    wallet: self.wallet,
-                    viewModel: viewModel,
-                )
-                if alreadyOpened {
-                    reporter.report(
-                        event: .marketDetail,
-                        tags: ["type": "perps", "source": "perps_selector"]
-                    )
-                    navigationController.pushViewController(marketController, animated: true)
-                } else {
-                    let open = OpenPerpsPositionViewController(
-                        wallet: self.wallet,
-                        side: side,
-                        presentMarketViewOnSuccess: true,
-                        viewModel: viewModel,
-                        leaderPosition: nil,
-                    )
-                    navigationController.setViewControllers(
-                        navigationController.viewControllers + [marketController, open],
-                        animated: true,
-                    )
-                }
-            }
-        }
-        present(selector, animated: true)
+        navigationController?.pushViewController(selector, animated: true)
     }
     
 }
@@ -480,11 +446,15 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                 }
             case .topMovers:
                 view.titleLabel.text = R.string.localizable.perps_top_movers()
-                view.onShowAll = { [weak self] (sender) in
-                    self?.viewAllMarkets(
+                view.onShowAll = { [weak self, wallet] (sender) in
+                    let selector = PerpetualMarketSelectorViewController(
+                        wallet: wallet,
                         category: nil,
-                        ordering: .init(field: .change, direction: .descending)
+                        ordering: .init(field: .change, direction: .descending),
+                        intent: .view,
+                        analyticSource: "trade_perps",
                     )
+                    self?.navigationController?.pushViewController(selector, animated: true)
                 }
             case .markets(let category):
                 view.titleLabel.text = switch category {
@@ -495,8 +465,15 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                 case .commodities:
                     R.string.localizable.perps_category_commodities()
                 }
-                view.onShowAll = { [weak self] (sender) in
-                    self?.viewAllMarkets(category: category.perpsCategory, ordering: nil)
+                view.onShowAll = { [weak self, wallet] (sender) in
+                    let selector = PerpetualMarketSelectorViewController(
+                        wallet: wallet,
+                        category: category.perpsCategory,
+                        ordering: nil,
+                        intent: .view,
+                        analyticSource: "trade_perps",
+                    )
+                    self?.navigationController?.pushViewController(selector, animated: true)
                 }
             case .activity:
                 view.titleLabel.text = R.string.localizable.perps_activity()
@@ -523,8 +500,15 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                 break
             case .markets(let category):
                 view.viewAllButton.isHidden = false
-                view.onViewAll = { [weak self] (sender) in
-                    self?.viewAllMarkets(category: category.perpsCategory, ordering: nil)
+                view.onViewAll = { [weak self, wallet] (_) in
+                    let selector = PerpetualMarketSelectorViewController(
+                        wallet: wallet,
+                        category: category.perpsCategory,
+                        ordering: nil,
+                        intent: .view,
+                        analyticSource: "trade_perps",
+                    )
+                    self?.navigationController?.pushViewController(selector, animated: true)
                 }
             case .activity:
                 view.viewAllButton.isHidden = (activities?.count ?? 0) <= maxItemCount
@@ -717,41 +701,6 @@ extension TradePerpetualViewController {
         reporter.report(event: .tradePerpsAllPositions, tags: ["source": analyticSource])
         let positions = PerpetualPositionsViewController(wallet: wallet)
         navigationController?.pushViewController(positions, animated: true)
-    }
-    
-    private func viewAllMarkets(
-        category: PerpetualMarket.Category?,
-        ordering: PerpetualMarket.Ordering?
-    ) {
-        let selector = if let category {
-            PerpetualMarketSelectorViewController(
-                selectedCategory: .categorized(category),
-                ordering: ordering
-            )
-        } else {
-            PerpetualMarketSelectorViewController(
-                selectedCategory: .all,
-                ordering: ordering
-            )
-        }
-        selector.onSelected = { [wallet, weak self] (market) in
-            guard let self else {
-                return
-            }
-            self.dismiss(animated: true) {
-                let viewModel = PerpetualMarketViewModel(market: market)
-                let market = PerpetualMarketViewController(
-                    wallet: wallet,
-                    viewModel: viewModel,
-                )
-                reporter.report(
-                    event: .marketDetail,
-                    tags: ["type": "perps", "source": "trade_perps"]
-                )
-                self.navigationController?.pushViewController(market, animated: true)
-            }
-        }
-        present(selector, animated: true)
     }
     
     private func viewActivities() {

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="24765" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="25098" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
     <device id="retina6_12" orientation="portrait" appearance="light"/>
     <dependencies>
         <deployment identifier="iOS"/>
-        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="24743"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="25073"/>
         <capability name="Named colors" minToolsVersion="9.0"/>
         <capability name="Safe area layout guides" minToolsVersion="9.0"/>
         <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
@@ -11,7 +11,6 @@
     <objects>
         <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner" customClass="PerpetualMarketSelectorViewController" customModule="Mixin" customModuleProvider="target">
             <connections>
-                <outlet property="cancelButton" destination="tkf-YZ-Myz" id="AFc-sj-3Lw"/>
                 <outlet property="categorySelectorCollectionView" destination="C6e-gY-LR3" id="d8d-nY-oZE"/>
                 <outlet property="categorySelectorHeightConstraint" destination="vS4-kJ-AYS" id="hNb-lB-Ryd"/>
                 <outlet property="categorySelectorLayout" destination="i1w-r1-udu" id="tlT-rL-QHg"/>
@@ -25,25 +24,12 @@
             <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
             <subviews>
                 <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="Ufj-tk-pLV" customClass="SearchBoxView" customModule="Mixin" customModuleProvider="target">
-                    <rect key="frame" x="20" y="133" width="299" height="40"/>
+                    <rect key="frame" x="20" y="133" width="353" height="40"/>
                     <color key="backgroundColor" name="background"/>
                     <constraints>
                         <constraint firstAttribute="height" constant="40" id="Gv7-77-6zS"/>
                     </constraints>
                 </view>
-                <button opaque="NO" contentMode="scaleToFill" placeholderIntrinsicWidth="74" placeholderIntrinsicHeight="44" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="tkf-YZ-Myz">
-                    <rect key="frame" x="319" y="131" width="74" height="44"/>
-                    <constraints>
-                        <constraint firstAttribute="height" relation="greaterThanOrEqual" constant="44" id="KeG-YD-SY0"/>
-                    </constraints>
-                    <state key="normal" title="Button"/>
-                    <buttonConfiguration key="configuration" style="plain">
-                        <directionalEdgeInsets key="contentInsets" top="0.0" leading="15" bottom="0.0" trailing="20"/>
-                    </buttonConfiguration>
-                    <connections>
-                        <action selector="cancel:" destination="-1" eventType="touchUpInside" id="eqp-r7-KnO"/>
-                    </connections>
-                </button>
                 <collectionView clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="scaleToFill" alwaysBounceHorizontal="YES" showsHorizontalScrollIndicator="NO" showsVerticalScrollIndicator="NO" bouncesZoom="NO" dataMode="none" translatesAutoresizingMaskIntoConstraints="NO" id="C6e-gY-LR3">
                     <rect key="frame" x="0.0" y="175" width="393" height="58"/>
                     <color key="backgroundColor" name="background"/>
@@ -62,10 +48,8 @@
             <color key="backgroundColor" name="background"/>
             <constraints>
                 <constraint firstItem="Ufj-tk-pLV" firstAttribute="top" secondItem="Vui-2x-1EU" secondAttribute="top" constant="15" id="0DW-qc-yVc"/>
-                <constraint firstItem="tkf-YZ-Myz" firstAttribute="trailing" secondItem="Vui-2x-1EU" secondAttribute="trailing" id="MRN-xh-rWc"/>
-                <constraint firstItem="tkf-YZ-Myz" firstAttribute="centerY" secondItem="Ufj-tk-pLV" secondAttribute="centerY" id="SDc-x0-JMP"/>
-                <constraint firstItem="tkf-YZ-Myz" firstAttribute="leading" secondItem="Ufj-tk-pLV" secondAttribute="trailing" id="U5p-Ce-Wk6"/>
-                <constraint firstItem="C6e-gY-LR3" firstAttribute="top" secondItem="tkf-YZ-Myz" secondAttribute="bottom" id="al1-72-FBo"/>
+                <constraint firstItem="Vui-2x-1EU" firstAttribute="trailing" secondItem="Ufj-tk-pLV" secondAttribute="trailing" constant="20" id="MRN-xh-rWc"/>
+                <constraint firstItem="C6e-gY-LR3" firstAttribute="top" secondItem="Ufj-tk-pLV" secondAttribute="bottom" constant="2" id="al1-72-FBo"/>
                 <constraint firstItem="Ufj-tk-pLV" firstAttribute="leading" secondItem="Vui-2x-1EU" secondAttribute="leading" constant="20" id="hOi-Tv-dug"/>
                 <constraint firstItem="C6e-gY-LR3" firstAttribute="leading" secondItem="aba-8o-izK" secondAttribute="leading" id="jmR-zX-VhF"/>
                 <constraint firstAttribute="trailing" secondItem="C6e-gY-LR3" secondAttribute="trailing" id="wrg-oG-9SE"/>

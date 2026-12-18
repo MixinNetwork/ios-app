@@ -957,6 +957,7 @@
 "market_cap" = "市值";
 "market_change_short" = "漲跌幅";
 "market_display" = "行情顯示";
+"market_sentiment" = "市場情緒";
 "market_share_card_asset" = "🔥 %1$@（%2$@）";
 "market_share_card_market_button" = "行情";
 "market_share_card_market_cap" = "📈 市值：%@";
@@ -1686,6 +1687,11 @@
 "sending_success" = "傳送成功";
 "sending_transfer_request" = "正在傳送轉賬";
 "sending_withdrawal_request" = "正在傳送提現";
+"sentiment_extreme_fear" = "極度恐慌";
+"sentiment_extreme_greed" = "極度貪婪";
+"sentiment_fear" = "恐慌";
+"sentiment_greed" = "貪婪";
+"sentiment_neutral" = "中性";
 "session_not_found" = "沒有對應的連線";
 "set" = "設定";
 "set_amount" = "設定金額";

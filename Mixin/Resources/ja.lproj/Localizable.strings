@@ -957,6 +957,7 @@
 "market_cap" = "時価総額";
 "market_change_short" = "騰落率";
 "market_display" = "市場表示";
+"market_sentiment" = "市場センチメント";
 "market_share_card_asset" = "🔥 %1$@ (%2$@)";
 "market_share_card_market_button" = "市場";
 "market_share_card_market_cap" = "📈 時価総額: %@";
@@ -1686,6 +1687,11 @@
 "sending_success" = "送信成功";
 "sending_transfer_request" = "転送リクエストの送信";
 "sending_withdrawal_request" = "出金リクエストの送信";
+"sentiment_extreme_fear" = "極度の恐怖";
+"sentiment_extreme_greed" = "極度の強欲";
+"sentiment_fear" = "恐怖";
+"sentiment_greed" = "強欲";
+"sentiment_neutral" = "中立";
 "session_not_found" = "セッションが見つかりません";
 "set" = "設定";
 "set_amount" = "金額を設定";

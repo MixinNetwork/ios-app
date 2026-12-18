@@ -5,13 +5,15 @@ import MixinServices
 final class PerpetualMarketSelectorViewController: UIViewController {
     
     @IBOutlet weak var searchBoxView: SearchBoxView!
-    @IBOutlet weak var cancelButton: UIButton!
     
     @IBOutlet weak var categorySelectorCollectionView: UICollectionView!
     @IBOutlet weak var categorySelectorLayout: UICollectionViewFlowLayout!
     @IBOutlet weak var categorySelectorHeightConstraint: NSLayoutConstraint!
     
-    var onSelected: ((FavorablePerpetualMarket) -> Void)?
+    private let wallet: Wallet
+    private let intent: Intent
+    private let analyticSource: String
+    private let marketLoader = PerpetualMarketLoader(request: .multiple(.all), timeInterval: 3)
     
     private var categorySelectorController: CategorySelectorController!
     
@@ -45,13 +47,19 @@ final class PerpetualMarketSelectorViewController: UIViewController {
         && displayFavoritesAsRecommendations
     }
     
-    init(selectedCategory: DisplayCategory, ordering: PerpetualMarket.Ordering?) {
+    init(
+        wallet: Wallet,
+        category: PerpetualMarket.Category?,
+        ordering: PerpetualMarket.Ordering?,
+        intent: Intent,
+        analyticSource: String,
+    ) {
+        self.wallet = wallet
+        self.intent = intent
+        self.analyticSource = analyticSource
+        let selectedCategory = category.map(DisplayCategory.categorized) ?? .all
         self.selectedCategory = selectedCategory
-        if let ordering {
-            self.ordering = ordering
-        } else {
-            self.ordering = selectedCategory.defaultOrdering
-        }
+        self.ordering = ordering ?? selectedCategory.defaultOrdering
         let nib = R.nib.perpetualMarketSelectorView
         super.init(nibName: nib.name, bundle: nib.bundle)
     }
@@ -67,6 +75,7 @@ final class PerpetualMarketSelectorViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         
+        title = R.string.localizable.perpetual_futures()
         searchBoxView.textField.rightViewMode = .always
         searchBoxView.textField.placeholder = R.string.localizable.search_placeholder_asset()
         searchBoxView.textField.addTarget(self, action: #selector(prepareForSearch(_:)), for: .editingChanged)
@@ -85,7 +94,6 @@ final class PerpetualMarketSelectorViewController: UIViewController {
                 }
                 self.search(lowercasedKeyword: keyword)
             }
-        cancelButton.setTitle(R.string.localizable.cancel(), for: .normal)
         
         categorySelectorController = CategorySelectorController(
             collectionView: categorySelectorCollectionView
@@ -154,6 +162,7 @@ final class PerpetualMarketSelectorViewController: UIViewController {
             make.leading.trailing.bottom.equalToSuperview()
         }
         self.marketsCollectionView = marketsCollectionView
+        marketsCollectionView.keyboardDismissMode = .onDrag
         marketsCollectionView.backgroundColor = R.color.background()
         marketsCollectionView.register(R.nib.favorablePerpsMarketCell)
         marketsCollectionView.register(R.nib.watchlistRecommendationItemCell)
@@ -169,12 +178,18 @@ final class PerpetualMarketSelectorViewController: UIViewController {
         marketsCollectionView.allowsMultipleSelection = false
         marketsCollectionView.dataSource = self
         marketsCollectionView.delegate = self
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(reloadDataIfAvailable(_:)),
-            name: PerpsMarketDAO.marketsDidUpdateNotification,
-            object: nil
-        )
+        for name in [
+            PerpsMarketDAO.marketsDidUpdateNotification,
+            PerpsMarketDAO.favoriteNotification,
+            PerpsMarketDAO.unfavoriteNotification,
+        ] {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(reloadDataIfAvailable(_:)),
+                name: name,
+                object: nil,
+            )
+        }
         reloadData()
     }
     
@@ -187,8 +202,17 @@ final class PerpetualMarketSelectorViewController: UIViewController {
         }
     }
     
-    @IBAction func cancel(_ sender: Any) {
-        presentingViewController?.dismiss(animated: true)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        marketLoader.start()
+        ConcurrentJobQueue.shared.addJob(
+            job: ReloadWatchlistRecommendationJob(category: .perps)
+        )
+    }
+    
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        marketLoader.stop()
     }
     
     @objc private func prepareForSearch(_ textField: UITextField) {
@@ -399,10 +423,44 @@ extension PerpetualMarketSelectorViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         if isShowingRecommendations {
             addToWatchlistButton?.isEnabled = !(collectionView.indexPathsForSelectedItems?.isEmpty ?? true)
-        } else {
-            let market = market(at: indexPath)
-            onSelected?(market)
+            return
         }
+        collectionView.deselectItem(at: indexPath, animated: false)
+        let market = market(at: indexPath)
+        let sideToOpen: PerpetualOrderSide?
+        switch intent {
+        case .view:
+            sideToOpen = nil
+        case .openPosition(let side):
+            let hasPosition = PerpsPositionDAO.shared.hasPosition(marketID: market.marketID)
+            sideToOpen = hasPosition ? nil : side
+        }
+        guard let navigationController else {
+            return
+        }
+        var viewControllers = navigationController.viewControllers
+        let viewModel = PerpetualMarketViewModel(market: market)
+        let marketController = PerpetualMarketViewController(
+            wallet: wallet,
+            viewModel: viewModel,
+        )
+        viewControllers.append(marketController)
+        if let side = sideToOpen {
+            let open = OpenPerpsPositionViewController(
+                wallet: wallet,
+                side: side,
+                presentMarketViewOnSuccess: true,
+                viewModel: viewModel,
+                leaderPosition: nil,
+            )
+            viewControllers.append(open)
+        } else {
+            reporter.report(
+                event: .marketDetail,
+                tags: ["type": "perps", "source": analyticSource],
+            )
+        }
+        navigationController.setViewControllers(viewControllers, animated: true)
     }
     
     func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
@@ -563,6 +621,11 @@ extension PerpetualMarketSelectorViewController: WatchlistRecommendationFooterVi
 }
 
 extension PerpetualMarketSelectorViewController {
+    
+    enum Intent {
+        case view
+        case openPosition(side: PerpetualOrderSide)
+    }
     
     enum DisplayCategory: Hashable {
         

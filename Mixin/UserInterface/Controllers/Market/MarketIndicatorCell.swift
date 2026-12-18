@@ -4,7 +4,7 @@ final class MarketIndicatorCell: UICollectionViewCell {
     
     @IBOutlet weak var topView: UIView!
     @IBOutlet weak var bottomView: UIView!
-    @IBOutlet weak var topViewTopConstraint: NSLayoutConstraint!
+    @IBOutlet var topViewTopConstraint: NSLayoutConstraint!
     
     @IBOutlet weak var marketCapTitleLabel: UILabel!
     @IBOutlet weak var marketCapContentLabel: UILabel!

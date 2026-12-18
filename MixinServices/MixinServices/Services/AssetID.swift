@@ -30,12 +30,16 @@ public enum AssetID {
     public static let bep20USDT = "94213408-4ee7-3150-a9c4-9c5cce421c78"
     public static let solanaUSDT = "cb54aed4-1893-3977-b739-ec7b2e04f0c5"
     public static let tonUSDT = "7369eea0-0c69-3906-b419-e960e3595a4f"
+    public static let optimismUSDT = "65f137d4-50ba-3090-920b-b360f7da8eee"
+    public static let arbitrumUSD₮0 = "66e12fe3-50fe-3308-9426-7b2f47f6a66f"
     
     public static let erc20USDC = "9b180ab6-6abe-3dc0-a13f-04169eb34bfa"
     public static let solanaUSDC = "de6fa523-c596-398e-b12f-6d6980544b59"
     public static let baseUSDC = "2f845564-3898-3d17-8c24-3275e96235b5"
     public static let polygonUSDC = "5fec1691-561d-339f-8819-63d54bf50b52"
     public static let bep20USDC = "3d3d69f1-6742-34cf-95fe-3f8964e6d307"
+    public static let optimismUSDC = "2adae45c-5077-3b96-b810-0da15bcc3097"
+    public static let arbitrumUSDC = "d2d80f2c-0ac5-3d8c-82c2-e0a1aa25f928"
     
     public static let avalancheXAVAX = "cbc77539-0a20-4666-8c8a-4ded62b36f0a"
     public static let avalancheCAVAX = "1f67ac58-87ba-3571-9781-e9413c046f34"

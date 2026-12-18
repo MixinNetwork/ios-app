@@ -61,7 +61,7 @@ final class WithdrawInputAmountViewController: FeeRequiredInputAmountViewControl
         tokenNameLabel.text = tokenItem.name
         tokenBalanceLabel.text = tokenItem.localizedBalanceWithSymbol
         
-        addFeeView()
+        addFeeView(chainName: tokenItem.chain?.name ?? tokenItem.depositNetworkName)
         reloadWithdrawFee(with: tokenItem, destination: destination)
         
         reporter.report(event: .sendAmount)
@@ -243,6 +243,7 @@ final class WithdrawInputAmountViewController: FeeRequiredInputAmountViewControl
                 }
             } catch MixinAPIResponseError.withdrawSuspended {
                 await MainActor.run {
+                    self.reviewButton.isBusy = false
                     let suspended = WalletHintViewController(content: .withdrawSuspended(token))
                     suspended.delegate = self
                     present(suspended, animated: true)

@@ -13,6 +13,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         var todayChange: WalletBalanceChange?
         var sparklineValues: [Double]
         var detailData: WalletBalanceDetailData?
+        var showsCategoryBreakdown: Bool
         
         var hasRenderableChart: Bool {
             let valuePoints = detailData?.valuePoints ?? []
@@ -35,6 +36,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             todayChange: WalletBalanceChange?,
             sparklineValues: [Double],
             detailData: WalletBalanceDetailData?,
+            showsCategoryBreakdown: Bool,
         ) {
             self.canExpand = canExpand
             self.isExpanded = isExpanded
@@ -44,6 +46,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             self.todayChange = todayChange
             self.sparklineValues = sparklineValues
             self.detailData = detailData
+            self.showsCategoryBreakdown = showsCategoryBreakdown
         }
         
     }
@@ -112,6 +115,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         todayChange: nil,
         sparklineValues: [],
         detailData: nil,
+        showsCategoryBreakdown: true,
     )
     private var highlightedIndex: Int?
     private var lastRenderedRange: BalanceHistoryRange?
@@ -705,7 +709,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             }
         }
         
-        let breakdown = state.detailData?.categoryBreakdown ?? []
+        let breakdown = state.showsCategoryBreakdown ? (state.detailData?.categoryBreakdown ?? []) : []
         if let categoryStackView {
             if breakdown.isEmpty {
                 categoryStackView.isHidden = true

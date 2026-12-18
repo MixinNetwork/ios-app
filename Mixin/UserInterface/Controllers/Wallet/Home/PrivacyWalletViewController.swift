@@ -29,6 +29,7 @@ final class PrivacyWalletViewController: WalletViewController {
         todayChange: nil,
         sparklineValues: [],
         detailData: nil,
+        showsCategoryBreakdown: true,
     )
     
     private var reloadingPublisher: Set<AnyCancellable> = []

@@ -877,6 +877,9 @@
 "large_amount_confirmation" = "Large Amount Confirmation";
 "large_amount_confirmation_with_symbol" = "Large Amount Confirmation(%@)";
 "large_amount_reminder" = "The value of this transfer of %1$@ is up to %2$@. Please ensure the amount is correct.";
+"last_1m" = "Last 1M";
+"last_1w" = "Last 1W";
+"last_1y" = "Last 1Y";
 "last_active_time" = "Last active %@";
 "last_backup_hint" = "Last backup on %@, total size %@.";
 "later" = "Later";
@@ -1876,6 +1879,8 @@
 "title_participants_count" = "%d Participants";
 "to" = "To";
 "today" = "Today";
+"today_pnl" = "Today's PnL";
+"today_pnl_desc" = "The change in your asset value compared to 00:00 today in your local time zone, including transfers in and out.\n\nNote: Cash Account, Earn Account, Positions, and Collectibles are not included in Today's PnL.";
 "token" = "Token";
 "top_count" = "Top %d";
 "top_gainers" = "Top Gainers";
@@ -2084,6 +2089,7 @@
 "wallet" = "Wallet";
 "wallet_already_added" = "This wallet has already been added";
 "wallet_already_imported" = "This wallet has already been imported";
+"wallet_balance_no_data" = "No balance history available";
 "wallet_buy_option_apple_pay_or_card" = "Apple Pay or Card";
 "wallet_buy_option_apple_pay_or_card_desc" = "Use Apple Pay, credit or debit card to buy crypto instantly.";
 "wallet_buy_option_bank_transfer" = "Bank Transfer";

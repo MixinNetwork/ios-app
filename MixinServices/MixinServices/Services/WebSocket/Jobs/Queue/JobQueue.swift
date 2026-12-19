@@ -5,6 +5,8 @@ open class JobQueue {
     
     public let queue = OperationQueue()
     
+    private let lock = NSLock()
+    
     public init(maxConcurrentOperationCount: Int) {
         queue.maxConcurrentOperationCount = maxConcurrentOperationCount
     }
@@ -27,14 +29,17 @@ open class JobQueue {
             return false
         }
         let jobId = job.getJobId()
-        guard !isExistJob(jodId: jobId) else {
-            return false
+        let added = lock.withLock {
+            guard !isExistJob(jodId: jobId) else {
+                return false
+            }
+            queue.addOperation(job)
+            return true
         }
-        queue.addOperation(job)
-        if WebSocketService.shared.isConnected && queue.isSuspended {
+        if added && WebSocketService.shared.isConnected && queue.isSuspended {
             resume()
         }
-        return true
+        return added
     }
 
     open func isExistRecoverAttachment() -> Bool {

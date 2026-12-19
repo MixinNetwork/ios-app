@@ -26,6 +26,16 @@ public final class OutputDAO: UserDatabaseDAO {
         db.select(with: "SELECT sequence FROM outputs WHERE asset = ? ORDER BY sequence DESC LIMIT 1", arguments: [asset])
     }
     
+    public func unspentOutputAmounts() -> [OutputAmount] {
+        let sql = """
+        SELECT asset, amount, inscription_hash
+        FROM outputs
+        WHERE state IN ('unspent', 'pending')
+            AND (inscription_hash IS NULL OR inscription_hash = '')
+        """
+        return db.select(with: sql)
+    }
+    
     public func availableOutputs(asset: String, limit: Int) -> [Output] {
         let sql = """
         SELECT *

@@ -15,11 +15,10 @@ final class PriceRangeAnimator {
     private(set) var to: PriceRange?
     private(set) var progress: Double = 1.0
     
-    private var displayLink: CADisplayLink?
-    private var lastTimestamp: CFTimeInterval?
+    private let driver = DisplayLinkDriver()
     
     var isAnimating: Bool {
-        displayLink != nil
+        driver.isRunning
     }
     
     var current: PriceRange? {
@@ -161,12 +160,11 @@ final class PriceRangeAnimator {
         from = currentRange
         to = next
         progress = 0.0
-        if startDisplayLink, displayLink == nil {
-            lastTimestamp = nil
-            let proxy = DisplayLinkProxy(target: self)
-            let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.step(_:)))
-            link.add(to: .main, forMode: .common)
-            displayLink = link
+        if startDisplayLink {
+            driver.start { [weak self] elapsed in
+                guard let self, advance(elapsed: elapsed) else { return }
+                onUpdate?()
+            }
         }
     }
     
@@ -199,37 +197,89 @@ final class PriceRangeAnimator {
     }
     
     func stopAnimation() {
-        displayLink?.invalidate()
-        displayLink = nil
-        lastTimestamp = nil
-    }
-    
-    fileprivate func handleDisplayLink(_ link: CADisplayLink) {
-        let now = link.timestamp
-        let elapsed: CFTimeInterval
-        if let lastTimestamp {
-            elapsed = Swift.max(0, now - lastTimestamp)
-        } else {
-            elapsed = link.targetTimestamp - link.timestamp
-        }
-        lastTimestamp = now
-        if advance(elapsed: elapsed) {
-            onUpdate?()
-        }
+        driver.stop()
     }
     
 }
 
-private final class DisplayLinkProxy {
+private final class DisplayLinkDriver {
     
-    weak var target: PriceRangeAnimator?
+    private var link: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval?
+    private var tick: ((CFTimeInterval) -> Void)?
     
-    init(target: PriceRangeAnimator) {
-        self.target = target
+    var isRunning: Bool { link != nil }
+    
+    func start(_ tick: @escaping (CFTimeInterval) -> Void) {
+        guard link == nil else { return }
+        self.tick = tick
+        let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
     }
     
-    @objc func step(_ link: CADisplayLink) {
-        target?.handleDisplayLink(link)
+    func stop() {
+        link?.invalidate()
+        link = nil
+        lastTimestamp = nil
+        tick = nil
+    }
+    
+    @objc private func step(_ link: CADisplayLink) {
+        let elapsed = lastTimestamp.map { Swift.max(0, link.timestamp - $0) } ?? Swift.max(0, link.targetTimestamp - link.timestamp)
+        lastTimestamp = link.timestamp
+        tick?(elapsed)
+    }
+    
+}
+
+class ScalarProgressAnimator {
+    
+    var onUpdate: (() -> Void)?
+    var onComplete: (() -> Void)?
+    private(set) var progress: Double = 1
+    
+    private let duration: CFTimeInterval
+    private let driver = DisplayLinkDriver()
+    
+    init(duration: CFTimeInterval) {
+        self.duration = duration
+    }
+    
+    deinit {
+        driver.stop()
+    }
+    
+    func start() {
+        stop()
+        progress = 0
+        driver.start { [weak self] elapsed in
+            self?.advance(elapsed: elapsed)
+        }
+        onUpdate?()
+    }
+    
+    func snapToEnd() {
+        stop()
+        progress = 1
+        onComplete?()
+        onUpdate?()
+    }
+    
+    func stop() {
+        driver.stop()
+    }
+    
+    @discardableResult
+    func advance(elapsed: CFTimeInterval) -> Bool {
+        guard progress < 1, elapsed > 0 else { return false }
+        progress = min(1, progress + elapsed / duration)
+        if progress == 1 {
+            snapToEnd()
+        } else {
+            onUpdate?()
+        }
+        return true
     }
     
 }

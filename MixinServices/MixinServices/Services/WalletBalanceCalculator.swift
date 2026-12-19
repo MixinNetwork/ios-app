@@ -350,6 +350,17 @@ public enum WalletBalanceCalculator {
         return peak
     }
     
+    public static func firstPositiveHour(sortedDeltas: [HourlyDeltaPoint]) -> Int64? {
+        var runningAmount: Decimal = 0
+        for delta in sortedDeltas {
+            runningAmount += delta.deltaAmount
+            if delta.bucketHour > 0, runningAmount > 0 {
+                return delta.bucketHour
+            }
+        }
+        return nil
+    }
+    
     // Computes historical portfolio values and total value change from hourly UTXO deltas
     // and historical asset prices without adjusting for deposits or withdrawals:
     //   value(t_k) = sum_i amount_i(floorToHour(t_k)) * price_i(t_k)
@@ -359,6 +370,8 @@ public enum WalletBalanceCalculator {
         storedPricesByAsset: [String: [AssetPriceHistory]],
         timestamps: [Int64],
         endTime: Int64,
+        trackedAssetIDs: Set<String>,
+        trimLeadingZeroValues: Bool,
     ) -> (valuePoints: [BalanceHistoryPoint], pnlPoints: [BalanceHistoryPoint]) {
         guard !assets.isEmpty, timestamps.count >= 2 else {
             return ([], [])
@@ -386,6 +399,7 @@ public enum WalletBalanceCalculator {
                 continue
             }
             
+            let isTracked = trackedAssetIDs.contains(asset.assetID)
             let deltas = asset.sortedDeltas
             var deltaIndex = 0
             var runningAmount: Decimal = 0
@@ -403,10 +417,16 @@ public enum WalletBalanceCalculator {
                 if time == endTime, let livePrice {
                     priceAtTime = livePrice
                 } else if !history.isEmpty {
-                    while priceIndex < history.count - 1, history[priceIndex + 1].bucketAt <= time {
-                        priceIndex += 1
+                    if trimLeadingZeroValues, time < endTime, history[0].bucketAt > time {
+                        priceAtTime = nil
+                    } else {
+                        while priceIndex < history.count - 1, history[priceIndex + 1].bucketAt <= time {
+                            priceIndex += 1
+                        }
+                        priceAtTime = history[priceIndex].priceUSD
                     }
-                    priceAtTime = history[priceIndex].priceUSD
+                } else if trimLeadingZeroValues, time < endTime, isTracked {
+                    priceAtTime = nil
                 } else {
                     priceAtTime = livePrice
                 }
@@ -417,11 +437,25 @@ public enum WalletBalanceCalculator {
             }
         }
         
-        let startValue = values[0]
-        let valuePoints = zip(timestamps, values).map {
+        let startIndex: Int
+        if trimLeadingZeroValues {
+            guard let firstPositiveIndex = values.firstIndex(where: { $0 > 0 }),
+                  values.count - firstPositiveIndex >= 2
+            else {
+                return ([], [])
+            }
+            startIndex = firstPositiveIndex
+        } else {
+            startIndex = 0
+        }
+        
+        let trimmedTimestamps = timestamps[startIndex...]
+        let trimmedValues = values[startIndex...]
+        let startValue = values[startIndex]
+        let valuePoints = zip(trimmedTimestamps, trimmedValues).map {
             BalanceHistoryPoint(timestampMilliseconds: $0, valueUSD: $1)
         }
-        let pnlPoints = zip(timestamps, values).map {
+        let pnlPoints = zip(trimmedTimestamps, trimmedValues).map {
             BalanceHistoryPoint(timestampMilliseconds: $0, valueUSD: $1 - startValue)
         }
         return (valuePoints, pnlPoints)

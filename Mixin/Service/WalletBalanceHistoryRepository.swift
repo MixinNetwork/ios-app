@@ -278,9 +278,9 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                             let state = states[item.asset.assetID]
                             let syncedTo = state?.syncedTo(granularity: spec.granularity) ?? 0
                             let syncedFrom = state?.allSyncedFrom ?? 0
-                            let needsEarlierAllBackfill = spec.granularity == AssetPriceHistory.Granularity.all.rawValue
-                                && (syncedFrom <= 0 || windowStart < syncedFrom)
-                            return forceRefresh || syncedTo <= 0 || syncedTo != lastBucket || needsEarlierAllBackfill
+                            let needsAllWindowSync = !spec.pruneWindow
+                                && (syncedFrom <= 0 || syncedFrom != windowStart)
+                            return forceRefresh || syncedTo <= 0 || syncedTo != lastBucket || needsAllWindowSync
                         }
                         .sorted { $0.peakValue > $1.peakValue }
                         .map(\.asset)
@@ -311,12 +311,12 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                             }
                             // Buckets at or before `previous` were already fetched; zero-price results are never stored,
                             // so re-requesting them would repeat on every incremental sync.
-                            let needed = if range.fullWindow || (!spec.pruneWindow && isResampled) {
+                            let needed = if range.fullWindow
+                                || (!spec.pruneWindow && (isResampled || range.allSyncedFrom <= 0 || range.allSyncedFrom != windowStart))
+                            {
                                 true
-                            } else if spec.pruneWindow {
-                                bucket > range.previous
                             } else {
-                                bucket > range.previous || (range.allSyncedFrom > 0 && bucket < range.allSyncedFrom)
+                                bucket > range.previous
                             }
                             return needed ? range.assetID : nil
                         }
@@ -426,21 +426,16 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                                 let previous = latest.syncedTo(granularity: spec.granularity)
                                 let current = Int64(floor(Date().timeIntervalSince1970 * Double(MSEC_PER_SEC)))
                                 let rolledBack = previous > spec.lastBucket(now: current)
-                                let earlier = !spec.pruneWindow && (latest.allSyncedFrom <= 0 || windowStart < latest.allSyncedFrom)
+                                let allWindowChanged = !spec.pruneWindow
+                                    && (latest.allSyncedFrom <= 0 || latest.allSyncedFrom != windowStart)
                                 if !rolledBack && previous > lastBucket {
                                     return nil
                                 }
-                                if !forceRefresh && !earlier && previous == lastBucket {
+                                if !forceRefresh && !allWindowChanged && previous == lastBucket {
                                     return nil
                                 }
                                 let clear = complete && (forceRefresh || rolledBack || (previous > 0 && previous < windowStart))
-                                let allSyncedFrom: Int64? = if spec.pruneWindow {
-                                    nil
-                                } else if clear || latest.allSyncedFrom <= 0 {
-                                    windowStart
-                                } else {
-                                    min(latest.allSyncedFrom, windowStart)
-                                }
+                                let allSyncedFrom: Int64? = spec.pruneWindow ? nil : windowStart
                                 let next = complete ? latest.updating(
                                     granularity: spec.granularity,
                                     syncedTo: lastBucket,
@@ -550,11 +545,41 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         if spec.pruneWindow {
             return spec.windowStart(lastBucket: lastBucket)
         }
+        let trackedAssetIDs = Set(
+            assets
+                .filter { trackedPeakValueUSD(asset: $0, windowStart: 0) != nil }
+                .map(\.assetID)
+        )
+        let untrackedAssetIDs = Array(
+            Set(
+                assets
+                    .map(\.assetID)
+                    .filter { !trackedAssetIDs.contains($0) }
+            )
+        )
+        let cachedPricedAssetIDs: Set<String> = if untrackedAssetIDs.isEmpty {
+            []
+        } else {
+            Set(
+                AssetPriceHistoryDAO.shared
+                    .pricesSince(
+                        assetIDs: untrackedAssetIDs,
+                        granularity: spec.granularity,
+                        fromBucket: 0,
+                    )
+                    .compactMap { row in
+                        guard let price = Decimal(string: row.priceUSD, locale: .enUSPOSIX), price > 0 else {
+                            return nil
+                        }
+                        return row.assetID
+                    }
+            )
+        }
+        let candidateAssetIDs = trackedAssetIDs.union(cachedPricedAssetIDs)
         let earliest = assets
             .lazy
-            .flatMap(\.sortedDeltas)
-            .map(\.bucketHour)
-            .filter { $0 > 0 }
+            .filter { candidateAssetIDs.contains($0.assetID) }
+            .compactMap { WalletBalanceCalculator.firstPositiveHour(sortedDeltas: $0.sortedDeltas) }
             .min()
         guard let earliest else {
             return Self.weeklySpec.windowStart(lastBucket: lastBucket)
@@ -629,26 +654,61 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             )
         )
         
-        let prices: [AssetPriceHistory] = if trackedAssetIDs.isEmpty {
+        let priceQueryAssetIDs = spec.pruneWindow
+            ? trackedAssetIDs
+            : Array(Set(assets.map(\.assetID)))
+        let prices: [AssetPriceHistory] = if priceQueryAssetIDs.isEmpty {
             []
         } else {
             AssetPriceHistoryDAO.shared
-                .pricesSince(assetIDs: trackedAssetIDs, granularity: spec.granularity, fromBucket: windowStart)
+                .pricesSince(assetIDs: priceQueryAssetIDs, granularity: spec.granularity, fromBucket: windowStart)
                 .filter { $0.bucketAt <= lastBucket && $0.bucketAt <= now }
         }
-        if prices.isEmpty && !trackedAssetIDs.isEmpty {
-            let syncedIDs = Set(
+        let gridBuckets = Self.buildBuckets(from: windowStart, to: lastBucket, step: spec.bucketMilliseconds)
+        if spec.pruneWindow {
+            if prices.isEmpty && !trackedAssetIDs.isEmpty {
+                let syncedIDs = Set(
+                    AssetPriceHistoryDAO.shared
+                        .syncStates(assetIDs: trackedAssetIDs)
+                        .filter { $0.syncedTo(granularity: spec.granularity) > 0 }
+                        .map(\.assetID)
+                )
+                if syncedIDs.count < trackedAssetIDs.count {
+                    return ([], [])
+                }
+            }
+        } else if !trackedAssetIDs.isEmpty {
+            let statesByAssetID = Dictionary(
                 AssetPriceHistoryDAO.shared
                     .syncStates(assetIDs: trackedAssetIDs)
-                    .filter { $0.syncedTo(granularity: spec.granularity) > 0 }
-                    .map(\.assetID)
+                    .map { ($0.assetID, $0) },
+                uniquingKeysWith: { _, latest in latest }
             )
-            if syncedIDs.count < trackedAssetIDs.count {
-                return ([], [])
+            let requiredBuckets = Set(
+                Self.sampledIndices(count: gridBuckets.count, limit: spec.maxBuckets).map { gridBuckets[$0] }
+            )
+            let positiveBucketsByAssetID: [String: Set<Int64>] = prices.reduce(into: [:]) { result, row in
+                guard let price = Decimal(string: row.priceUSD, locale: .enUSPOSIX), price > 0 else {
+                    return
+                }
+                result[row.assetID, default: []].insert(row.bucketAt)
+            }
+            for assetID in trackedAssetIDs {
+                guard let state = statesByAssetID[assetID],
+                      state.allSyncedTo > 0,
+                      state.allSyncedFrom > 0
+                else {
+                    return ([], [])
+                }
+                if state.allSyncedFrom != windowStart {
+                    let cachedBuckets = positiveBucketsByAssetID[assetID] ?? []
+                    if !requiredBuckets.isSubset(of: cachedBuckets) {
+                        return ([], [])
+                    }
+                }
             }
         }
         
-        let gridBuckets = Self.buildBuckets(from: windowStart, to: lastBucket, step: spec.bucketMilliseconds)
         let ordered = Array(Set(gridBuckets.filter { $0 < now })).sorted()
         let fullHistorical = spec.pruneWindow ? Array(ordered.suffix(spec.maxBuckets)) : ordered
         let fullTimestamps = fullHistorical + [now]
@@ -657,14 +717,17 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             storedPricesByAsset: Dictionary(grouping: prices, by: \.assetID),
             timestamps: fullTimestamps,
             endTime: now,
+            trackedAssetIDs: Set(trackedAssetIDs),
+            trimLeadingZeroValues: !spec.pruneWindow,
         )
+        let effectiveHistoricalCount = fullValues.count - 1
         if !spec.pruneWindow,
-           fullHistorical.count > spec.maxBuckets,
+           effectiveHistoricalCount > spec.maxBuckets,
            spec.maxBuckets >= 2,
-           fullValues.count == fullTimestamps.count
+           fullValues.count == fullPnLs.count
         {
-            var sampledIndices = Self.sampledIndices(count: fullHistorical.count, limit: spec.maxBuckets)
-            sampledIndices.append(fullTimestamps.count - 1)
+            var sampledIndices = Self.sampledIndices(count: effectiveHistoricalCount, limit: spec.maxBuckets)
+            sampledIndices.append(fullValues.count - 1)
             return (
                 sampledIndices.map { fullValues[$0] },
                 sampledIndices.map { fullPnLs[$0] }

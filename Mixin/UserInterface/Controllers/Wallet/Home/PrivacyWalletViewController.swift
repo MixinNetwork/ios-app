@@ -858,7 +858,11 @@ final class PrivacyWalletViewController: WalletViewController {
             )
             TokenExtraDAO.shared.insertOrUpdateHidden(extra: extra)
             DispatchQueue.main.async {
-                self?.reloadData()
+                guard let self else {
+                    return
+                }
+                self.reloadData()
+                self.scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: false)
             }
         }
     }

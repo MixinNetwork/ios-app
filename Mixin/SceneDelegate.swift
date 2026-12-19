@@ -391,11 +391,8 @@ extension SceneDelegate {
     
     @discardableResult
     private func handleURL(_ url: URL, from source: UrlWindow.Source) -> Bool {
-        if AppsFlyerService.shared.handleURL(url) {
-            return true
-        }
         guard LoginManager.shared.isLoggedIn else {
-            return false
+            return AppsFlyerService.shared.handleURL(url)
         }
         guard isReadyToHandleEvents else {
             pendingURL = (url, source)
@@ -407,11 +404,8 @@ extension SceneDelegate {
     
     @discardableResult
     private func handleUserActivity(_ userActivity: NSUserActivity) -> Bool {
-        if let handled = AppsFlyerService.shared.handleUserActivity(userActivity) {
-            return handled
-        }
         guard LoginManager.shared.isLoggedIn else {
-            return false
+            return AppsFlyerService.shared.handleUserActivity(userActivity) ?? false
         }
         guard isReadyToHandleEvents else {
             pendingUserActivity = userActivity
@@ -457,6 +451,9 @@ extension SceneDelegate {
     
     @discardableResult
     private func performUserActivity(_ userActivity: NSUserActivity) -> Bool {
+        if let handled = AppsFlyerService.shared.handleUserActivity(userActivity) {
+            return handled
+        }
         if SpotlightManager.isAvailable && SpotlightManager.shared.canContinue(activity: userActivity) {
             SpotlightManager.shared.contiune(activity: userActivity)
             return true

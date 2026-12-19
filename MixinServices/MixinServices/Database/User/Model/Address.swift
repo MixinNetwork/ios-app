@@ -115,4 +115,68 @@ extension Address {
         || tag.lowercased().contains(keyword)
     }
     
+    func matches(endpoint: String) -> Bool {
+        if ChainID.evmChainIDs.contains(chainId) {
+            if tag.isEmpty {
+                return endpoint.lowercased() == destination.lowercased()
+            } else {
+                let tagSuffix = ":" + tag
+                return endpoint.hasSuffix(tagSuffix)
+                    && endpoint.dropLast(tagSuffix.count).lowercased() == destination.lowercased()
+            }
+        } else {
+            return endpoint == Self.fullRepresentation(destination: destination, tag: tag)
+        }
+    }
+    
+    func jsonEndpointSQL(column: String, field: String) -> GRDB.SQL {
+        let ignoreCase = ChainID.evmChainIDs.contains(chainId)
+        let marker = "\"\(field)\":"
+        let columnSQL = GRDB.SQL(sql: column)
+        if tag.isEmpty {
+            let needle = marker + Self.jsonEncodedString(destination)
+            if ignoreCase {
+                return "instr(lower(\(columnSQL)), lower(\(needle))) > 0"
+            } else {
+                return "instr(\(columnSQL), \(needle)) > 0"
+            }
+        } else if !ignoreCase {
+            let fullAddress = Self.fullRepresentation(destination: destination, tag: tag)
+            let needle = marker + Self.jsonEncodedString(fullAddress)
+            return "instr(\(columnSQL), \(needle)) > 0"
+        } else {
+            let destinationPrefix = String(Self.jsonEncodedString(destination).dropLast())
+            let tagSuffix = String(Self.jsonEncodedString(":\(tag)").dropFirst())
+            let start: GRDB.SQL = "instr(\(columnSQL), \(marker)) + \(marker.count)"
+            return "(instr(\(columnSQL), \(marker)) > 0 AND substr(\(columnSQL), \(start), length(\(destinationPrefix))) = \(destinationPrefix) COLLATE NOCASE AND substr(\(columnSQL), \(start) + length(\(destinationPrefix)), length(\(tagSuffix))) = \(tagSuffix) COLLATE BINARY)"
+        }
+    }
+    
+    func plainEndpointSQL(column: String) -> GRDB.SQL {
+        let columnSQL = GRDB.SQL(sql: column)
+        if !ChainID.evmChainIDs.contains(chainId) {
+            let fullAddress = Self.fullRepresentation(destination: destination, tag: tag)
+            return "\(columnSQL) = \(fullAddress) COLLATE BINARY"
+        } else if tag.isEmpty {
+            return "\(columnSQL) = \(destination) COLLATE NOCASE"
+        } else {
+            let tagSuffix = ":\(tag)"
+            return "(length(\(columnSQL)) = length(\(destination)) + length(\(tagSuffix)) AND substr(\(columnSQL), 1, length(\(destination))) = \(destination) COLLATE NOCASE AND substr(\(columnSQL), length(\(destination)) + 1) = \(tagSuffix) COLLATE BINARY)"
+        }
+    }
+    
+    private static func jsonEncodedString(_ value: String) -> String {
+        if let data = try? JSONEncoder().encode([value]),
+           let encoded = String(data: data, encoding: .utf8),
+           encoded.count >= 2
+        {
+            return String(encoded.dropFirst().dropLast())
+        } else {
+            let escaped = value
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            return "\"\(escaped)\""
+        }
+    }
+    
 }

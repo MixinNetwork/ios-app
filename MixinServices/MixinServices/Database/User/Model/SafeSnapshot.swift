@@ -295,7 +295,23 @@ extension SafeSnapshot {
             }
             if !addresses.isEmpty {
                 isIncluded = isIncluded && addresses.contains(where: { address in
-                    snapshot.deposit?.sender == address.destination || snapshot.withdrawal?.receiver == address.destination
+                    if let sender = snapshot.deposit?.sender, address.matches(endpoint: sender) {
+                        return true
+                    }
+                    if let receiver = snapshot.withdrawal?.receiver {
+                        if address.matches(endpoint: receiver) {
+                            return true
+                        }
+                        if snapshot.type == SnapshotType.withdrawal.rawValue && !address.tag.isEmpty {
+                            // Local withdrawal snapshots omit the tag in withdrawal.receiver; let SQL filter by raw_transactions.receiver_id.
+                            if ChainID.evmChainIDs.contains(address.chainId) {
+                                return receiver.lowercased() == address.destination.lowercased()
+                            } else {
+                                return receiver == address.destination
+                            }
+                        }
+                    }
+                    return false
                 })
             }
             if let startDate {

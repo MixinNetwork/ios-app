@@ -35,8 +35,13 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     static func newAddress(
         token: ValuableOnChainToken,
         switchableNetworks: [AddressBookNetwork],
+        onFinish: (() -> Void)?,
     ) -> AddressInfoInputViewController {
-        let controller = AddressInfoInputViewController(token: token, intent: .newAddress, inputContent: .destination)
+        let controller = AddressInfoInputViewController(
+            token: token,
+            intent: .newAddress(onFinish: onFinish),
+            inputContent: .destination,
+        )
         controller.switchableNetworks = switchableNetworks
         return controller
     }
@@ -337,9 +342,16 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
                 guard let self, let navigationController = self.navigationController else {
                     return
                 }
+                let onFinish: (() -> Void)? = switch self.intent {
+                case let .newAddress(onFinish):
+                    onFinish
+                case .oneTimeWithdraw:
+                    nil
+                }
                 let input: AddressInfoInputViewController = .newAddress(
                     token: token,
                     switchableNetworks: self.switchableNetworks,
+                    onFinish: onFinish,
                 )
                 var viewControllers = navigationController.viewControllers
                 if let index = viewControllers.firstIndex(of: self) {
@@ -477,7 +489,7 @@ extension AddressInfoInputViewController: QRCodeScannerViewControllerDelegate {
 extension AddressInfoInputViewController {
     
     private enum Intent {
-        case newAddress
+        case newAddress(onFinish: (() -> Void)?)
         case oneTimeWithdraw
     }
     
@@ -539,7 +551,13 @@ extension AddressInfoInputViewController {
             tag: address.tag,
             action: .add
         )
-        preview.onSavingSuccess = {
+        let onFinish: (() -> Void)? = switch intent {
+        case let .newAddress(onFinish):
+            onFinish
+        case .oneTimeWithdraw:
+            nil
+        }
+        preview.onSavingSuccess = { [weak preview] in
             reporter.report(event: .addAddressEnd)
             guard let navigationController = self.navigationController else {
                 return
@@ -549,6 +567,7 @@ extension AddressInfoInputViewController {
                 viewControllers.removeLast()
             }
             navigationController.setViewControllers(viewControllers, animated: false)
+            preview?.onDismiss = onFinish
         }
         present(preview, animated: true)
     }

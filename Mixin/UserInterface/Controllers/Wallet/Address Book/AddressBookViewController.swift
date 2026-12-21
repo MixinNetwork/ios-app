@@ -262,13 +262,28 @@ final class AddressBookViewController: UIViewController {
             presentingViewController?.dismiss(animated: true) {
                 // The native asset of a chain shares the chain's ID
                 AddressBookTokenLoader.load(assetID: network.chainID, chain: network.chain) { token in
-                    let input: AddressInfoInputViewController = .newAddress(token: token, switchableNetworks: networks)
+                    let input: AddressInfoInputViewController = .newAddress(
+                        token: token,
+                        switchableNetworks: networks,
+                        onFinish: nil,
+                    )
                     UIApplication.shared.homeNavigationController?.pushViewController(input, animated: true)
                 }
             }
-        case let .pickUp(token, _):
-            presentingViewController?.dismiss(animated: true) {
-                let input: AddressInfoInputViewController = .newAddress(token: token, switchableNetworks: [])
+        case let .pickUp(token, onSelect):
+            let presenter = presentingViewController
+            presenter?.dismiss(animated: true) {
+                let input: AddressInfoInputViewController = .newAddress(
+                    token: token,
+                    switchableNetworks: [],
+                    onFinish: { [weak presenter] in
+                        guard let presenter else {
+                            return
+                        }
+                        let book = AddressBookViewController(intent: .pickUp(token: token, onSelect: onSelect))
+                        presenter.present(book, animated: true)
+                    },
+                )
                 UIApplication.shared.homeNavigationController?.pushViewController(input, animated: true)
             }
         }

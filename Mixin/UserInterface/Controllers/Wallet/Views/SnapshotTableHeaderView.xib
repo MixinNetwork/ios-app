@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="23504" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" colorMatched="YES">
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="25098" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" colorMatched="YES">
     <device id="retina6_12" orientation="portrait" appearance="light"/>
     <dependencies>
         <deployment identifier="iOS"/>
-        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23506"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="25073"/>
         <capability name="Named colors" minToolsVersion="9.0"/>
         <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
     </dependencies>
@@ -16,7 +16,7 @@
         <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner" customClass="SafeSnapshotViewController" customModule="Mixin" customModuleProvider="target"/>
         <placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
         <view contentMode="scaleToFill" id="KFW-NW-lZu" customClass="SnapshotTableHeaderView" customModule="Mixin" customModuleProvider="target">
-            <rect key="frame" x="0.0" y="0.0" width="393" height="190"/>
+            <rect key="frame" x="0.0" y="0.0" width="393" height="210"/>
             <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
             <subviews>
                 <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" alignment="center" spacing="-4" translatesAutoresizingMaskIntoConstraints="NO" id="u3L-Nc-1Cs">
@@ -55,24 +55,24 @@
                             </constraints>
                         </view>
                         <stackView opaque="NO" contentMode="scaleToFill" spacing="4" translatesAutoresizingMaskIntoConstraints="NO" id="KPp-KY-UgW">
-                            <rect key="frame" x="88" y="80" width="177" height="55.666666666666657"/>
+                            <rect key="frame" x="88" y="80" width="177" height="60"/>
                             <subviews>
                                 <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="5Rn-vU-k45">
-                                    <rect key="frame" x="0.0" y="6" width="3" height="49.666666666666664"/>
+                                    <rect key="frame" x="0.0" y="26" width="3" height="34"/>
                                     <color key="backgroundColor" white="0.0" alpha="0.0" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
                                     <constraints>
                                         <constraint firstAttribute="width" constant="3" id="drn-3k-NGR"/>
                                     </constraints>
                                 </view>
                                 <label opaque="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="+0.00001342" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="P9h-ae-m2f">
-                                    <rect key="frame" x="7" y="6" width="142.33333333333334" height="49.666666666666664"/>
+                                    <rect key="frame" x="7" y="26" width="142.33333333333334" height="34"/>
                                     <gestureRecognizers/>
                                     <fontDescription key="fontDescription" name="MixinCondensed-Regular" family="Mixin Condensed" pointSize="34"/>
                                     <color key="textColor" red="0.16078431369999999" green="0.74509803919999995" blue="0.45098039220000002" alpha="1" colorSpace="calibratedRGB"/>
                                     <nil key="highlightedColor"/>
                                 </label>
                                 <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="ETH" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontForContentSizeCategory="YES" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="Z0P-cq-qAP" customClass="InsetLabel" customModule="Mixin" customModuleProvider="target">
-                                    <rect key="frame" x="153.33333333333331" y="6" width="23.666666666666657" height="49.666666666666664"/>
+                                    <rect key="frame" x="153.33333333333331" y="26" width="23.666666666666657" height="34"/>
                                     <fontDescription key="fontDescription" style="UICTFontTextStyleCaption1"/>
                                     <color key="textColor" name="text"/>
                                     <nil key="highlightedColor"/>
@@ -81,7 +81,7 @@
                             <edgeInsets key="layoutMargins" top="6" left="0.0" bottom="0.0" right="0.0"/>
                         </stackView>
                         <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="≈ $4080.73" textAlignment="center" lineBreakMode="tailTruncation" numberOfLines="2" baselineAdjustment="alignBaselines" adjustsFontForContentSizeCategory="YES" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="DWF-GB-gKf">
-                            <rect key="frame" x="143.66666666666666" y="131.66666666666666" width="66" height="14.333333333333343"/>
+                            <rect key="frame" x="143.66666666666666" y="136" width="66" height="10"/>
                             <fontDescription key="fontDescription" style="UICTFontTextStyleCaption1"/>
                             <color key="textColor" name="text_tertiary"/>
                             <nil key="highlightedColor"/>
@@ -104,7 +104,7 @@
                 <constraint firstItem="u3L-Nc-1Cs" firstAttribute="leading" secondItem="KFW-NW-lZu" secondAttribute="leading" constant="20" id="Hfp-EM-SpU"/>
                 <constraint firstItem="0OM-lb-5R8" firstAttribute="top" secondItem="u3L-Nc-1Cs" secondAttribute="bottom" constant="16" id="OYq-fX-8Na"/>
                 <constraint firstAttribute="trailing" secondItem="u3L-Nc-1Cs" secondAttribute="trailing" priority="999" constant="20" id="Pnh-RT-FRg"/>
-                <constraint firstAttribute="bottom" secondItem="0OM-lb-5R8" secondAttribute="bottom" id="s0h-Ae-HY6"/>
+                <constraint firstAttribute="bottom" secondItem="0OM-lb-5R8" secondAttribute="bottom" constant="20" id="s0h-Ae-HY6"/>
             </constraints>
             <freeformSimulatedSizeMetrics key="simulatedDestinationMetrics"/>
             <connections>

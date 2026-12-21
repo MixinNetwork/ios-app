@@ -13,7 +13,7 @@ extension LoginAccountHandler where Self: UIViewController {
     ) -> MixinAPIError? {
         guard
             !account.pinToken.isEmpty,
-            let remotePublicKey = Data(base64Encoded: account.pinToken),
+            let remotePublicKey = Data(base64URLEncoded: account.pinToken),
             let pinToken = AgreementCalculator.agreement(
                 publicKey: remotePublicKey,
                 privateKey: sessionKey.x25519Representation

@@ -24,6 +24,7 @@ enum MixinURL {
         static let deviceTransfer = "device-transfer"
         static let buy = "buy"
         static let walletConnect = "wc"
+        static let info = "info"
     }
     
     case codes(String)
@@ -40,6 +41,7 @@ enum MixinURL {
     case upgradeDesktop
     case deviceTransfer(DeviceTransferCommand)
     case buy
+    case info
     
     // Dapps may redirects to some undocumented URIs, in that case the value will be nil
     case walletConnect(WalletConnectURI?)
@@ -95,6 +97,8 @@ enum MixinURL {
                 }
             } else if url.host == Host.buy {
                 self = .buy
+            } else if url.host == Host.info {
+                self = .info
             } else {
                 self = .unknown(url)
             }

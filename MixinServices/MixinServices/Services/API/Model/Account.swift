@@ -95,7 +95,7 @@ extension Account: Codable {
         case hasPIN = "has_pin"
         case saltExportedAt = "salt_exported_at"
         case hasEmergencyContact = "has_emergency_contact"
-        case pinToken = "pin_token"
+        case pinToken = "pin_token_base64"
         case fiatCurrency = "fiat_currency"
         case transferNotificationThreshold = "transfer_notification_threshold"
         case transferConfirmationThreshold = "transfer_confirmation_threshold"

@@ -55,7 +55,7 @@ public class MixinService {
                 if isError {
                     requestSignalKeyUsers.append(BlazeMessageParamSession(userId: p.userId, sessionId: p.sessionId))
                 } else {
-                    signalKeyMessages.append(TransferMessage(recipientId: p.userId, data: cipherText, sessionId: p.sessionId))
+                    signalKeyMessages.append(TransferMessage(recipientId: p.userId, dataBase64: cipherText, sessionId: p.sessionId))
                 }
             } else {
                 requestSignalKeyUsers.append(BlazeMessageParamSession(userId: p.userId, sessionId: p.sessionId))
@@ -74,7 +74,7 @@ public class MixinService {
                 }
                 try SignalProtocol.shared.processSession(userId: recipientId, key: signalKey)
                 let (cipherText, _) = try SignalProtocol.shared.encryptSenderKey(conversationId: conversationId, recipientId: recipientId, sessionId: signalKey.sessionId)
-                signalKeyMessages.append(TransferMessage(recipientId: recipientId, data: cipherText, sessionId: signalKey.sessionId))
+                signalKeyMessages.append(TransferMessage(recipientId: recipientId, dataBase64: cipherText, sessionId: signalKey.sessionId))
                 keys.append(recipientId)
             }
 
@@ -162,7 +162,7 @@ public class MixinService {
         guard !isError else {
             return false
         }
-        let signalKeyMessages = [TransferMessage(recipientId: recipientId, data: cipherText, sessionId: sessionId)]
+        let signalKeyMessages = [TransferMessage(recipientId: recipientId, dataBase64: cipherText, sessionId: sessionId)]
         let checksum = ConversationChecksumCalculator.checksum(conversationId: conversationId)
         let param = BlazeMessageParam(conversationId: conversationId, messages: signalKeyMessages, checksum: checksum)
         let blazeMessage = BlazeMessage(params: param, action: BlazeMessageAction.createSignalKeyMessage.rawValue)
@@ -187,8 +187,8 @@ public class MixinService {
 
     func sendNoKeyMessage(conversationId: String, recipientId: String) {
         let plainData = PlainJsonMessagePayload(action: PlainDataAction.NO_KEY.rawValue, messages: nil, messageId: nil, ackMessages: nil, content: nil)
-        let encoded = (try? JSONEncoder.default.encode(plainData))?.base64EncodedString() ?? ""
-        let params = BlazeMessageParam(conversationId: conversationId, recipientId: recipientId, category: MessageCategory.PLAIN_JSON.rawValue, data: encoded, status: MessageStatus.SENDING.rawValue, messageId: UUID().uuidString.lowercased())
+        let encoded = (try? JSONEncoder.default.encode(plainData))?.base64RawURLEncodedString() ?? ""
+        let params = BlazeMessageParam(conversationId: conversationId, recipientId: recipientId, category: MessageCategory.PLAIN_JSON.rawValue, dataBase64: encoded, status: MessageStatus.SENDING.rawValue, messageId: UUID().uuidString.lowercased())
         let blazeMessage = BlazeMessage(params: params, action: BlazeMessageAction.createMessage.rawValue)
         SendMessageService.shared.sendMessage(conversationId: conversationId, userId: recipientId, blazeMessage: blazeMessage, action: .SEND_NO_KEY)
     }

@@ -665,8 +665,8 @@ extension GroupCall {
         Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Request \(request.debugDescription)")
         switch messenger.request(request) {
         case .success(let data):
-            guard let responseData = Data(base64Encoded: data.data) else {
-                Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] invalid response data: \(data.data)")
+            guard let responseData = Data(base64URLEncoded: data.dataBase64) else {
+                Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] invalid response data: \(data.dataBase64)")
                 return .failure(.invalidKrakenResponse)
             }
             guard let data = try? JSONDecoder.default.decode(KrakenPublishResponse.self, from: responseData) else {

@@ -198,7 +198,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                 d1Values = computeLocalPrivacySeries(assets: assets, range: .day).valuePoints
             }
         }
-        let todayChange = Self.latest24hChange(from: d1Values)
+        let todayChange = Self.utcTodayChange(from: d1Values)
         let sparklineValues = Self.sparklineValues(from: values)
         var canExpand = total > 0 || !sparklineValues.isEmpty
         if !canExpand && !assets.isEmpty {
@@ -502,15 +502,19 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         }
     }
     
-    private static func latest24hChange(from valuePoints: [BalanceHistoryPoint]) -> WalletBalanceChange? {
-        guard valuePoints.count >= 2,
-              let start = valuePoints.first?.valueUSD,
-              let end = valuePoints.last?.valueUSD
-        else {
+    private static func utcTodayChange(from valuePoints: [BalanceHistoryPoint]) -> WalletBalanceChange? {
+        guard valuePoints.count >= 2, let end = valuePoints.last else {
+            return nil
+        }
+        let utcDayStart = WalletBalanceCalculator.floorToBucket(
+            end.timestampMilliseconds,
+            bucketMilliseconds: WalletBalanceCalculator.dayMilliseconds,
+        )
+        guard let start = valuePoints.first(where: { $0.timestampMilliseconds == utcDayStart })?.valueUSD else {
             return nil
         }
         return WalletBalanceCalculator.balanceChangeWithPercentage(
-            change: end - start,
+            change: end.valueUSD - start,
             openingValue: start,
         )
     }

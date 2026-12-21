@@ -217,7 +217,7 @@ struct WithdrawPaymentOperation {
             createdAt: now,
             traceID: traceID,
             inscriptionHash: nil,
-            withdrawal: .init(hash: "", receiver: address.destination)
+            withdrawal: .init(hash: "", receiver: fullAddress)
         )
         if let feeOutputs, let feeTx {
             guard let feeResponse = verifyResponses.first(where: { $0.requestID == feeTraceID }) else {

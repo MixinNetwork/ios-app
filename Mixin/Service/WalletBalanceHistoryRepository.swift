@@ -173,11 +173,6 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             hasCollectibles: false,
         )
         let total = categoryBreakdown.reduce(Decimal.zero) { $0 + $1.valueUSD }
-        let change = categoryBreakdown.reduce(Decimal.zero) { $0 + $1.todayChangeUSD }
-        let todayChange = WalletBalanceCalculator.todayChangeWithPercentage(
-            changeUSD: change,
-            totalUSD: total
-        )
         let assets: [AssetBalanceSeries]
         if !userID.isEmpty,
            (try? AssetPriceHistoryDAO.shared.ensureCacheVersion()) != nil,
@@ -190,12 +185,20 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         }
         let values: [BalanceHistoryPoint]
         let pnls: [BalanceHistoryPoint]
+        let d1Values: [BalanceHistoryPoint]
         if assets.isEmpty {
             values = []
             pnls = []
+            d1Values = []
         } else {
             (values, pnls) = computeLocalPrivacySeries(assets: assets, range: selectedRange)
+            if selectedRange == .day {
+                d1Values = values
+            } else {
+                d1Values = computeLocalPrivacySeries(assets: assets, range: .day).valuePoints
+            }
         }
+        let todayChange = Self.latest24hChange(from: d1Values)
         let sparklineValues = Self.sparklineValues(from: values)
         var canExpand = total > 0 || !sparklineValues.isEmpty
         if !canExpand && !assets.isEmpty {
@@ -497,6 +500,19 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         else {
             throw CancellationError()
         }
+    }
+    
+    private static func latest24hChange(from valuePoints: [BalanceHistoryPoint]) -> WalletBalanceChange? {
+        guard valuePoints.count >= 2,
+              let start = valuePoints.first?.valueUSD,
+              let end = valuePoints.last?.valueUSD
+        else {
+            return nil
+        }
+        return WalletBalanceCalculator.balanceChangeWithPercentage(
+            change: end - start,
+            openingValue: start,
+        )
     }
     
     private static func sparklineValues(from valuePoints: [BalanceHistoryPoint]) -> [Double] {

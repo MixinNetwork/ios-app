@@ -708,7 +708,7 @@ final class PrivacyWalletViewController: WalletViewController {
         if didUpdate {
             let isExpanded = balanceChartState.isExpanded
             let selectedRange = balanceChartState.selectedRange
-            guard finishedRange == selectedRange || !balanceChartState.canExpand else {
+            guard finishedRange == selectedRange || finishedRange == .day || !balanceChartState.canExpand else {
                 return
             }
             dataLoadingQueue.async { [weak self] in

@@ -268,10 +268,9 @@ extension Web3TransactionDAO {
     ) -> [Web3Transaction] {
         var query = GRDB.SQL(sql: "SELECT * from transactions txn\n")
         
-        var conditions: [GRDB.SQL] = []
-        if filter.addresses.isEmpty {
-            conditions.append("txn.address IN (SELECT DISTINCT destination FROM addresses WHERE wallet_id = \(walletID))")
-        }
+        var conditions: [GRDB.SQL] = [
+            "txn.address IN (SELECT DISTINCT destination FROM addresses WHERE wallet_id = \(walletID))"
+        ]
         
         switch filter.type {
         case .none:
@@ -301,31 +300,18 @@ extension Web3TransactionDAO {
             conditions.append("txn.level >= 10")
         }
         
-        if !filter.addresses.isEmpty {
-            let evmChainIDs = Array(ChainID.evmChainIDs)
-            var recipientConditions: [GRDB.SQL] = []
-            for address in filter.addresses {
-                let isEVM = ChainID.evmChainIDs.contains(address.chainId)
-                let ownerChain: GRDB.SQL = if isEVM {
-                    "a.chain_id IN \(evmChainIDs)"
-                } else {
-                    "a.chain_id = txn.chain_id"
-                }
-                let ownerDestination: GRDB.SQL = if isEVM {
-                    "a.destination = txn.address COLLATE NOCASE"
-                } else {
-                    "a.destination = txn.address COLLATE BINARY"
-                }
-                let endpointCondition: GRDB.SQL = if !address.tag.isEmpty {
-                    "0"
-                } else {
-                    "(\(address.jsonEndpointSQL(column: "txn.senders", field: "from")) OR \(address.jsonEndpointSQL(column: "txn.receivers", field: "to")) OR \(address.jsonEndpointSQL(column: "txn.approvals", field: "to")))"
-                }
-                recipientConditions.append(
-                    "(txn.chain_id = \(address.chainId) AND EXISTS (SELECT 1 FROM addresses a WHERE a.wallet_id = \(walletID) AND \(ownerChain) AND \(ownerDestination)) AND \(endpointCondition))"
-                )
-            }
-            conditions.append("(\(recipientConditions.joined(operator: .or)))")
+        var recipientConditions: [GRDB.SQL] = []
+        for address in filter.addresses {
+            let keyword = "%\(address.destination.sqlEscaped)%"
+            recipientConditions.append(
+                "txn.chain_id = \(address.chainId) AND txn.transaction_type = 'transfer_in' AND txn.senders LIKE \(keyword) ESCAPE '/'"
+            )
+            recipientConditions.append(
+                "txn.chain_id = \(address.chainId) AND txn.transaction_type = 'transfer_out' AND txn.receivers LIKE \(keyword) ESCAPE '/'"
+            )
+        }
+        if !recipientConditions.isEmpty {
+            conditions.append("\(recipientConditions.joined(operator: .or))")
         }
         
         if let startDate = filter.startDate?.toUTCString() {

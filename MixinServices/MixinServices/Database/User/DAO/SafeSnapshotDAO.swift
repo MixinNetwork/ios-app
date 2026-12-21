@@ -125,19 +125,14 @@ extension SafeSnapshotDAO {
         if !filter.users.isEmpty {
             recipientConditions.append("s.opponent_id IN \(filter.users.map(\.userId))")
         }
-        let localWithdrawalType = SafeSnapshot.SnapshotType.withdrawal.rawValue
-        let rawWithdrawalType = RawTransaction.TransactionType.withdrawal.rawValue
         for address in filter.addresses {
-            let depositCondition = address.jsonEndpointSQL(column: "s.deposit", field: "sender")
-            let snapshotWithdrawalMatch = address.jsonEndpointSQL(column: "s.withdrawal", field: "receiver")
-            let rawWithdrawalMatch = address.plainEndpointSQL(column: "r.receiver_id")
-            let withdrawalCondition: GRDB.SQL = "(s.type != \(localWithdrawalType) AND \(snapshotWithdrawalMatch)) OR (s.type = \(localWithdrawalType) AND (EXISTS (SELECT 1 FROM raw_transactions r WHERE r.request_id = s.trace_id AND r.type = \(rawWithdrawalType) AND \(rawWithdrawalMatch)) OR (NOT EXISTS (SELECT 1 FROM raw_transactions r WHERE r.request_id = s.trace_id AND r.type = \(rawWithdrawalType)) AND \(snapshotWithdrawalMatch))))"
+            let keyword = "%\(address.destination.sqlEscaped)%"
             // Snapshots of uncached tokens have no chain to compare, match them by destination only
-            let condition: GRDB.SQL = "(t.chain_id = \(address.chainId) OR t.chain_id IS NULL) AND (\(depositCondition) OR \(withdrawalCondition))"
+            let condition: GRDB.SQL = "(t.chain_id = \(address.chainId) OR t.chain_id IS NULL) AND (s.deposit LIKE \(keyword) ESCAPE '/' OR s.withdrawal LIKE \(keyword) ESCAPE '/')"
             recipientConditions.append(condition)
         }
         if !recipientConditions.isEmpty {
-            conditions.append("(\(recipientConditions.joined(operator: .or)))")
+            conditions.append("\(recipientConditions.joined(operator: .or))")
         }
         
         if let startDate = filter.startDate?.toUTCString() {

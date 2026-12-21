@@ -957,6 +957,7 @@
 "market_cap" = "Рыночная капитализация";
 "market_change_short" = "Изм.";
 "market_display" = "Отображение рынка";
+"market_sentiment" = "Настроения рынка";
 "market_share_card_asset" = "🔥 %1$@ (%2$@)";
 "market_share_card_market_button" = "Рынок";
 "market_share_card_market_cap" = "📈 Рыночная капитализация: %@";
@@ -1686,6 +1687,11 @@
 "sending_success" = "Успешная отправка";
 "sending_transfer_request" = "Отправка запроса на перенос";
 "sending_withdrawal_request" = "Отправка запроса на снятие средств";
+"sentiment_extreme_fear" = "Крайний страх";
+"sentiment_extreme_greed" = "Крайняя жадность";
+"sentiment_fear" = "Страх";
+"sentiment_greed" = "Жадность";
+"sentiment_neutral" = "Нейтрально";
 "session_not_found" = "Сеанс не найден";
 "set" = "Установлен";
 "set_amount" = "Установить сумму";

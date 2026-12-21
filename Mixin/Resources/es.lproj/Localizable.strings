@@ -957,6 +957,7 @@
 "market_cap" = "Capitalización de mercado";
 "market_change_short" = "Cambio";
 "market_display" = "Visualización del mercado";
+"market_sentiment" = "Sentimiento del mercado";
 "market_share_card_asset" = "🔥 %1$@ (%2$@)";
 "market_share_card_market_button" = "Mercado";
 "market_share_card_market_cap" = "📈 Capitalización de mercado: %@";
@@ -1686,6 +1687,11 @@
 "sending_success" = "Envío exitoso";
 "sending_transfer_request" = "Enviando solicitud de transferencia";
 "sending_withdrawal_request" = "Enviando solicitud de retiro";
+"sentiment_extreme_fear" = "Miedo extremo";
+"sentiment_extreme_greed" = "Codicia extrema";
+"sentiment_fear" = "Miedo";
+"sentiment_greed" = "Codicia";
+"sentiment_neutral" = "Neutral";
 "session_not_found" = "Sesión no encontrada";
 "set" = "Establecer";
 "set_amount" = "Establecer importe";

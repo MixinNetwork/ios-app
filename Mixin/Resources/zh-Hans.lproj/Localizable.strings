@@ -957,6 +957,7 @@
 "market_cap" = "市值";
 "market_change_short" = "涨跌幅";
 "market_display" = "行情显示";
+"market_sentiment" = "市场情绪";
 "market_share_card_asset" = "🔥 %1$@（%2$@）";
 "market_share_card_market_button" = "行情";
 "market_share_card_market_cap" = "📈 市值：%@";
@@ -1686,6 +1687,11 @@
 "sending_success" = "发送成功";
 "sending_transfer_request" = "正在发送转账";
 "sending_withdrawal_request" = "正在发送提现";
+"sentiment_extreme_fear" = "极度恐慌";
+"sentiment_extreme_greed" = "极度贪婪";
+"sentiment_fear" = "恐慌";
+"sentiment_greed" = "贪婪";
+"sentiment_neutral" = "中性";
 "session_not_found" = "没有对应的连接";
 "set" = "设置";
 "set_amount" = "设置金额";

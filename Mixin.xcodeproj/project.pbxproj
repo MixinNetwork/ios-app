@@ -846,6 +846,7 @@
 		9424F62C2FD1AD3000D43106 /* AdvertisementBannerCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 9424F62B2FD1AD3000D43106 /* AdvertisementBannerCell.xib */; };
 		9424F62D2FD1AD3000D43106 /* AdvertisementBannerCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9424F62A2FD1AD3000D43106 /* AdvertisementBannerCell.swift */; };
 		9424F65F2FD1BEB300D43106 /* AdvertisementBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9424F65E2FD1BEB300D43106 /* AdvertisementBanner.swift */; };
+		94254AD830D946AB003BEFA1 /* MarketSentimentGaugeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94254AD730D946A9003BEFA1 /* MarketSentimentGaugeView.swift */; };
 		9425EACF2DC2218400BB018C /* MembershipPlansView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 9425EACE2DC2218400BB018C /* MembershipPlansView.xib */; };
 		9425EAD02DC2218400BB018C /* MembershipPlansViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9425EACD2DC2218400BB018C /* MembershipPlansViewController.swift */; };
 		9426DDFF2FC4302D009B924E /* SharePerpsPositionCarouselLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9426DDFE2FC43028009B924E /* SharePerpsPositionCarouselLayout.swift */; };
@@ -2928,6 +2929,7 @@
 		9424F62A2FD1AD3000D43106 /* AdvertisementBannerCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvertisementBannerCell.swift; sourceTree = "<group>"; };
 		9424F62B2FD1AD3000D43106 /* AdvertisementBannerCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = AdvertisementBannerCell.xib; sourceTree = "<group>"; };
 		9424F65E2FD1BEB300D43106 /* AdvertisementBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvertisementBanner.swift; sourceTree = "<group>"; };
+		94254AD730D946A9003BEFA1 /* MarketSentimentGaugeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketSentimentGaugeView.swift; sourceTree = "<group>"; };
 		9425EACD2DC2218400BB018C /* MembershipPlansViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MembershipPlansViewController.swift; sourceTree = "<group>"; };
 		9425EACE2DC2218400BB018C /* MembershipPlansView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = MembershipPlansView.xib; sourceTree = "<group>"; };
 		9426DDFE2FC43028009B924E /* SharePerpsPositionCarouselLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePerpsPositionCarouselLayout.swift; sourceTree = "<group>"; };
@@ -5276,6 +5278,7 @@
 				9430C254301B3E2500A0388C /* MarketLoadingCell.xib */,
 				944BC2DF2C7DB9E9008700A8 /* MarketIndicatorCell.xib */,
 				944BC2DE2C7DB9E9008700A8 /* MarketIndicatorCell.swift */,
+				94254AD730D946A9003BEFA1 /* MarketSentimentGaugeView.swift */,
 				94281698301B8C32009C8CA1 /* WatchlistRecommendationItemCell.xib */,
 				94281697301B8C32009C8CA1 /* WatchlistRecommendationItemCell.swift */,
 				942816A2301B8EB3009C8CA1 /* WatchlistRecommendationFooterView.xib */,
@@ -8213,6 +8216,7 @@
 				DF06D925222FAEC900FE7FBC /* CALayerExtension.swift in Sources */,
 				52B272762DAE586B00F46EC0 /* TradeSpotPreviewViewController.swift in Sources */,
 				DF0BD35323A8D4B200B44CF6 /* DynamicTextSizeExtension.swift in Sources */,
+				94254AD830D946AB003BEFA1 /* MarketSentimentGaugeView.swift in Sources */,
 				94CA5C512CE5F5390086C484 /* PaymentCollectibleSelectorViewController.swift in Sources */,
 				942DB9A72CAA9C8F00FFCB40 /* AllMarketAlertsViewController.swift in Sources */,
 				9408C5822FD801D700A46150 /* WalletActionHandler.swift in Sources */,

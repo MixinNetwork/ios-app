@@ -6,73 +6,47 @@ final class MarketIndicator {
     struct Sentiment {
         
         enum Level {
-            
             case extremeFear
             case fear
             case neutral
             case greed
             case extremeGreed
-            
-            var title: String {
-                switch self {
-                case .extremeFear:
-                    R.string.localizable.sentiment_extreme_fear()
-                case .fear:
-                    R.string.localizable.sentiment_fear()
-                case .neutral:
-                    R.string.localizable.sentiment_neutral()
-                case .greed:
-                    R.string.localizable.sentiment_greed()
-                case .extremeGreed:
-                    R.string.localizable.sentiment_extreme_greed()
-                }
-            }
-            
-            var color: UIColor {
-                switch self {
-                case .extremeFear:
-                    UIColor(displayP3RgbValue: 0xDB4444)
-                case .fear:
-                    UIColor(displayP3RgbValue: 0xE88D02)
-                case .neutral:
-                    UIColor(displayP3RgbValue: 0xEEBA00)
-                case .greed:
-                    UIColor(displayP3RgbValue: 0x8ACC00)
-                case .extremeGreed:
-                    UIColor(displayP3RgbValue: 0x15C983)
-                }
-            }
-            
         }
         
         let value: Int
         let level: Level
+        let title: String
+        let color: UIColor
         
-        init?(rawValue: String?) {
-            guard let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-                return nil
-            }
-            let parsed: Int
-            if let intValue = Int(trimmed) {
-                parsed = intValue
-            } else if let doubleValue = Double(trimmed), doubleValue.isFinite {
-                parsed = Int(doubleValue.rounded())
+        init?(rawValue: String) {
+            let value: Int
+            if let intValue = Int(rawValue) {
+                value = min(max(intValue, 0), 100)
             } else {
                 return nil
             }
-            let clamped = min(max(parsed, 0), 100)
-            self.value = clamped
-            self.level = switch clamped {
+            self.value = value
+            switch value {
             case 0...30:
-                .extremeFear
+                self.level = .extremeFear
+                self.title = R.string.localizable.sentiment_extreme_fear()
+                self.color = UIColor(displayP3RgbValue: 0xDB4444)
             case 31...45:
-                .fear
+                self.level = .fear
+                self.title = R.string.localizable.sentiment_fear()
+                self.color = UIColor(displayP3RgbValue: 0xE88D02)
             case 46...55:
-                .neutral
+                self.level = .neutral
+                self.title = R.string.localizable.sentiment_neutral()
+                self.color = UIColor(displayP3RgbValue: 0xEEBA00)
             case 56...70:
-                .greed
+                self.level = .greed
+                self.title = R.string.localizable.sentiment_greed()
+                self.color = UIColor(displayP3RgbValue: 0x8ACC00)
             default:
-                .extremeGreed
+                self.level = .extremeGreed
+                self.title = R.string.localizable.sentiment_extreme_greed()
+                self.color = UIColor(displayP3RgbValue: 0x15C983)
             }
         }
         

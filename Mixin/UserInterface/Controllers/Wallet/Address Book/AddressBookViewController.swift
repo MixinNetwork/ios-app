@@ -250,6 +250,15 @@ final class AddressBookViewController: UIViewController {
     
     @objc private func addAddress(_ sender: Any) {
         searchBoxView.textField.resignFirstResponder()
+        let intent = self.intent
+        let presenter = presentingViewController
+        let onFinish: () -> Void = { [weak presenter] in
+            guard let presenter else {
+                return
+            }
+            let book = AddressBookViewController(intent: intent)
+            presenter.present(book, animated: true)
+        }
         switch intent {
         case .manage:
             let networks = self.networks
@@ -259,30 +268,23 @@ final class AddressBookViewController: UIViewController {
             ) else {
                 return
             }
-            presentingViewController?.dismiss(animated: true) {
+            presenter?.dismiss(animated: true) {
                 // The native asset of a chain shares the chain's ID
                 AddressBookTokenLoader.load(assetID: network.chainID, chain: network.chain) { token in
                     let input: AddressInfoInputViewController = .newAddress(
                         token: token,
                         switchableNetworks: networks,
-                        onFinish: nil,
+                        onFinish: onFinish,
                     )
                     UIApplication.shared.homeNavigationController?.pushViewController(input, animated: true)
                 }
             }
-        case let .pickUp(token, onSelect):
-            let presenter = presentingViewController
+        case let .pickUp(token, _):
             presenter?.dismiss(animated: true) {
                 let input: AddressInfoInputViewController = .newAddress(
                     token: token,
                     switchableNetworks: [],
-                    onFinish: { [weak presenter] in
-                        guard let presenter else {
-                            return
-                        }
-                        let book = AddressBookViewController(intent: .pickUp(token: token, onSelect: onSelect))
-                        presenter.present(book, animated: true)
-                    },
+                    onFinish: onFinish,
                 )
                 UIApplication.shared.homeNavigationController?.pushViewController(input, animated: true)
             }

@@ -847,13 +847,34 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             }
             
             let headerChange: WalletBalanceChange?
-            if pnlPoints.indices.contains(index) {
-                headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
-                    change: pnlPoints[index].valueUSD,
-                    openingValue: valuePoints.first?.valueUSD,
-                )
-            } else {
-                headerChange = nil
+            switch currentState.chartMode {
+            case .value:
+                if pnlPoints.indices.contains(index) {
+                    headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
+                        change: pnlPoints[index].valueUSD,
+                        openingValue: valuePoints.first?.valueUSD,
+                    )
+                } else {
+                    headerChange = nil
+                }
+            case .pnl:
+                if valuePoints.indices.contains(index) {
+                    let currentValue = valuePoints[index].valueUSD
+                    if index == 0 {
+                        headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
+                            change: 0,
+                            openingValue: currentValue,
+                        )
+                    } else {
+                        let previousValue = valuePoints[index - 1].valueUSD
+                        headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
+                            change: currentValue - previousValue,
+                            openingValue: previousValue,
+                        )
+                    }
+                } else {
+                    headerChange = nil
+                }
             }
             balanceChangeView?.update(
                 change: headerChange,

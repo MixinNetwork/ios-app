@@ -15,6 +15,8 @@ class ContactMessageCell: CardMessageCell<AvatarImageView, ContactMessageCellRig
     
     override func render(viewModel: MessageViewModel) {
         super.render(viewModel: viewModel)
+        rightView.fullnameLabel.font = viewModel.fonts.cardTitle
+        rightView.idLabel.font = viewModel.fonts.cardSubtitle
         if let viewModel = viewModel as? ContactMessageViewModel {
             let message = viewModel.message
             rightView.fullnameLabel.text = message.sharedUserFullName

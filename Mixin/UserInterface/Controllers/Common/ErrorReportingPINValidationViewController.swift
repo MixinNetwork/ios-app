@@ -1,6 +1,6 @@
 import UIKit
 
-class ErrorReportingPINValidationViewController: FullscreenPINValidationViewController {
+class ErrorReportingPINValidationViewController: FullscreenPINInputViewController {
     
     override var isBusy: Bool {
         didSet {

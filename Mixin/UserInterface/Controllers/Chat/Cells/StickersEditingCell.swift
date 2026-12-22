@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 class StickersEditingCell: UITableViewCell {
     
@@ -13,7 +12,7 @@ class StickersEditingCell: UITableViewCell {
             if let albumItem = albumItem {
                 nameLabel.text = albumItem.album.name
                 countLabel.text = R.string.localizable.stickers_count(albumItem.stickers.count)
-                stickerView.load(url: albumItem.album.iconUrl, persistent: true)
+                stickerView.load(url: albumItem.album.iconURL, persistent: true)
             } else {
                 nameLabel.text = nil
                 countLabel.text = nil

@@ -9,7 +9,6 @@ class SystemMessageCell: MessageCell {
     
     override func prepare() {
         super.prepare()
-        label.font = MessageFontSet.systemMessage.scaled
         label.textColor = .black
         label.backgroundColor = .clear
         label.numberOfLines = 0
@@ -31,6 +30,7 @@ class SystemMessageCell: MessageCell {
     
     override func render(viewModel: MessageViewModel) {
         super.render(viewModel: viewModel)
+        label.font = viewModel.fonts.systemMessage
         backgroundImageView.image = viewModel.backgroundImage
         backgroundImageViewBottomConstraint.update(offset: -viewModel.bottomSeparatorHeight)
         if let viewModel = viewModel as? SystemMessageViewModel {

@@ -1,6 +1,5 @@
 import UIKit
 import SDWebImage
-import MixinServices
 
 protocol DetailInfoMessageCellDelegate: AnyObject {
     func detailInfoMessageCellDidSelectFullname(_ cell: DetailInfoMessageCell)
@@ -21,7 +20,8 @@ class DetailInfoMessageCell: MessageCell {
     
     override func render(viewModel: MessageViewModel) {
         super.render(viewModel: viewModel)
-        timeLabel.font = MessageFontSet.time.scaled
+        timeLabel.font = viewModel.fonts.time
+        fullnameButton.titleLabel?.font = viewModel.fonts.fullname
         forwarderImageView.tintColor = viewModel.trailingInfoColor
         encryptedImageView.tintColor = viewModel.trailingInfoColor
         pinnedImageView.tintColor = viewModel.trailingInfoColor
@@ -66,7 +66,6 @@ class DetailInfoMessageCell: MessageCell {
     
     override func prepare() {
         super.prepare()
-        fullnameButton.titleLabel?.font = MessageFontSet.fullname.scaled
         fullnameButton.adjustsFontForContentSizeCategory = true
         fullnameButton.contentHorizontalAlignment = .left
         fullnameButton.titleLabel?.lineBreakMode = .byTruncatingTail
@@ -86,7 +85,6 @@ class DetailInfoMessageCell: MessageCell {
         messageContentView.addSubview(pinnedImageView)
         
         timeLabel.backgroundColor = .clear
-        timeLabel.font = MessageFontSet.time.scaled
         timeLabel.adjustsFontForContentSizeCategory = true
         timeLabel.textAlignment = .right
         messageContentView.addSubview(timeLabel)

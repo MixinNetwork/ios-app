@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 class QuotedMessageView: UIView {
     
@@ -24,7 +23,6 @@ class QuotedMessageView: UIView {
         backgroundImageView.image = R.image.bg_chat_quote()
         addSubview(backgroundImageView)
         
-        titleLabel.font = MessageFontSet.quoteTitle.scaled
         titleLabel.adjustsFontForContentSizeCategory = true
         addSubview(titleLabel)
         
@@ -52,6 +50,7 @@ class QuotedMessageView: UIView {
         titleLabel.frame = viewModel.titleFrame
         iconImageView.frame = viewModel.iconFrame
         subtitleLabel.frame = viewModel.subtitleFrame
+        titleLabel.font = viewModel.titleFont
         subtitleLabel.font = viewModel.subtitleFont
         imageView.frame = viewModel.imageFrame
         avatarImageView.frame = viewModel.imageFrame

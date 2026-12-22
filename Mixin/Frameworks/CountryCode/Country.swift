@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 final class Country: NSObject {
     

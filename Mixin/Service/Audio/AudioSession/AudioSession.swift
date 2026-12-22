@@ -1,6 +1,6 @@
 import Foundation
 import AVFoundation
-import MixinServices
+import MixinFoundation
 
 class AudioSession {
     
@@ -124,10 +124,10 @@ class AudioSession {
             } else {
                 reason = .default
             }
-            Logger.general.debug(category: "AudioSession", message: "Began interruption with reason: \(reason)")
+            MixinLogger.debug(category: "AudioSession", message: "Began interruption with reason: \(reason)")
             currentClient?.audioSessionDidBeganInterruption(self, reason: reason)
         case .ended:
-            Logger.general.debug(category: "AudioSession", message: "Interruption ended")
+            MixinLogger.debug(category: "AudioSession", message: "Interruption ended")
             currentClient?.audioSessionDidEndInterruption(self)
         @unknown default:
             break

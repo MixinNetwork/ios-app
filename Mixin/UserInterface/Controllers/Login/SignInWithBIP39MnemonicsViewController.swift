@@ -1,13 +1,13 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class SignInWithBIP39MnemonicsViewController: SignInWithMnemonicsViewController<BIP39Mnemonics.PhrasesCount> {
     
     private let analyticSource: String
     
-    init(analyticSource: String) {
+    init(client: OnboardingClient, analyticSource: String) {
         self.analyticSource = analyticSource
-        super.init(phrasesCount: .medium)
+        super.init(client: client, phrasesCount: .medium)
     }
     
     required init?(coder: NSCoder) {
@@ -18,7 +18,7 @@ final class SignInWithBIP39MnemonicsViewController: SignInWithMnemonicsViewContr
         super.viewDidLoad()
         let footer = R.nib.signInWithBIP39MnemonicsFooterView(withOwner: nil)!
         contentStackView.addArrangedSubview(footer)
-        reporter.report(
+        EventReporting.report(
             event: .loginStart,
             tags: [
                 "type": "login_mnemonic_phrase_12",
@@ -52,6 +52,7 @@ final class SignInWithBIP39MnemonicsViewController: SignInWithMnemonicsViewContr
             let walletMnemonics = try BIP39Mnemonics(phrases: textFieldPhrases)
             let loginMnemonics = try MixinMnemonics(entropy: walletMnemonics.entropy)
             let login = LoginWithMnemonicViewController(
+                client: client,
                 action: .signInWithBIP39Mnemonics(loginMnemonics)
             )
             navigationController?.pushViewController(login, animated: true)

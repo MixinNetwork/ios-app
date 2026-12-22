@@ -8,8 +8,6 @@ class LocationMessageCell: ImageMessageCell {
     
     private lazy var informationView: LocationInformationView = {
         let view = LocationInformationView()
-        view.nameLabel.font = MessageFontSet.mapName.scaled
-        view.addressLabel.font = MessageFontSet.mapAddress.scaled
         informationViewIfLoaded = view
         return view
     }()
@@ -57,6 +55,8 @@ class LocationMessageCell: ImageMessageCell {
                 maskingView.layer.cornerRadius = Self.quotingPhotoCornerRadius
             }
             if let frame = viewModel.informationFrame {
+                informationView.nameLabel.font = viewModel.fonts.mapName
+                informationView.addressLabel.font = viewModel.fonts.mapAddress
                 informationView.frame = frame
                 informationView.nameLabel.text = viewModel.message.location?.name
                 informationView.addressLabel.text = viewModel.message.location?.address

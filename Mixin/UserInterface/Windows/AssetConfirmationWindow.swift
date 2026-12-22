@@ -1,5 +1,5 @@
-import Foundation
-import MixinServices
+import UIKit
+import MixinClient
 
 class AssetConfirmationWindow: BottomSheetView {
 
@@ -35,9 +35,9 @@ class AssetConfirmationWindow: BottomSheetView {
         self.completion = completion
 
         let amountToken = CurrencyFormatter.localizedString(from: amount, locale: .current, format: .precision, sign: .whenNegative, symbol: .custom(asset.symbol)) ?? amount
-        let amountExchange = CurrencyFormatter.localizedPrice(price: amount, priceUsd: asset.priceUsd)
+        let amountExchange = FiatCurrency.current.localizedPrice(amount: amount, priceUSD: asset.priceUsd)
         if let fiatMoneyAmount = fiatMoneyAmount {
-            amountLabel.text = fiatMoneyAmount + " " + Currency.current.code
+            amountLabel.text = fiatMoneyAmount + " " + FiatCurrency.current.code
             amountExchangeLabel.text = amountToken
         } else {
             amountLabel.text = amountToken
@@ -57,7 +57,7 @@ class AssetConfirmationWindow: BottomSheetView {
         self.completion = completion
         
         amountLabel.text = CurrencyFormatter.localizedString(from: tokenAmount, format: .precision, sign: .whenNegative, symbol: .custom(token.symbol))
-        amountExchangeLabel.text = "≈ " + Currency.current.symbol + CurrencyFormatter.localizedString(from: fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never)
+        amountExchangeLabel.text = "≈ " + FiatCurrency.current.symbol + CurrencyFormatter.localizedString(from: fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never)
         
         assetIconView.setIcon(token: token)
         memoLabel.isHidden = memo.isEmpty

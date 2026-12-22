@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 enum SequentialWalletNameGenerator {
     
@@ -8,14 +8,14 @@ enum SequentialWalletNameGenerator {
         case watch
     }
     
-    static func nextNameIndex(category: Category) -> Int {
+    static func nextNameIndex(store: Web3Store, category: Category) async throws -> Int {
         let template = switch category {
         case .common:
             R.string.localizable.common_wallet_index("%")
         case .watch:
             R.string.localizable.watch_wallet_index("%")
         }
-        let names = Web3WalletDAO.shared.walletNames(like: template)
+        let names = try await store.wallets.walletNames(like: template)
         let indices = names.compactMap { name in
             name.components(separatedBy: " ").last
         }.compactMap { string in

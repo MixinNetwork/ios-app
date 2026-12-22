@@ -1,4 +1,4 @@
-import MixinServices
+import Foundation
 import Alamofire
 
 enum GiphyAPI {

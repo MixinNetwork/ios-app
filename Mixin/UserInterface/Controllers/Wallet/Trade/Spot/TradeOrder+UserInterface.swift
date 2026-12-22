@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 extension TradeOrder {
     
@@ -122,11 +123,11 @@ extension TradeOrder {
             self.endDate = endDate
         }
         
-        func isIncluded(order: TradeOrder) -> Bool {
+        func isIncluded(order: TradeOrder, userID: String) -> Bool {
             var isIncluded = true
             if !wallets.isEmpty {
                 isIncluded = isIncluded && wallets.contains(where: { wallet in
-                    order.walletID == wallet.tradingWalletID
+                    order.walletID == wallet.tradingWalletID(userID: userID)
                 })
             }
             if let type {

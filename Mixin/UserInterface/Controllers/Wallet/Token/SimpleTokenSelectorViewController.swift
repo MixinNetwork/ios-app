@@ -1,6 +1,6 @@
 import UIKit
 import Combine
-import MixinServices
+import MixinClient
 
 final class SimpleTokenSelectorViewController: TokenSelectorViewController {
     

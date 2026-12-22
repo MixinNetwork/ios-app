@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class MessageSearchResult: SearchResult {
     

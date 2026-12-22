@@ -44,4 +44,4 @@ ApiKeys.plist
 .agents/
 .codegraph/
 .gemini/
-AGENTS.md
+/AGENTS.md

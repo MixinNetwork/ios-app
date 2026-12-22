@@ -1,5 +1,5 @@
+import MixinClient
 import UIKit
-import MixinServices
 
 class GroupCallMemberPickerViewController: ResizablePopupViewController {
     
@@ -38,8 +38,8 @@ class GroupCallMemberPickerViewController: ResizablePopupViewController {
         contentViewController.tableView
     }
     
-    init(conversation: ConversationItem) {
-        self.contentViewController = GroupCallMemberPickerContentViewController(conversation: conversation)
+    init(client: MixinClient, conversation: ConversationItem) {
+        self.contentViewController = GroupCallMemberPickerContentViewController(client: client, conversation: conversation)
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .custom
         transitioningDelegate = BackgroundDismissablePopupPresentationManager.shared

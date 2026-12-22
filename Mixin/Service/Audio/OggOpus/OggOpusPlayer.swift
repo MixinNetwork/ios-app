@@ -1,6 +1,6 @@
 import Foundation
 import AVFoundation
-import MixinServices
+import MixinFoundation
 
 fileprivate let audioQueueBufferSize: Int32 = 11520; // Should be smaller than AudioQueueBufferRef.mAudioDataByteSize
 
@@ -23,7 +23,7 @@ final class OggOpusPlayer {
     var onStatusChanged: ((OggOpusPlayer) -> Void)?
     
     var currentTime: Float64 {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         var timeStamp = AudioTimeStamp()
         let status = AudioQueueGetCurrentTime(audioQueue, nil, &timeStamp, nil)
         if status == noErr {
@@ -123,7 +123,7 @@ final class OggOpusPlayer {
     }
     
     func play() {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         switch status {
         case .stopped:
             status = .playing
@@ -140,7 +140,7 @@ final class OggOpusPlayer {
     }
     
     func pause() {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         guard status == .playing else {
             return
         }
@@ -149,7 +149,7 @@ final class OggOpusPlayer {
     }
     
     func stop() {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         guard status != .stopped else {
             return
         }
@@ -158,7 +158,7 @@ final class OggOpusPlayer {
     }
     
     func dispose() {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         if let audioQueue = audioQueue {
             AudioQueueDispose(audioQueue, true)
         }

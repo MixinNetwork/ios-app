@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 struct EarnAccount {
     

@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinFoundation
 
 final class RichWeb3RawTransaction: Web3RawTransaction {
     

@@ -1,8 +1,9 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct MobileNumberLoginContext {
     
+    let client: OnboardingClient
     let phoneNumber: String
     let displayPhoneNumber: String
     let deactivation: Deactivation?

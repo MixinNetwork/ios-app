@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class MixinAuthorizationsContentViewController: AuthorizationsContentViewController {
     
@@ -46,7 +46,10 @@ class MixinAuthorizationsContentViewController: AuthorizationsContentViewControl
     
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let permission = PermissionsViewController.instance(dataSource: .response(authorizations[indexPath.row]))
+        guard let parent = parent as? MixinAuthorizationsViewController else {
+            return
+        }
+        let permission = PermissionsViewController(session: parent.session, dataSource: .response(authorizations[indexPath.row]))
         self.navigationController?.pushViewController(permission, animated: true)
     }
     

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinFoundation
 
 final class ViewMnemonicsViewController: TitledMnemonicsViewController {
     

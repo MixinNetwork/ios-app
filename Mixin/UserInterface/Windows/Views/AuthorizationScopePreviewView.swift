@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinFoundation
 
 protocol AuthorizationScopePreviewViewDelegate: AnyObject {
     
@@ -40,7 +40,7 @@ class AuthorizationScopePreviewView: UIView, XibDesignable {
         }
         let nextPage = pageControl.currentPage + 1
         if nextPage == dataSource.groups.count {
-            Logger.general.debug(category: "Authorization", message: "Will confirm scopes: \(dataSource.selectedScopes.map(\.rawValue))")
+            MixinLogger.debug(category: "Authorization", message: "Will confirm scopes: \(dataSource.selectedScopes.map(\.rawValue))")
             delegate?.authorizationScopePreviewViewDidReviewScopes(self)
         } else {
             let offset = CGPoint(x: CGFloat(nextPage) * collectionView.frame.width, y: 0)

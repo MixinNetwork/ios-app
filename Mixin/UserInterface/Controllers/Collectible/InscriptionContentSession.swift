@@ -1,6 +1,6 @@
 import Foundation
 import Alamofire
-import MixinServices
+import MixinFoundation
 
 fileprivate let inscriptionContentCache = URLCache(memoryCapacity: 1 * Int(bytesPerMegaByte),
                                                    diskCapacity: 10 * Int(bytesPerMegaByte))

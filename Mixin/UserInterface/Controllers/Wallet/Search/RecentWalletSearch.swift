@@ -1,6 +1,6 @@
 import Foundation
 
-enum RecentWalletSearch: Codable, Equatable {
+enum RecentWalletSearch: Codable, Equatable, Sendable {
     
     case token(assetID: String)
     case earn(productionID: String)

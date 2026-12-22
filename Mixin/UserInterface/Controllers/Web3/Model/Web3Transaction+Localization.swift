@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinFoundation
 
 extension UnknownableEnum<Web3Transaction.TransactionType> {
     

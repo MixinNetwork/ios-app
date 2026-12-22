@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinFoundation
 
 protocol PopupNavigationAnimating {
     var interactivePopOut: Bool { get }

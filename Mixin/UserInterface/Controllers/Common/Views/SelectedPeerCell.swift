@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class SelectedPeerCell: SelectedItemCell<AvatarImageView> {
     
@@ -9,7 +9,7 @@ final class SelectedPeerCell: SelectedItemCell<AvatarImageView> {
     }
     
     func render(member: CircleMember) {
-        if member.category == ConversationCategory.GROUP.rawValue {
+        if member.category == ConversationCategory.group.rawValue {
             iconView.setGroupImage(with: member.iconUrl)
         } else {
             iconView.setImage(with: member.iconUrl,

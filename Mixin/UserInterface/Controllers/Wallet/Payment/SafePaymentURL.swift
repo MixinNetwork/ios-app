@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 struct SafePaymentURL {
     
@@ -42,7 +43,7 @@ struct SafePaymentURL {
             return nil
         }
         
-        Logger.general.debug(category: "SafePayment", message: "URL: \(url.absoluteString)")
+        MixinLogger.debug(category: "SafePayment", message: "URL: \(url.absoluteString)")
         
         do {
             let invoice = try Invoice(string: pathComponents[2])
@@ -58,7 +59,7 @@ struct SafePaymentURL {
             self.invoice = invoice
             return
         } catch {
-            Logger.general.debug(category: "SafePayment", message: "Not a invoice: \(error)")
+            MixinLogger.debug(category: "SafePayment", message: "Not a invoice: \(error)")
         }
         
         let address: MIXAddress

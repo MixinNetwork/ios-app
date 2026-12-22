@@ -2,7 +2,7 @@ import Foundation
 
 public extension NumberFormatter {
     
-    public static let percentage: NumberFormatter = {
+    static let percentage: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .percent
         formatter.maximumFractionDigits = 2
@@ -17,7 +17,7 @@ public extension NumberFormatter {
     static let usLocalizedDecimal: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
-        formatter.locale = .us
+        formatter.locale = Locale(identifier: "en_US")
         return formatter
     }()
     
@@ -29,7 +29,12 @@ public extension NumberFormatter {
         return formatter
     }()
     
-    static let decimal = NumberFormatter(numberStyle: .decimal)
+    static let decimal = NumberFormatter(
+        numberStyle: .decimal,
+        maximumFractionDigits: nil,
+        roundingMode: nil,
+        locale: nil,
+    )
     
     static let simplePercentage: NumberFormatter = {
         let formatter = NumberFormatter()
@@ -42,7 +47,7 @@ public extension NumberFormatter {
         formatter.locale = .current
         return formatter
     }()
-
+    
     static let simpleFileSize: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
@@ -52,22 +57,27 @@ public extension NumberFormatter {
         return formatter
     }()
     
-    convenience init(numberStyle: NumberFormatter.Style, maximumFractionDigits: Int? = nil, roundingMode: NumberFormatter.RoundingMode? = nil, locale: Locale? = nil) {
+    convenience init(
+        numberStyle: NumberFormatter.Style,
+        maximumFractionDigits: Int?,
+        roundingMode: NumberFormatter.RoundingMode?,
+        locale: Locale?,
+    ) {
         self.init()
         self.numberStyle = numberStyle
-        if let maximumFractionDigits = maximumFractionDigits {
+        if let maximumFractionDigits {
             self.maximumFractionDigits = maximumFractionDigits
         }
-        if let roundingMode = roundingMode {
+        if let roundingMode {
             self.roundingMode = roundingMode
         }
-        if let locale = locale {
+        if let locale {
             self.locale = locale
         }
     }
-
+    
     func stringFormat(value: Float64) -> String {
-        return string(from: NSNumber(value: value)) ?? "\(Int64(value))"
+        string(from: NSNumber(value: value)) ?? "\(Int64(value))"
     }
     
     func string(decimal: Decimal) -> String? {
@@ -77,7 +87,7 @@ public extension NumberFormatter {
 }
 
 public extension Int64 {
-
+    
     func sizeRepresentation() -> String {
         let sizeInBytes = self
         if sizeInBytes < 1024 {
@@ -86,28 +96,28 @@ public extension Int64 {
             let sizeInKB = Float64(sizeInBytes) / Float64(1024)
             if sizeInKB <= 1024 {
                 return "\(NumberFormatter.simpleFileSize.stringFormat(value: sizeInKB)) KB"
-            } else if sizeInKB > 1024 * 1024  {
+            } else if sizeInKB > 1024 * 1024 {
                 return "\(NumberFormatter.simpleFileSize.stringFormat(value: sizeInKB / Float64(1024 * 1024))) GB"
             } else {
                 return "\(NumberFormatter.simpleFileSize.stringFormat(value: sizeInKB / Float64(1024))) MB"
             }
         }
     }
-
+    
 }
 
 public extension Decimal {
     
-    public static let wei = Decimal(sign: .plus, exponent: -18, significand: 1)
-    public static let gwei = Decimal(sign: .plus, exponent: -9, significand: 1)
-    public static let nanoton = Decimal(sign: .plus, exponent: -9, significand: 1)
-    public static let satoshi = Decimal(sign: .plus, exponent: -8, significand: 1)
+    static let wei = Decimal(sign: .plus, exponent: -18, significand: 1)
+    static let gwei = Decimal(sign: .plus, exponent: -9, significand: 1)
+    static let nanoton = Decimal(sign: .plus, exponent: -9, significand: 1)
+    static let satoshi = Decimal(sign: .plus, exponent: -8, significand: 1)
     
-    public var numberOfSignificantFractionalDigits: Int {
+    var numberOfSignificantFractionalDigits: Int {
         max(-exponent, 0)
     }
     
-    public var precision: NumberFormatStyleConfiguration.Precision {
+    var precision: NumberFormatStyleConfiguration.Precision {
         .fractionLength(0...numberOfSignificantFractionalDigits)
     }
     
@@ -135,22 +145,22 @@ public extension Decimal {
 
 public extension NSDecimalNumberHandler {
     
-    public static let extractIntegralPart = NSDecimalNumberHandler(
+    static let extractIntegralPart = NSDecimalNumberHandler(
         roundingMode: .down,
         scale: 0,
         raiseOnExactness: false,
         raiseOnOverflow: false,
         raiseOnUnderflow: false,
-        raiseOnDivideByZero: false
+        raiseOnDivideByZero: false,
     )
     
-    public static let percentRoundingHandler = NSDecimalNumberHandler(
+    static let percentRoundingHandler = NSDecimalNumberHandler(
         roundingMode: .plain,
         scale: 2,
         raiseOnExactness: false,
         raiseOnOverflow: false,
         raiseOnUnderflow: false,
-        raiseOnDivideByZero: false
+        raiseOnDivideByZero: false,
     )
     
 }

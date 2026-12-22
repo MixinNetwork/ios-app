@@ -1,7 +1,7 @@
 import UIKit
-import MixinServices
+import MixinClient
 
-class TransactionHistoryTokenFilterPickerViewController<Token: MixinServices.Token>: TransactionHistoryFilterPickerViewController, UITableViewDelegate {
+class TransactionHistoryTokenFilterPickerViewController<Token: MixinFoundation.Token>: TransactionHistoryFilterPickerViewController, UITableViewDelegate {
     
     let selectedTokenReuseIdentifier = "st"
     
@@ -15,7 +15,10 @@ class TransactionHistoryTokenFilterPickerViewController<Token: MixinServices.Tok
         isSearching ? searchResults : tokens
     }
     
-    init(selectedTokens: [Token]) {
+    let session: SignedInSession
+    
+    init(session: SignedInSession, selectedTokens: [Token]) {
+        self.session = session
         self.selectedAssetIDs = Set(selectedTokens.map(\.assetID))
         self.selectedTokens = selectedTokens
         super.init()

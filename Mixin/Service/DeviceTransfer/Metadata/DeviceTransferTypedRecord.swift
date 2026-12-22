@@ -1,5 +1,4 @@
 import Foundation
-import MixinServices
 
 final class DeviceTransferTypedRecord<Record: DeviceTransferRecord>: Codable {
     

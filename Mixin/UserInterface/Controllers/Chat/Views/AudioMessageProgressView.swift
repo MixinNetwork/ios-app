@@ -16,7 +16,6 @@ class AudioMessageProgressView: UIStackView {
         spacing = 4
         
         lengthLabel.textColor = R.color.text_tertiary()!
-        lengthLabel.font = MessageFontSet.cardSubtitle.scaled
         lengthLabel.adjustsFontForContentSizeCategory = true
         
         highlightedWaveformView.tintColor = R.color.audio_waveform_progress()!

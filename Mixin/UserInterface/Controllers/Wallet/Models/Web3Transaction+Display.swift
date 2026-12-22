@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 extension Web3Transaction {
     

@@ -1,7 +1,9 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 final class WalletOverview {
+    
+    let currency: FiatCurrency
     
     private(set) var value: String
     private(set) var btcValue: String?
@@ -14,6 +16,7 @@ final class WalletOverview {
     private var earnValue: Decimal
     
     init(
+        currency: FiatCurrency,
         tokensValue: Decimal,
         perpsValue: Decimal,
         cashValue: Decimal,
@@ -21,12 +24,14 @@ final class WalletOverview {
         btcPrice: Decimal?,
     ) {
         (self.value, self.btcValue) = Self.calculateValues(
+            currency: currency,
             tokensValue: tokensValue,
             perpsValue: perpsValue,
             cashValue: cashValue,
             earnValue: earnValue,
             btcPrice: btcPrice
         )
+        self.currency = currency
         self.tokensValue = tokensValue
         self.btcPrice = btcPrice
         self.perpsValue = perpsValue
@@ -37,6 +42,7 @@ final class WalletOverview {
     func update(perpsValue: Decimal) {
         self.perpsValue = perpsValue
         (self.value, self.btcValue) = Self.calculateValues(
+            currency: currency,
             tokensValue: tokensValue,
             perpsValue: perpsValue,
             cashValue: cashValue,
@@ -48,6 +54,7 @@ final class WalletOverview {
     func update(cashValue: Decimal) {
         self.cashValue = cashValue
         (self.value, self.btcValue) = Self.calculateValues(
+            currency: currency,
             tokensValue: tokensValue,
             perpsValue: perpsValue,
             cashValue: cashValue,
@@ -59,6 +66,7 @@ final class WalletOverview {
     func update(earnValue: Decimal) {
         self.earnValue = earnValue
         (self.value, self.btcValue) = Self.calculateValues(
+            currency: currency,
             tokensValue: tokensValue,
             perpsValue: perpsValue,
             cashValue: cashValue,
@@ -92,6 +100,7 @@ extension WalletOverview {
 extension WalletOverview {
     
     private static func calculateValues(
+        currency: FiatCurrency,
         tokensValue: Decimal,
         perpsValue: Decimal,
         cashValue: Decimal,
@@ -100,7 +109,7 @@ extension WalletOverview {
     ) -> (value: String, btcValue: String?) {
         let usdValue = tokensValue + perpsValue + cashValue + earnValue
         let value = CurrencyFormatter.localizedString(
-            from: usdValue * Currency.current.decimalRate,
+            from: usdValue * currency.decimalRate,
             format: .fiatMoneyPrecision,
             sign: .never,
         )

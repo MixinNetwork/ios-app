@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 enum SequentialWalletPathGenerator {
     
@@ -75,8 +75,8 @@ enum SequentialWalletPathGenerator {
         return maxEVMIndex
     }
     
-    static func nextPathIndex(walletCategory category: Web3Wallet.Category) throws -> Int {
-        let paths = Web3AddressDAO.shared.paths(walletCategory: category)
+    static func nextPathIndex(store: Web3Store, walletCategory category: Web3Wallet.Category) async throws -> Int {
+        let paths = try await store.addresses.paths(walletCategory: category)
         if paths.isEmpty {
             throw GenerationError.missingDefaultWallet
         }

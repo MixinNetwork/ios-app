@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DeleteAccountHintWindow: UIViewController {
     
@@ -12,7 +12,10 @@ final class DeleteAccountHintWindow: UIViewController {
     private let assets: [MixinTokenItem]
     private let maxTableHeight: CGFloat = AssetCell.height * 3
     
-    init(assets: [MixinTokenItem]) {
+    private let currency: FiatCurrency
+    
+    init(currency: FiatCurrency, assets: [MixinTokenItem]) {
+        self.currency = currency
         self.assets = assets
         let nib = R.nib.deleteAccountHintWindow
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -62,7 +65,7 @@ extension DeleteAccountHintWindow: UITableViewDataSource, UITableViewDelegate {
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.asset, for: indexPath)!
         if indexPath.row < assets.count {
-            cell.render(token: assets[indexPath.row])
+            cell.render(token: assets[indexPath.row], attributedSymbol: nil, currency: currency)
         }
         return cell
     }

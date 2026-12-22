@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class WalletSearchResultCell: UICollectionViewCell {
     

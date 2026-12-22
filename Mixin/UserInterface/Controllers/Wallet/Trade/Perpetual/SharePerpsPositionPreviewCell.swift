@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class SharePerpsPositionPreviewCell: UICollectionViewCell {
     
@@ -60,12 +60,13 @@ final class SharePerpsPositionPreviewCell: UICollectionViewCell {
     }
     
     func load(
+        appearance: MarketColorAppearance,
         dataSource: SharePerpetualPositionDataSource,
         obiContent: ShareObiView.Content,
         style: SharePerpsPositionStyle,
         mascotIndex: Int,
     ) {
-        switch (AppGroupUserDefaults.User.marketColorAppearance, dataSource.color) {
+        switch (appearance, dataSource.color) {
         case (.greenUpRedDown, .rising), (.redUpGreenDown, .falling):
             positionInfoBackgroundView.lightColors = [
                 UIColor(displayP3RgbValue: 0x65DB8B, alpha: 1),

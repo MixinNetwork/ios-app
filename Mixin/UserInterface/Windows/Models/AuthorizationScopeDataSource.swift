@@ -1,4 +1,4 @@
-import MixinServices
+import MixinClient
 
 class AuthorizationScopeDataSource {
     

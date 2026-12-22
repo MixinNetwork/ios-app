@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 extension MessageItem {
     
@@ -32,7 +32,7 @@ extension MessageItem {
             return R.string.localizable.location()
         } else if ["SYSTEM_ACCOUNT_SNAPSHOT", "SYSTEM_SAFE_SNAPSHOT"].contains(category) {
             return (snapshotAmount ?? "0") + " " + (tokenSymbol ?? "")
-        } else if category == MessageCategory.SYSTEM_SAFE_INSCRIPTION.rawValue {
+        } else if category == MessageCategory.systemSafeInscription.rawValue {
             if let inscription {
                 return inscription.collectionSequenceRepresentation
             } else {
@@ -42,9 +42,9 @@ extension MessageItem {
             return sharedUserIdentityNumber ?? ""
         } else if category.hasSuffix("_TRANSCRIPT") {
             return R.string.localizable.transcript()
-        } else if category == MessageCategory.APP_CARD.rawValue {
+        } else if category == MessageCategory.appCard.rawValue {
             return appCard?.digest ?? ""
-        } else if category == MessageCategory.APP_BUTTON_GROUP.rawValue {
+        } else if category == MessageCategory.appButtonGroup.rawValue {
             return appButtons?.first?.label ?? ""
         } else {
             return ""

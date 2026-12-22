@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class BalancedSwapToken: SwapToken, ValuableToken {
     
@@ -8,10 +9,7 @@ final class BalancedSwapToken: SwapToken, ValuableToken {
     let isMalicious: Bool
     
     private(set) lazy var decimalUSDBalance = decimalBalance * decimalUSDPrice
-    private(set) lazy var localizedFiatMoneyPrice = localizeFiatMoneyPrice()
     private(set) lazy var localizedBalanceWithSymbol = localizeBalanceWithSymbol()
-    private(set) lazy var localizedFiatMoneyBalance = localizeFiatMoneyBalance()
-    private(set) lazy var estimatedFiatMoneyBalance = estimateFiatMoneyBalance()
     
     init(
         token: SwapToken,
@@ -50,10 +48,10 @@ final class BalancedSwapToken: SwapToken, ValuableToken {
             iconURL: i.iconURL,
             category: nil,
             chain: Chain(
-                chainID: chain.chainId,
+                chainID: chain.chainID,
                 name: chain.name,
                 symbol: chain.symbol,
-                icon: chain.iconUrl
+                icon: chain.iconURL
             )
         )
     }

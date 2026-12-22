@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class DeleteAccountAbortWindow: UIViewController {
     

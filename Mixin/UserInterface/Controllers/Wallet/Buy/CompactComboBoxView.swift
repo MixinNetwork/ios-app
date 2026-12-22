@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class CompactComboBoxView: UIControl {
     
@@ -94,9 +94,9 @@ final class CompactComboBoxView: UIControl {
         button.addTarget(self, action: #selector(sendTouchUpInside(_:)), for: .touchUpInside)
     }
     
-    func load(currency: Currency) {
+    func load(currency: FiatCurrency) {
         iconImageView.prepareForReuse()
-        iconImageView.image = currency.icon
+        iconImageView.image = UIImage(named: "Currency/\(currency.code)")
         text = currency.code
     }
     

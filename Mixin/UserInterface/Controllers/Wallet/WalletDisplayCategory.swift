@@ -1,6 +1,6 @@
 import Foundation
 import OrderedCollections
-import MixinServices
+import MixinClient
 
 enum WalletDisplayCategory: Int {
     

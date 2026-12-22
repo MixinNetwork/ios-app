@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class PhoneNumberLoginVerificationCodeViewController: LoginVerificationCodeViewController {
     
@@ -24,7 +23,7 @@ final class PhoneNumberLoginVerificationCodeViewController: LoginVerificationCod
         resendButton.onCountDownFinished = { [weak helpButton] in
             helpButton?.isHidden = false
         }
-        reporter.report(event: .loginSMSVerify)
+        EventReporting.report(event: .loginSMSVerify)
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -67,7 +66,7 @@ final class PhoneNumberLoginVerificationCodeViewController: LoginVerificationCod
 
 extension PhoneNumberLoginVerificationCodeViewController: Captcha.Reporting {
     
-    var reportingContent: (event: Reporter.Event, type: String?) {
+    var reportingContent: (event: EventReporting.Event, type: String?) {
         (event: .loginCAPTCHA, type: "phone_number")
     }
     

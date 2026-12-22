@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 struct ExternalSharingContext {
     
@@ -111,7 +112,7 @@ struct ExternalSharingContext {
         case "sticker":
             if let encoded = data.removingPercentEncoding {
                 if let data: TransferStickerData = Self.decode(base64Encoded: encoded) {
-                    self.content = .sticker(data.stickerId, nil)
+                    self.content = .sticker(data.stickerID, nil)
                 } else if let stickerId = encoded.base64Decoded().uuidString {
                     self.content = .sticker(stickerId, nil)
                 } else {

@@ -1,5 +1,5 @@
 import MapKit
-import MixinServices
+import MixinClient
 
 class SearchResultAnnotation: NSObject, MKAnnotation {
     

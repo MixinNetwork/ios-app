@@ -20,10 +20,10 @@ final class AppButtonView: UIView {
         prepare()
     }
     
-    static func boundingSize(with width: CGFloat, title: String) -> CGSize {
+    static func boundingSize(with width: CGFloat, title: String, font: UIFont) -> CGSize {
         let boundingSize = CGSize(width: width - Self.buttonMargin.horizontal - Self.titleMargin.horizontal,
                                   height: UIView.layoutFittingExpandedSize.height)
-        let titleAttributes = [NSAttributedString.Key.font: MessageFontSet.appButtonTitle.scaled]
+        let titleAttributes = [NSAttributedString.Key.font: font]
         let titleRect = (title as NSString).boundingRect(with: boundingSize,
                                                          options: [.usesLineFragmentOrigin, .usesFontLeading],
                                                          attributes: titleAttributes,
@@ -71,7 +71,6 @@ final class AppButtonView: UIView {
         button.backgroundColor = R.color.chat_button_background()
         if let label = button.titleLabel {
             label.numberOfLines = 0
-            label.font = MessageFontSet.appButtonTitle.scaled
             label.adjustsFontForContentSizeCategory = true
             label.lineBreakMode = .byCharWrapping
         }

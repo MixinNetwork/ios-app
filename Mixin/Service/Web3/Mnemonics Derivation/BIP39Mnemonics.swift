@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 import TIP
 
 struct BIP39Mnemonics {

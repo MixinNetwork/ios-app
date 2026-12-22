@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class SnapshotMessageViewModel: DetailInfoMessageViewModel {
     
@@ -16,9 +16,9 @@ class SnapshotMessageViewModel: DetailInfoMessageViewModel {
         Margin(leading: 16, trailing: 10, top: 0, bottom: 2)
     }
     
-    override init(message: MessageItem) {
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
         amount = CurrencyFormatter.localizedString(from: message.snapshotAmount, format: .precision, sign: .whenNegative)
-        super.init(message: message)
+        super.init(message: message, fonts: fonts)
     }
     
     override func layout(width: CGFloat, style: Style) {

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ReducePerpsPositionMarginViewController: ReduceToPerpsPositionViewController {
     
@@ -37,12 +37,14 @@ final class ReducePerpsPositionMarginViewController: ReduceToPerpsPositionViewCo
     private var maximumRemovableAmount: Decimal?
     
     override init(
+        session: SignedInSession,
         wallet: Wallet,
         marketViewModel: PerpetualMarketViewModel,
         positionViewModel: PerpetualPositionViewModel,
         initialPercentage: Decimal,
     ) {
         self.liquidationPriceRequester = EditPerpsPositionLiquidationPriceRequester(
+            session: session,
             positionID: positionViewModel.position.positionID,
             action: .decreaseMargin,
         )
@@ -50,6 +52,7 @@ final class ReducePerpsPositionMarginViewController: ReduceToPerpsPositionViewCo
             marketViewModel.userDisplayPriceFormatStyle
         ) ?? "-"
         super.init(
+            session: session,
             wallet: wallet,
             marketViewModel: marketViewModel,
             positionViewModel: positionViewModel,
@@ -96,7 +99,7 @@ final class ReducePerpsPositionMarginViewController: ReduceToPerpsPositionViewCo
         
         var tags: [String: String] = [:]
         tags["source"] = UserOperationAnalytics.tradeSource?.rawValue
-        reporter.report(event: .tradePerpsReduceMarginStart, tags: tags)
+        EventReporting.report(event: .tradePerpsReduceMarginStart, tags: tags)
     }
     
     override func updateDescriptions(refreshValidation: Bool) {
@@ -158,16 +161,17 @@ final class ReducePerpsPositionMarginViewController: ReduceToPerpsPositionViewCo
     override func cancel(_ sender: Any) {
         liquidationPriceRequester.cancelLastRequest()
         super.cancel(sender)
-        reporter.report(event: .tradePerpsReduceMarginCancel)
+        EventReporting.report(event: .tradePerpsReduceMarginCancel)
     }
     
     override func reduce(_ sender: Any) {
         guard absoluteAmount > 0, validatedMargin == absoluteAmount else {
             return
         }
-        reporter.report(event: .tradePerpsReduceMarginPreview)
+        EventReporting.report(event: .tradePerpsReduceMarginPreview)
         valueTextField.resignFirstResponder()
         let preview = ReducePerpsPositionMarginPreviewViewController(
+            session: session,
             wallet: wallet,
             marketViewModel: marketViewModel,
             positionViewModel: positionViewModel,
@@ -193,7 +197,7 @@ final class ReducePerpsPositionMarginViewController: ReduceToPerpsPositionViewCo
     @objc private func introduceLiquidationPrice(_ sender: Any) {
         let manual = PerpsManual.viewController(initialPage: .liquidation)
         present(manual, animated: true)
-        reporter.report(
+        EventReporting.report(
             event: .tradePerpsGuide,
             tags: ["source": "perps_reduce_margin_liquidation"]
         )

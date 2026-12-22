@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinFoundation
 
 final class SelectedTokenCell: SelectedItemCell<PlainTokenIconView> {
     
@@ -15,7 +15,7 @@ final class SelectedTokenCell: SelectedItemCell<PlainTokenIconView> {
     
     func load(network: AddressBookNetwork) {
         if let chain = network.chain {
-            iconView.setIcon(urlString: chain.iconUrl)
+            iconView.setIcon(urlString: chain.iconURL)
         } else {
             iconView.image = R.image.unknown_session()
         }

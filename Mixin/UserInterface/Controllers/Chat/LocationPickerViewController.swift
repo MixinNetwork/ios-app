@@ -1,7 +1,8 @@
 import UIKit
+import MixinReporting
 import CoreLocation
 import MapKit
-import MixinServices
+import MixinClient
 import Alamofire
 
 class LocationPickerViewController: LocationViewController {
@@ -678,7 +679,7 @@ extension LocationPickerViewController {
             try input.send(location: location)
             navigationController?.popViewController(animated: true)
         } catch {
-            reporter.report(error: error)
+            ErrorReporting.report(error: error)
             showAutoHiddenHud(style: .error, text: R.string.localizable.failed_to_send_location())
         }
     }

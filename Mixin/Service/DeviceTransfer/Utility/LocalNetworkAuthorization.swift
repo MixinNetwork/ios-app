@@ -1,6 +1,6 @@
 import Foundation
 import Network
-import MixinServices
+import MixinFoundation
 
 class LocalNetworkAuthorization: NSObject {
     
@@ -33,7 +33,7 @@ class LocalNetworkAuthorization: NSObject {
         }
         self.browser = browser
         
-        let netService = NetService(domain: "local.", type:"_lnp._tcp.", name: "LocalNetworkAuthorization", port: 39393)
+        let netService = NetService(domain: "local.", type: "_lnp._tcp.", name: "LocalNetworkAuthorization", port: 39393)
         netService.delegate = self
         self.netService = netService
         

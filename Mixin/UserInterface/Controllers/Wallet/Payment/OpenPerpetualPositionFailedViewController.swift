@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class OpenPerpetualPositionFailedViewController: WalletIdentifyingAuthenticationPreviewViewController {
     
@@ -10,6 +10,7 @@ final class OpenPerpetualPositionFailedViewController: WalletIdentifyingAuthenti
     private let presentMarketViewOnSuccess: Bool
     
     init(
+        session: SignedInSession,
         wallet: Wallet,
         viewModel: PerpetualMarketViewModel,
         openedPosition: PerpetualPositionItem,
@@ -21,7 +22,7 @@ final class OpenPerpetualPositionFailedViewController: WalletIdentifyingAuthenti
         self.openedPosition = openedPosition
         self.leaderPosition = leaderPosition
         self.presentMarketViewOnSuccess = presentMarketViewOnSuccess
-        super.init(wallet: wallet, warnings: [])
+        super.init(session: session, wallet: wallet, warnings: [])
     }
     
     @MainActor required init?(coder: NSCoder) {
@@ -144,6 +145,7 @@ final class OpenPerpetualPositionFailedViewController: WalletIdentifyingAuthenti
             animated: true
         ) { [wallet, marketViewModel, leaderPosition, positionViewModel, presentMarketViewOnSuccess] in
             let addPosition = AddToPerpsPositionViewController(
+                session: self.session,
                 wallet: wallet,
                 adding: .position,
                 marketViewModel: marketViewModel,

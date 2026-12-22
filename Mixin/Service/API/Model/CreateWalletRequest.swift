@@ -1,7 +1,7 @@
 import Foundation
-import MixinServices
+import MixinFoundation
 
-protocol CreateWalletRequest: Encodable {
+protocol CreateWalletRequest: Encodable, Sendable {
     
 }
 

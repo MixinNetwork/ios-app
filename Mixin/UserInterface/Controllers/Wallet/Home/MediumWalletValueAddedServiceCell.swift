@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class MediumWalletValueAddedServiceCell: UICollectionViewCell {
     

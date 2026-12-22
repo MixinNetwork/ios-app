@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class WalletSummaryValueCell: UICollectionViewCell {
     
@@ -36,8 +36,9 @@ final class WalletSummaryValueCell: UICollectionViewCell {
         presentTip?(self)
     }
     
-    func load(summary: WalletSummary) {
+    func load(summary: WalletSummary, currency: FiatCurrency) {
         valueLabel.attributedText = FiatMoneyValueAttributedStringBuilder.attributedString(
+            currency: currency,
             usdValue: summary.usdValue,
             fontSize: 30
         )

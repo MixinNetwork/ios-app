@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddressBookCell: UICollectionViewListCell {
     
@@ -82,7 +82,7 @@ final class AddressBookCell: UICollectionViewListCell {
     func load(address: Address, network: AddressBookNetwork?) {
         nameLabel.text = address.label
         if let chain = network?.chain {
-            networkIconView.setIcon(urlString: chain.iconUrl)
+            networkIconView.setIcon(urlString: chain.iconURL)
         } else {
             networkIconView.image = R.image.unknown_session()
         }

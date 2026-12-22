@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DepositLinkView: UIView, XibDesignable {
     
@@ -286,7 +286,7 @@ final class DepositLinkView: UIView, XibDesignable {
 extension DepositLinkView {
     
     private enum Icon {
-        case token(any Token)
+        case token(DepositLink.Token)
         case receiveMoneyAvatar(Account)
     }
     
@@ -333,7 +333,7 @@ extension DepositLinkView {
             addIconView(tokenView)
             tokenView.setIcon(
                 token: item,
-                chain: (item as? OnChainToken)?.chain
+                chain: item.chain
             )
         case .receiveMoneyAvatar(let account):
             let avatarView = ReceiveMoneyAvatarView()

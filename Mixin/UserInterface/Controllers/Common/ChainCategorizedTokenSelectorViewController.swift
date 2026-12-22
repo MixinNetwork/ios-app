@@ -1,7 +1,7 @@
 import UIKit
+import MixinFoundation
 import Combine
 import OrderedCollections
-import MixinServices
 
 class ChainCategorizedTokenSelectorViewController<SelectableToken: Token>: TokenSelectorViewController, UITextFieldDelegate, UICollectionViewDataSource, UICollectionViewDelegate {
     

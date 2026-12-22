@@ -1,4 +1,5 @@
 import UIKit
+import MixinClient
 
 final class AddWalletInputMnemonicsViewController: InputBIP39MnemonicsViewController {
     
@@ -9,6 +10,7 @@ final class AddWalletInputMnemonicsViewController: InputBIP39MnemonicsViewContro
             return
         }
         let fetchAddress = AddWalletFetchAddressViewController(
+            session: session,
             mnemonics: mnemonics.plain,
             encryptedMnemonics: mnemonics.encrypted,
             behavior: .alwaysNavigateToSelector

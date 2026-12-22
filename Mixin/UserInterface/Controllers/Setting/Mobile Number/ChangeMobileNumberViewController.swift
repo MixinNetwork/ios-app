@@ -15,7 +15,10 @@ final class ChangeMobileNumberViewController: SettingsTableViewController {
         fatalError("Storyboard not supported")
     }
     
-    init(phoneNumber: String) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, phoneNumber: String) {
+        self.session = session
         self.phoneNumber = phoneNumber
         super.init(nibName: nil, bundle: nil)
     }
@@ -66,7 +69,7 @@ extension ChangeMobileNumberViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let introduction = MobileNumberIntroductionViewController(action: .change)
+        let introduction = MobileNumberIntroductionViewController(session: session, action: .change)
         navigationController?.pushViewController(introduction, animated: true)
     }
     

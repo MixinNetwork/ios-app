@@ -1,7 +1,6 @@
 import Foundation
 import Network
-import libsignal_protocol_c
-import MixinServices
+import MixinFoundation
 
 /*
  Command packet format:
@@ -194,7 +193,7 @@ extension DeviceTransferProtocol {
     }
     
     private static func package(type: DeviceTransferHeader.ContentType, data: Data, key: DeviceTransferKey) throws -> Data {
-        let encrypted = try AESCryptor.encrypt(data, with: key.aes)
+        let encrypted = try AESCBCCryptor.encrypt(data, key: key.aes)
         let hmac = HMACSHA256.mac(for: encrypted, using: key.hmac)
         let header = DeviceTransferHeader(type: type, length: Int32(encrypted.count))
         return header.encoded() + encrypted + hmac

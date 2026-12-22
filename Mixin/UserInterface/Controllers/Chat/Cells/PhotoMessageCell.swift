@@ -1,10 +1,10 @@
+import MixinClient
 import UIKit
 import SDWebImage
-import MixinServices
 
 class PhotoMessageCell: PhotoRepresentableMessageCell, AttachmentExpirationHintingMessageCell {
     
-    weak var attachmentLoadingDelegate: AttachmentLoadingMessageCellDelegate?
+    var transferObservation: AttachmentTransferObservation?
     
     let operationButton: NetworkOperationButton! = ModernNetworkOperationButton(type: .custom)
     let expiredHintLabel = UILabel()
@@ -55,7 +55,7 @@ class PhotoMessageCell: PhotoRepresentableMessageCell, AttachmentExpirationHinti
     }
     
     @objc func networkOperationAction(_ sender: Any) {
-        attachmentLoadingDelegate?.attachmentLoadingCellDidSelectNetworkOperation(self)
+        toggleAttachmentTransfer()
     }
     
 }

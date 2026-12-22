@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class CircleMemberSearchResult: SearchResult {
     

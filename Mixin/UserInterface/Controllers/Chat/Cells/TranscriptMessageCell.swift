@@ -38,7 +38,6 @@ class TranscriptMessageCell: TextMessageCell {
             if diff > 0 {
                 for _ in 0..<diff {
                     let label = UILabel()
-                    label.font = MessageFontSet.transcriptDigest.scaled
                     label.textColor = R.color.text_tertiary()!
                     label.numberOfLines = 1
                     label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -62,6 +61,7 @@ class TranscriptMessageCell: TextMessageCell {
                 let stackView = digestStackViews[index]
                 let label = digestLabels[index]
                 stackView.isHidden = false
+                label.font = viewModel.fonts.transcriptDigest
                 label.text = digest
                 if index == viewModel.digests.count - 1, trailingInfoPlaceholder.superview != stackView {
                     trailingInfoPlaceholder.removeFromSuperview()

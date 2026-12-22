@@ -1,14 +1,15 @@
 import UIKit
 import OrderedCollections
-import MixinServices
 
 final class WatchWalletAddressesViewController: UIViewController {
     
+    private let session: SignedInSession
     private let addresses: OrderedDictionary<Web3Chain.Kind, String>
     
     private weak var collectionView: UICollectionView!
     
-    init(addresses: OrderedDictionary<Web3Chain.Kind, String>) {
+    init(session: SignedInSession, addresses: OrderedDictionary<Web3Chain.Kind, String>) {
+        self.session = session
         self.addresses = addresses
         super.init(nibName: nil, bundle: nil)
     }
@@ -77,7 +78,7 @@ final class WatchWalletAddressesViewController: UIViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: nil)
+        CustomerServiceViewController.invoke(session: session, reportingTags: nil)
     }
     
 }

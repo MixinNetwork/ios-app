@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class SignInWithMnemonicsViewController<PhrasesCount: SignInAvailablePhrasesCount>: UIViewController, MnemonicsViewController {
 
@@ -9,13 +9,15 @@ class SignInWithMnemonicsViewController<PhrasesCount: SignInAvailablePhrasesCoun
     @IBOutlet weak var errorDescriptionLabel: UILabel!
     @IBOutlet weak var signInButton: UIButton!
     
+    let client: OnboardingClient
     var inputFields: [MnemonicsInputField] = []
     
     private(set) var phrasesCount: PhrasesCount
     private(set) var phraseCountSwitchButtons: [UIButton] = []
     private(set) var mnemonicsInputHandler: MnemonicsInputHandler!
     
-    init(phrasesCount: PhrasesCount) {
+    init(client: OnboardingClient, phrasesCount: PhrasesCount) {
+        self.client = client
         self.phrasesCount = phrasesCount
         let nib = R.nib.signInWithMnemonicsView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -179,12 +181,11 @@ class SignInWithMnemonicsViewController<PhrasesCount: SignInAvailablePhrasesCoun
 
 extension SignInWithMnemonicsViewController: QRCodeScannerViewControllerDelegate {
     
-    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, shouldRecognizeString string: String) -> Bool {
+    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, didScan string: String) {
         let phrases = string
             .split(whereSeparator: \.isWhitespace)
             .map(String.init)
         input(phrases: phrases)
-        return false
     }
     
 }

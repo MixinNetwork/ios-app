@@ -1,5 +1,4 @@
 import Foundation
-import MixinServices
 
 struct SwapRequest: Encodable {
     
@@ -15,6 +14,7 @@ struct SwapRequest: Encodable {
     let referral: String?
     
     init(
+        payer: String,
         walletId: String?,
         sendToken: SwapToken,
         sendAmount: Decimal,
@@ -26,7 +26,7 @@ struct SwapRequest: Encodable {
         referral: String?,
     ) {
         self.walletId = walletId
-        self.payer = myUserId
+        self.payer = payer
         self.inputMint = sendToken.assetID
         self.inputAmount = sendAmount.formatted(
             sendToken.canonicalFormatStyle(source: source)

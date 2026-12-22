@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct WalletCandidate {
     
@@ -17,6 +17,7 @@ struct WalletCandidate {
     }
     
     init(
+        currency: FiatCurrency,
         bitcoinWallet: BIP39Mnemonics.Derivation,
         pearlWallet: BIP39Mnemonics.Derivation,
         evmWallet: BIP39Mnemonics.Derivation,
@@ -28,6 +29,7 @@ struct WalletCandidate {
             result + token.decimalUSDBalance
         }
         let value = FiatMoneyValueAttributedStringBuilder.attributedString(
+            currency: currency,
             usdValue: usdBalanceSum,
             fontSize: 22
         )
@@ -67,6 +69,7 @@ struct WalletCandidate {
     }
     
     static func empty(
+        currency: FiatCurrency,
         bitcoinWallet: BIP39Mnemonics.Derivation,
         pearlWallet: BIP39Mnemonics.Derivation,
         evmWallet: BIP39Mnemonics.Derivation,
@@ -74,6 +77,7 @@ struct WalletCandidate {
         importedAsName: String?,
     ) -> WalletCandidate {
         let value = FiatMoneyValueAttributedStringBuilder.attributedString(
+            currency: currency,
             usdValue: 0,
             fontSize: 22
         )

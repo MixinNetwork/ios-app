@@ -1,6 +1,6 @@
 import Foundation
 import AVFoundation
-import MixinServices
+import MixinFoundation
 
 protocol OggOpusRecorderDelegate: AnyObject {
     func oggOpusRecorderIsWaitingForActivation(_ recorder: OggOpusRecorder)

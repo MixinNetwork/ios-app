@@ -1,6 +1,6 @@
 import Foundation
 import SDWebImage
-import MixinServices
+import MixinClient
 
 class MultisigUserCell: ModernSelectedBackgroundCell {
 

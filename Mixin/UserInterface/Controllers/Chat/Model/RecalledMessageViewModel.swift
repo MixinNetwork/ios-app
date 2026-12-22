@@ -1,14 +1,13 @@
 import UIKit
-import MixinServices
 
 class RecalledMessageViewModel: IconPrefixedTextMessageViewModel {
     
-    override class var font: UIFont {
-        MessageFontSet.recalledContent.scaled
+    override var font: UIFont {
+        fonts.recalledContent
     }
     
     override var rawContent: String {
-        RecalledMessage.description(item: message)
+        RecalledMessage.description(item: message, currentUserID: client?.userID)
     }
     
     override var showStatusImage: Bool {

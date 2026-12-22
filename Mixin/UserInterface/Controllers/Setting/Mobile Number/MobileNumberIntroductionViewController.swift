@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class MobileNumberIntroductionViewController: IntroductionViewController {
     
@@ -14,7 +13,10 @@ final class MobileNumberIntroductionViewController: IntroductionViewController {
         fatalError("Storyboard not supported")
     }
     
-    init(action: Action) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, action: Action) {
+        self.session = session
         self.action = action
         super.init()
     }
@@ -47,9 +49,9 @@ final class MobileNumberIntroductionViewController: IntroductionViewController {
         actionButton.addTarget(self, action: #selector(continueToNext(_:)), for: .touchUpInside)
         
         if let source = UserOperationAnalytics.addMobileNumberSource?.rawValue {
-            reporter.report(event: .addPhoneStart, tags: ["source": source])
+            EventReporting.report(event: .addPhoneStart, tags: ["source": source])
         } else {
-            reporter.report(event: .addPhoneStart)
+            EventReporting.report(event: .addPhoneStart)
         }
     }
     
@@ -57,10 +59,10 @@ final class MobileNumberIntroductionViewController: IntroductionViewController {
         let next: UIViewController
         switch action {
         case .add:
-            reporter.report(event: .addPhoneVerifyPIN)
-            next = VerifyMobileNumberPINValidationViewController(intent: .addMobileNumber)
+            EventReporting.report(event: .addPhoneVerifyPIN)
+            next = VerifyMobileNumberPINValidationViewController(session: session, intent: .addMobileNumber)
         case .change:
-            next = VerifyMobileNumberPINValidationViewController(intent: .changeMobileNumber)
+            next = VerifyMobileNumberPINValidationViewController(session: session, intent: .changeMobileNumber)
         }
         navigationController?.pushViewController(replacingCurrent: next, animated: true)
     }

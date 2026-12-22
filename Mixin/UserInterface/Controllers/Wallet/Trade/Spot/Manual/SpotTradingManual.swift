@@ -1,6 +1,7 @@
 import Foundation
+import MixinClient
 import SwiftUI
-import MixinServices
+import MixinFoundation
 
 struct SpotTradingManual {
     
@@ -9,9 +10,9 @@ struct SpotTradingManual {
         @Published var progress: CGFloat
         @Published var price: Decimal
         
-        init() {
+        init(price: Decimal) {
             self.progress = 0
-            self.price = TokenDAO.shared.usdPrice(assetID: AssetID.btc) ?? 62000
+            self.price = price
         }
         
     }

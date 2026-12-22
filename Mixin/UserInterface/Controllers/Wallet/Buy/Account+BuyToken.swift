@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 extension Account {
     
@@ -14,17 +15,18 @@ extension Account {
     }
     
     func checkBuyTokenEligibility(
+        session: SignedInSession,
         onEligible: () -> Void,
         onVerificationNeeded: (PopupTipViewController) -> Void,
     ) {
         if isAnonymous {
             UserOperationAnalytics.addMobileNumberSource = .buyGuide
-            let tip = PopupTipViewController(tip: .addMobileNumber(.buyToken))
+            let tip = PopupTipViewController(session: session, tip: .addMobileNumber(.buyToken))
             onVerificationNeeded(tip)
         } else if isPhoneVerificationValid {
             onEligible()
         } else {
-            let tip = PopupTipViewController(tip: .verifyMobileNumber)
+            let tip = PopupTipViewController(session: session, tip: .verifyMobileNumber)
             onVerificationNeeded(tip)
         }
     }

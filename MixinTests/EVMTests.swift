@@ -7,6 +7,7 @@
 //
 
 import Testing
+import MixinFoundation
 import UIKit
 import CommonCrypto
 import CryptoKit
@@ -14,7 +15,7 @@ import TIP
 import WalletConnectSigner
 import WalletConnectSign
 @testable import Mixin
-@testable import MixinServices
+@testable import MixinClient
 
 struct EVMTests {
     

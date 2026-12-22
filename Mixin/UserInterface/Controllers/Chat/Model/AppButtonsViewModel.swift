@@ -1,11 +1,17 @@
-import Foundation
+import UIKit
 
 final class AppButtonGroupViewModel {
+    
+    let font: UIFont
     
     private(set) var frames: [CGRect] = []
     private(set) var buttonGroupFrame: CGRect = .zero
     
     private let maxNumberOfButtonsPerLine = 3
+    
+    init(font: UIFont) {
+        self.font = font
+    }
     
     func layout(lineWidth: CGFloat, contents: [String]) {
         var frames: [CGRect] = []
@@ -16,7 +22,7 @@ final class AppButtonGroupViewModel {
             (number, round(lineWidth / CGFloat(number)))
         }
         let buttonSizes: [CGSize] = contents.map { content in
-            AppButtonView.boundingSize(with: lineWidth, title: content)
+            AppButtonView.boundingSize(with: lineWidth, title: content, font: font)
         }
         
         var nextButtonIndex: Int = 0

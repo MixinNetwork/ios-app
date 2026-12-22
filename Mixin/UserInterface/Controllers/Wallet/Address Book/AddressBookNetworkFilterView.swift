@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddressBookNetworkFilterView: TransactionHistoryFilterView {
     
@@ -15,7 +15,7 @@ final class AddressBookNetworkFilterView: TransactionHistoryFilterView {
             view.backgroundColor = .clear
             iconsStackView.addArrangedSubview(view)
             if let chain = network.chain {
-                view.iconView.setIcon(urlString: chain.iconUrl)
+                view.iconView.setIcon(urlString: chain.iconURL)
             }
             return view
         }

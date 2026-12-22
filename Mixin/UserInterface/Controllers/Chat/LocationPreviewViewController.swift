@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 import MapKit
 
 class LocationPreviewViewController: LocationViewController {

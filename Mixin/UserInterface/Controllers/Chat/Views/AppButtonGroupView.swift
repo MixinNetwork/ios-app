@@ -20,6 +20,7 @@ class AppButtonGroupView: UIView {
         }
         
         for i in 0..<buttonViews.count {
+            buttonViews[i].button.titleLabel?.font = viewModel.font
             buttonViews[i].frame = viewModel.frames[i]
         }
     }

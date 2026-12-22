@@ -1,11 +1,11 @@
-import Foundation
-import MixinServices
+import UIKit
+import MixinClient
 
 enum FiatMoneyValueAttributedStringBuilder {
     
-    static func attributedString(usdValue: Decimal, fontSize: CGFloat) -> NSAttributedString {
+    static func attributedString(currency: FiatCurrency, usdValue: Decimal, fontSize: CGFloat) -> NSAttributedString {
         var amount = CurrencyFormatter.localizedString(
-            from: usdValue * Currency.current.decimalRate,
+            from: usdValue * currency.decimalRate,
             format: .fiatMoneyPrecision,
             sign: .never
         )
@@ -27,7 +27,7 @@ enum FiatMoneyValueAttributedStringBuilder {
             .font: UIFontMetrics.default.scaledFont(for: .condensed(size: fontSize)),
             .foregroundColor: R.color.text()!,
         ])
-        let symbol = NSAttributedString(string: "\u{2060} \u{2060}\(Currency.current.code)", attributes: [
+        let symbol = NSAttributedString(string: "\u{2060} \u{2060}\(currency.code)", attributes: [
             .font: UIFont.preferredFont(forTextStyle: .caption1),
             .foregroundColor: R.color.text_tertiary()!,
         ])

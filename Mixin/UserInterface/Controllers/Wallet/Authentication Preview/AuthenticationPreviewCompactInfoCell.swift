@@ -124,7 +124,7 @@ final class AuthenticationPreviewCompactInfoCell: UITableViewCell {
         case .addressBook(let text):
             label.backgroundColor = R.color.address_label()
             label.text = text
-        case .wallet(let wallet):
+        case .wallet(let wallet), .walletWithoutSecret(let wallet):
             label.backgroundColor = R.color.background_tinted()!.withAlphaComponent(0.7)
             label.text = wallet.localizedName
         case .contact:

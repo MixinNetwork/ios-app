@@ -1,6 +1,7 @@
+import MixinClient
 import Foundation
 import OrderedCollections
-import MixinServices
+import MixinFoundation
 
 extension MembershipOrder {
     

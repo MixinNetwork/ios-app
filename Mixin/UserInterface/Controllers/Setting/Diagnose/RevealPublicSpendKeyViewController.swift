@@ -1,8 +1,14 @@
 import UIKit
+import MixinFoundation
 import CryptoKit
-import MixinServices
 
 final class RevealPublicSpendKeyIntent: AuthenticationIntent {
+    
+    private let tip: TIP
+    
+    init(tip: TIP) {
+        self.tip = tip
+    }
     
     @MainActor var onReveal: ((String) -> Void)?
     
@@ -33,7 +39,7 @@ final class RevealPublicSpendKeyIntent: AuthenticationIntent {
     ) {
         Task {
             do {
-                let spendKey = try await TIP.spendPriv(pin: pin)
+                let spendKey = try await tip.spendPriv(pin: pin)
                 let privateKey = try Curve25519.Signing.PrivateKey(rawRepresentation: spendKey)
                 let publicKey = privateKey.publicKey.rawRepresentation.hexEncodedString()
                 await MainActor.run {

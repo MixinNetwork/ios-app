@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class UnlockCommonWalletChainsViewController: UIViewController {
         
@@ -10,7 +9,10 @@ final class UnlockCommonWalletChainsViewController: UIViewController {
     
     private let content: UnlockableCommonWalletChain
     
-    init(content: UnlockableCommonWalletChain) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, content: UnlockableCommonWalletChain) {
+        self.session = session
         self.content = content
         let nib = R.nib.unlockCommonWalletChainsView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -65,7 +67,7 @@ final class UnlockCommonWalletChainsViewController: UIViewController {
     }
     
     @IBAction func unlock(_ sender: Any) {
-        let inputPIN = UnlockCommonWalletChainsInputPINViewController()
+        let inputPIN = UnlockCommonWalletChainsInputPINViewController(session: session)
         navigationController?.setViewControllers([inputPIN], animated: true)
     }
     

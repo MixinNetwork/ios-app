@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol TokenProportionRepresentableCell {
     var proportionStackView: UIStackView! { get }

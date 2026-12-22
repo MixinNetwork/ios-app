@@ -1,6 +1,6 @@
 import UIKit
 
-final class PreviewedAuthenticationIntent: AuthenticationIntent {
+final class PreviewedAuthenticationIntent: @MainActor AuthenticationIntent {
     
     let intentTitle: String = R.string.localizable.continue_with_pin()
     let intentTitleIcon: UIImage? = R.image.ic_pin_setting()

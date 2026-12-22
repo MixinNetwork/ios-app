@@ -1,9 +1,6 @@
 import Foundation
 import SDWebImage
-import MixinServices
-
-extension ParticipantUser: GroupIconMaker.Participant { }
-extension GroupMemberCandidate: GroupIconMaker.Participant { }
+import MixinFoundation
 
 enum GroupIconMaker {
     

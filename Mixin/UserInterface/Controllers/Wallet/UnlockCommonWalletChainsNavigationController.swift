@@ -4,8 +4,8 @@ final class UnlockCommonWalletChainsNavigationController: UINavigationController
     
     var onSuccess: (() -> Void)?
     
-    init(content: UnlockableCommonWalletChain) {
-        let unlock = UnlockCommonWalletChainsViewController(content: content)
+    init(session: SignedInSession, content: UnlockableCommonWalletChain) {
+        let unlock = UnlockCommonWalletChainsViewController(session: session, content: content)
         super.init(rootViewController: unlock)
         presentationController?.delegate = self
         setNavigationBarHidden(true, animated: false)

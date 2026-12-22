@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class MarketSearchResultCell: UICollectionViewCell {
     
@@ -32,16 +32,16 @@ final class MarketSearchResultCell: UICollectionViewCell {
         iconView.prepareForReuse()
     }
     
-    func load(market: Market, subtitle: Subtitle) {
+    func load(market: Market, subtitle: Subtitle, currency: FiatCurrency) {
         iconView.setIcon(market: market)
         symbolLabel.text = market.symbol
         leverageLabel.isHidden = true
-        priceLabel.text = market.localizedPrice
+        priceLabel.text = market.localizedPrice(currency: currency)
         subtitleLabel.text = switch subtitle {
         case .name:
             market.name
         case .volume:
-            R.string.localizable.volume_label(market.prettyVolume)
+            R.string.localizable.volume_label(market.prettyVolume(currency: currency))
         }
         changeLabel.text = market.localizedPriceChangePercentage24H
         changeLabel.marketColor = .byValue(market.decimalPriceChangePercentage24H)

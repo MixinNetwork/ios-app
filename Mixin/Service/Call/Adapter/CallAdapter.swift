@@ -1,6 +1,7 @@
 import Foundation
 
-protocol CallAdapter {
+@MainActor
+protocol CallAdapter: AnyObject {
     
     func requestStartCall(_ call: Call, completion: @escaping Call.Completion)
     func requestAnswerCall(_ call: Call, completion: @escaping Call.Completion)

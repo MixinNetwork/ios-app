@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 class AnnouncementViewController: KeyboardBasedLayoutViewController {
 
@@ -54,7 +53,7 @@ class AnnouncementViewController: KeyboardBasedLayoutViewController {
     @IBAction func saveAction(_ sender: Any) {
     }
 
-    func saveFailedAction(error: MixinAPIError) {
+    func saveFailedAction(error: any Error) {
         showAutoHiddenHud(style: .error, text: error.localizedDescription)
         saveButton.isBusy = false
         textView.isUserInteractionEnabled = true

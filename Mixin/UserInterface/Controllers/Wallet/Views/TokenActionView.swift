@@ -23,6 +23,7 @@ final class TokenActionView: UIView {
     private var buttons: [TokenAction: UIButton] = [:]
     private var badgeViews: [TokenAction: BadgeDotView] = [:]
     
+    private weak var additionalButton: UIButton?
     private weak var stackView: UIStackView!
     
     required init?(coder aDecoder: NSCoder) {
@@ -66,20 +67,7 @@ final class TokenActionView: UIView {
             case .buy:
                 (R.image.token_action_buy(), R.string.localizable.buy())
             }
-            var attributes = AttributeContainer()
-            attributes.font = UIFontMetrics.default.scaledFont(
-                for: .systemFont(ofSize: 12, weight: .medium)
-            )
-            var config: UIButton.Configuration = .plain()
-            config.baseBackgroundColor = .clear
-            config.baseForegroundColor = R.color.text()!
-            config.contentInsets = .zero
-            config.imagePlacement = .top
-            config.imagePadding = 8
-            config.image = image
-            config.attributedTitle = AttributedString(title, attributes: attributes)
-            let button = UIButton(configuration: config, primaryAction: nil)
-            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            let button = makeButton(image: image, title: title)
             button.tag = action.rawValue
             button.addTarget(self, action: #selector(performAction(_:)), for: .touchUpInside)
             stackView.addArrangedSubview(button)
@@ -87,6 +75,33 @@ final class TokenActionView: UIView {
         }
     }
     
+    func setAdditionalAction(_ action: UIAction?) {
+        additionalButton?.removeFromSuperview()
+        guard let action else { return }
+        let button = makeButton(image: action.image, title: action.title)
+        button.addAction(action, for: .touchUpInside)
+        stackView.addArrangedSubview(button)
+        additionalButton = button
+    }
+
+    private func makeButton(image: UIImage?, title: String) -> UIButton {
+        var attributes = AttributeContainer()
+        attributes.font = UIFontMetrics.default.scaledFont(
+            for: .systemFont(ofSize: 12, weight: .medium)
+        )
+        var config: UIButton.Configuration = .plain()
+        config.baseBackgroundColor = .clear
+        config.baseForegroundColor = R.color.text()!
+        config.contentInsets = .zero
+        config.imagePlacement = .top
+        config.imagePadding = 8
+        config.image = image
+        config.attributedTitle = AttributedString(title, attributes: attributes)
+        let button = UIButton(configuration: config, primaryAction: nil)
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        return button
+    }
+
     private func reloadBadgeViews() {
         for action in badgeActions {
             guard

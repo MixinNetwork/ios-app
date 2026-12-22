@@ -205,9 +205,8 @@ extension MixinTokensViewController: UICollectionViewDataSource {
         case .overview:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.wallet_overview, for: indexPath)!
             cell.load(overview: overview)
-            cell.load(action: .general)
+            cell.load(action: .general, handler: overviewActionHandler)
             cell.load(tray: overviewTray)
-            cell.delegate = overviewActionHandler
             return cell
         case .tokens:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.token, for: indexPath)!

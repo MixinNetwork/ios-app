@@ -401,9 +401,8 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
                 let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.wallet_overview, for: indexPath)!
                 if let self {
                     cell.load(overview: self.overview)
-                    cell.load(action: self.overviewAction)
+                    cell.load(action: self.overviewAction, handler: self.walletActionHandler)
                     cell.load(tray: self.overviewTray)
-                    cell.delegate = self.walletActionHandler
                 }
                 return cell
             case .emptyWalletInstruction:

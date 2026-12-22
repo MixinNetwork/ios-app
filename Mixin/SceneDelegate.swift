@@ -3,6 +3,14 @@ import MixinServices
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     
+    static let orientationDidChange = Notification.Name("SceneDelegate.orientationDidChange")
+
+    func windowScene(_ windowScene: UIWindowScene, didUpdate previousCoordinateSpace: UICoordinateSpace, interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation, traitCollection previousTraitCollection: UITraitCollection) {
+        if windowScene.interfaceOrientation != previousInterfaceOrientation {
+            NotificationCenter.default.post(name: Self.orientationDidChange, object: windowScene)
+        }
+    }
+
     private(set) var mainWindow: Window?
     private(set) var galleryWindow: GalleryWindow?
     private(set) var screenLockWindow: Window?

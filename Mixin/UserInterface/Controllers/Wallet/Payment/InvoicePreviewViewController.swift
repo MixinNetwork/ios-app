@@ -4,6 +4,7 @@ import MixinServices
 final class InvoicePreviewViewController: AuthenticationPreviewViewController {
     
     var manipulateNavigationStackOnFinished = true
+    var linkPayment: LinkPayment?
     
     private let operation: any InvoicePaymentOperation
     private let redirection: URL?
@@ -150,6 +151,7 @@ final class InvoicePreviewViewController: AuthenticationPreviewViewController {
                 try await operation.start(pin: pin)
                 UIDevice.current.playPaymentSuccess()
                 await MainActor.run {
+                    linkPayment?.isPaid = true
                     canDismissInteractively = true
                     tableHeaderView.setIcon(progress: .success)
                     

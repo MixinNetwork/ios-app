@@ -39,8 +39,7 @@ final class NshWalletHost {
                 "wallet": ["name": self.wallet.name],
             ])
         }
-        for method in ["wallet.select", "wallet.getBalance", "wallet.openSwap", "wallet.openTransfer",
-                       "wallet.signTypedData", "wallet.signTypedDataBatch", "secureStorage.get", "secureStorage.set", "secureStorage.remove"] {
+        for method in ["wallet.select", "wallet.signTypedData", "wallet.signTypedDataBatch", "secureStorage.get", "secureStorage.set", "secureStorage.remove"] {
             page.handle(method) { [weak self] data, reply in
                 guard let self, self.userID == myUserId, !self.userID.isEmpty,
                       let request = data as? [String: Any], request["walletRef"] as? String == self.reference,
@@ -77,38 +76,6 @@ final class NshWalletHost {
                 reply.resolve(["changed": false])
             })
             presenter.present(sheet, animated: true)
-        case "wallet.getBalance":
-            guard let id = params["assetId"] as? String else { return reply.reject("INVALID_REQUEST") }
-            reply.resolve(Web3TokenDAO.shared.token(walletID: wallet.walletID, assetID: id)?.amount ?? "0")
-        case "wallet.openSwap":
-            guard let output = params["output"] as? String,
-                  let trade = TradeViewController(wallet: .common(wallet), trading: .simpleSpot, sendAssetID: nil,
-                                                  receiveAssetID: output, referral: nil) else { return reply.reject("INVALID_REQUEST") }
-            presenter.present(GeneralAppearanceNavigationController(rootViewController: trade), animated: true)
-            reply.resolve(["opened": true])
-        case "wallet.openTransfer":
-            guard let asset = params["assetId"] as? String, let destination = params["destination"] as? String,
-                  let raw = params["amount"] as? String, let amount = Decimal(string: raw, locale: .enUSPOSIX), amount > 0,
-                  let token = Web3TokenDAO.shared.token(walletID: wallet.walletID, assetID: asset),
-                  let chain = Web3Chain.chain(chainID: token.chainID), case .evm = chain.specification,
-                  let from = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: token.chainID) else {
-                return reply.reject("INVALID_REQUEST")
-            }
-            let payment = Web3SendingTokenPayment(wallet: wallet, chain: chain, token: token, fromAddress: from)
-            Web3AddressValidator.validate(string: destination, payment: payment) { [weak self, weak presenter, reference] result in
-                guard let self, self.reference == reference, self.userID == myUserId, let presenter else {
-                    return reply.reject("STALE_SESSION")
-                }
-                guard case let .address(to, label) = result else { return reply.reject("TRANSFER_UNAVAILABLE") }
-                let target = Web3SendingTokenToAddressPayment(payment: payment, toAddress: to, toAddressLabel: label)
-                let input = Web3TransferInputAmountViewController(payment: target)
-                input.loadViewIfNeeded()
-                input.accumulator.decimal = amount
-                presenter.present(GeneralAppearanceNavigationController(rootViewController: input), animated: true)
-                reply.resolve(["opened": true])
-            } onFailure: { _ in
-                reply.reject("TRANSFER_UNAVAILABLE")
-            }
         case "wallet.signTypedDataBatch":
             signApprovals(params, address: address, presenter: presenter, reply: reply)
         case "wallet.signTypedData":

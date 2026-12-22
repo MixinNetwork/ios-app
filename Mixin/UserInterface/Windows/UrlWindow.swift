@@ -4,6 +4,32 @@ import Alamofire
 import WalletConnectUtils
 import MixinServices
 
+/// The outcome of a payment link opened by a module. The payment pages hold it, so it completes
+/// once the last of them is gone, whether the user paid, went back or the link failed.
+final class LinkPayment {
+    
+    var isPaid = false
+    
+    private var completion: ((_ isPaid: Bool) -> Void)?
+    
+    init(completion: @escaping (_ isPaid: Bool) -> Void) {
+        self.completion = completion
+    }
+    
+    deinit {
+        if let completion {
+            DispatchQueue.main.async { [isPaid] in
+                completion(isPaid)
+            }
+        }
+    }
+    
+    func discard() {
+        completion = nil
+    }
+    
+}
+
 class UrlWindow {
     
     enum Source {
@@ -14,7 +40,17 @@ class UrlWindow {
         case conversation(WeakWrapper<ConversationMessageComposer>)
         case swap(context: Payment.TradeContext, completion: (String?) -> Void)
         case perps(context: Payment.PerpsContext, completion: (String?) -> Void)
+        case module(LinkPayment)
         case other
+        
+        var linkPayment: LinkPayment? {
+            switch self {
+            case .module(let payment):
+                return payment
+            default:
+                return nil
+            }
+        }
         
         var webContext: MixinWebContext? {
             switch self {
@@ -29,7 +65,7 @@ class UrlWindow {
             switch self {
             case .openURL, .userActivity, .conversation, .swap, .perps:
                 return true
-            case .webView, .other:
+            case .webView, .module, .other:
                 return false
             }
         }
@@ -1176,6 +1212,7 @@ extension UrlWindow {
                             note: paymentURL.memo
                         )
                         inputAmount.reference = paymentURL.reference
+                        inputAmount.linkPayment = source.linkPayment
                         inputAmount.redirection = paymentURL.redirection
                         UIApplication.shared.homeNavigationController?.pushViewController(inputAmount, animated: true)
                     }
@@ -1194,6 +1231,7 @@ extension UrlWindow {
                                 note: paymentURL.memo
                             )
                             inputAmount.reference = paymentURL.reference
+                            inputAmount.linkPayment = source.linkPayment
                             inputAmount.redirection = paymentURL.redirection
                             switch source {
                             case .webView:
@@ -1239,6 +1277,7 @@ extension UrlWindow {
                             operation: operation,
                             redirection: redirection
                         )
+                        preview.linkPayment = source.linkPayment
                         presenter.present(preview, animated: true)
                     }
                 case .insufficient(let requirement):
@@ -1411,6 +1450,7 @@ extension UrlWindow {
                         redirection: redirection
                     )
                     preview.navigationStackManipulationOnFinished = nil
+                    preview.linkPayment = source.linkPayment
                     presenter.present(preview, animated: true)
                 }
             }

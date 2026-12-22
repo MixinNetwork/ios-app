@@ -21,9 +21,15 @@ final class NshViewController: UIViewController {
     init(wallet: Web3Wallet) {
         walletHost = NshWalletHost(wallet: wallet)
         super.init(nibName: nil, bundle: nil)
-        // Full screen so the module can turn to landscape, sliding in and out as a pushed page does.
-        modalPresentationStyle = .fullScreen
-        transitioningDelegate = self
+    }
+
+    // Full screen so the module can turn to landscape, sliding in and out as a pushed page does.
+    // The navigation controller stacks the pages that Mixin links open on top of the module.
+    func present(from presenter: UIViewController?) {
+        let navigationController = HomeNavigationController(rootViewController: self)
+        navigationController.modalPresentationStyle = .fullScreen
+        navigationController.transitioningDelegate = self
+        presenter?.present(navigationController, animated: true)
     }
 
     required init?(coder: NSCoder) {
@@ -34,6 +40,18 @@ final class NshViewController: UIViewController {
 
     override func loadView() {
         view = page
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(true, animated: animated)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if navigationController?.topViewController != self {
+            navigationController?.setNavigationBarHidden(false, animated: animated)
+        }
     }
 
     override func viewDidLoad() {
@@ -73,12 +91,24 @@ final class NshViewController: UIViewController {
             self?.sendOrientation()
             reply.resolve()
         }
+        // Mixin links open the app's own pages, as they do in a web view; other pages open in Safari.
+        // A payment link replies once its pages are closed, with whether the user paid.
         page.handle("mixin.openURL") { [weak self] data, reply in
             guard let self, let raw = (data as? [String: Any])?["url"] as? String,
-                  let url = URL(string: raw), url.scheme == "https", url.host != nil,
-                  url.user == nil, url.password == nil else { return reply.reject("INVALID_REQUEST") }
-            self.present(SFSafariViewController(url: url), animated: true)
-            reply.resolve(["opened": true])
+                  let url = URL(string: raw), url.user == nil, url.password == nil else { return reply.reject("INVALID_REQUEST") }
+            self.afterSheetsClose { [weak self] in
+                guard let self else { return reply.reject("STALE_SESSION") }
+                let payment = LinkPayment { isPaid in
+                    reply.resolve(["opened": true, "paid": isPaid])
+                }
+                if UrlWindow.checkUrl(url: url, from: .module(payment)) {
+                    return
+                }
+                payment.discard()
+                guard url.scheme == "https", url.host != nil else { return reply.reject("INVALID_REQUEST") }
+                self.present(SFSafariViewController(url: url), animated: true)
+                reply.resolve(["opened": true, "paid": false])
+            }
         }
         walletHost.install(on: page, presenter: self)
         let center = NotificationCenter.default
@@ -101,6 +131,16 @@ final class NshViewController: UIViewController {
         } catch {
             Logger.general.error(category: "NSH", message: error.localizedDescription)
             dismiss(animated: true)
+        }
+    }
+
+    // NSH reports a sheet gone before UIKit has removed its controller. A page presented on that controller
+    // would never show, so wait for it; a sheet the module keeps open delays the page by a second at most.
+    private func afterSheetsClose(attempts: Int = 20, _ action: @escaping () -> Void) {
+        guard attempts > 0, navigationController?.presentedViewController != nil else { return action() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return action() }
+            self.afterSheetsClose(attempts: attempts - 1, action)
         }
     }
 
@@ -177,6 +217,7 @@ extension NshViewController: UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer == backGesture else { return true }
         guard view.bounds.width < view.bounds.height, transitionCoordinator == nil,
+              navigationController?.topViewController == self,
               let stack = navigationStack(in: page) else { return false }
         return stack.viewControllers.count == 1 && stack.transitionCoordinator == nil
     }

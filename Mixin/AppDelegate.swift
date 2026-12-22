@@ -251,7 +251,10 @@ extension AppDelegate {
         }
         var controller = window?.rootViewController
         while let current = controller {
-            if current is NshViewController { return .allButUpsideDown }
+            if let navigationController = current as? HomeNavigationController,
+               navigationController.viewControllers.first is NshViewController {
+                return .allButUpsideDown
+            }
             controller = current.presentedViewController
         }
         return .portrait

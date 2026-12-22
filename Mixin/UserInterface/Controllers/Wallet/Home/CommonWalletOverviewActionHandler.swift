@@ -46,7 +46,7 @@ extension CommonWalletOverviewActionHandler: WalletActionHandler {
             guard let self else { return }
             self.withAccountRecoveryChecked { [weak self] in
                 guard let self else { return }
-                self.responder?.present(NshViewController(wallet: self.wallet), animated: true)
+                NshViewController(wallet: self.wallet).present(from: self.responder)
             }
         }
     }

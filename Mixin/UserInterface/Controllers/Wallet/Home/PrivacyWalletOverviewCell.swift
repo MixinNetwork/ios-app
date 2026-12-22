@@ -585,12 +585,13 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
     
     private func updateSparklineValues(for state: BalanceChartState) {
         if hasPositiveSparkline(in: state) {
+            let sparklineStart = state.sparklineValues.first(where: { $0 > 0 }) ?? state.sparklineValues.first ?? 0
             let sparklineIsRising: Bool = if state.selectedRange == .day,
                                              let todayChange = state.todayChange
             {
                 todayChange.changeUSD >= 0
             } else {
-                (state.sparklineValues.last ?? 0) >= (state.sparklineValues.first ?? 0)
+                (state.sparklineValues.last ?? 0) >= sparklineStart
             }
             sparklineView?.update(values: state.sparklineValues, isRising: sparklineIsRising)
         } else {
@@ -680,12 +681,13 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             case .value:
                 lineChartView?.isHidden = false
                 pnlBarChartView?.isHidden = true
+                let lineStart = valuePoints.first(where: { $0.valueUSD > 0 })?.valueUSD ?? valuePoints.first?.valueUSD ?? 0
                 let lineIsRising: Bool = if state.selectedRange == .day,
                                             let todayChange = state.todayChange
                 {
                     todayChange.changeUSD >= 0
                 } else {
-                    (valuePoints.last?.valueUSD ?? 0) >= (valuePoints.first?.valueUSD ?? 0)
+                    (valuePoints.last?.valueUSD ?? 0) >= lineStart
                 }
                 lineChartView?.update(
                     points: valuePoints,
@@ -849,10 +851,14 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             let headerChange: WalletBalanceChange?
             switch currentState.chartMode {
             case .value:
-                if pnlPoints.indices.contains(index) {
+                if valuePoints.indices.contains(index),
+                   let baseIndex = valuePoints.firstIndex(where: { $0.valueUSD > 0 }),
+                   index >= baseIndex
+                {
+                    let baseValue = valuePoints[baseIndex].valueUSD
                     headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
-                        change: pnlPoints[index].valueUSD,
-                        openingValue: valuePoints.first?.valueUSD,
+                        change: valuePoints[index].valueUSD - baseValue,
+                        openingValue: baseValue,
                     )
                 } else {
                     headerChange = nil

@@ -449,14 +449,27 @@ public enum WalletBalanceCalculator {
             startIndex = 0
         }
         
-        let trimmedTimestamps = timestamps[startIndex...]
-        let trimmedValues = values[startIndex...]
-        let startValue = values[startIndex]
-        let valuePoints = zip(trimmedTimestamps, trimmedValues).map {
-            BalanceHistoryPoint(timestampMilliseconds: $0, valueUSD: $1)
+        let baseIndex: Int?
+        if trimLeadingZeroValues {
+            baseIndex = startIndex
+        } else {
+            baseIndex = values.firstIndex(where: { $0 > 0 })
         }
-        let pnlPoints = zip(trimmedTimestamps, trimmedValues).map {
-            BalanceHistoryPoint(timestampMilliseconds: $0, valueUSD: $1 - startValue)
+        let baseValue = baseIndex.map { values[$0] } ?? .zero
+        var valuePoints: [BalanceHistoryPoint] = []
+        var pnlPoints: [BalanceHistoryPoint] = []
+        valuePoints.reserveCapacity(timestamps.count - startIndex)
+        pnlPoints.reserveCapacity(timestamps.count - startIndex)
+        for index in startIndex..<timestamps.count {
+            let timestamp = timestamps[index]
+            let value = values[index]
+            valuePoints.append(BalanceHistoryPoint(timestampMilliseconds: timestamp, valueUSD: value))
+            let pnl: Decimal = if let baseIndex, index >= baseIndex {
+                value - baseValue
+            } else {
+                .zero
+            }
+            pnlPoints.append(BalanceHistoryPoint(timestampMilliseconds: timestamp, valueUSD: pnl))
         }
         return (valuePoints, pnlPoints)
     }

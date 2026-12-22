@@ -785,7 +785,6 @@
 "help" = "帮助";
 "help_center" = "帮助中心";
 "hidden_assets" = "隐藏的资产";
-"hide" = "隐藏";
 "hide_asset" = "隐藏资产";
 "high_24h" = "24 小时最高";
 "hint_address" = "输入钱包地址、交易所地址";
@@ -2106,7 +2105,6 @@
 "wallet_category_safe" = "Safe 金库";
 "wallet_category_watching" = "观察钱包";
 "wallet_enable_biometric_pay" = "开启后，转账时可验证%@快速完成付款。";
-"wallet_hide_asset_confirmation" = "您确定要隐藏%@吗？";
 "wallet_home_add_wallet_banner_title" = "通过私钥、助记词或观察地址添加钱包";
 "wallet_home_buy_crypto" = "快捷买币";
 "wallet_home_common_wallet_reason_1" = "连接任意应用，畅玩 DeFi 与 SocialFi";

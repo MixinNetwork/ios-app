@@ -785,7 +785,6 @@
 "help" = "ヘルプ";
 "help_center" = "ヘルプセンター";
 "hidden_assets" = "非表示資産";
-"hide" = "非表示";
 "hide_asset" = "資産を非表示にする";
 "high_24h" = "24 時間高";
 "hint_address" = "ウォレット アドレス、交換アドレスを入力します。";
@@ -2106,7 +2105,6 @@
 "wallet_category_safe" = "Mixin Safe";
 "wallet_category_watching" = "視聴中";
 "wallet_enable_biometric_pay" = "一度有効にすると%@を使ってスムーズに送金できます";
-"wallet_hide_asset_confirmation" = "%@を非表示にしますか?";
 "wallet_home_add_wallet_banner_title" = "秘密キー、フレーズ、または閲覧専用アドレスでウォレットを追加";
 "wallet_home_buy_crypto" = "仮想通貨を購入する";
 "wallet_home_common_wallet_reason_1" = "あらゆるアプリに接続して、DeFi と SocialFi をお楽しみください。";

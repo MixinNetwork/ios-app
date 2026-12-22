@@ -1718,6 +1718,7 @@
 		94E9C0CD2BC6CF7A00D6157C /* Web3Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E9C0CC2BC6CF7A00D6157C /* Web3Worker.swift */; };
 		94EB73C52FCED28B003F9269 /* WalletViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94EB73C42FCED285003F9269 /* WalletViewController.swift */; };
 		94EC81FC2BC5A61F00770DCE /* mixin-min.js in Resources */ = {isa = PBXBuildFile; fileRef = 94EC81FB2BC5A61F00770DCE /* mixin-min.js */; };
+		B20400000000000000000007 /* nsh-perps in Resources */ = {isa = PBXBuildFile; fileRef = B20400000000000000000008 /* nsh-perps */; };
 		94EC9B7E2F2B8E5F00B3CD82 /* PhotoLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94EC9B7D2F2B8E5B00B3CD82 /* PhotoLibrary.swift */; };
 		94EC9BB32F2B9EBF00B3CD82 /* StickerAddView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94EC9BB22F2B9EBF00B3CD82 /* StickerAddView.xib */; };
 		94EC9C512F2BBD2500B3CD82 /* QRCodeScannerView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94EC9C502F2BBD2500B3CD82 /* QRCodeScannerView.xib */; };
@@ -3819,6 +3820,7 @@
 		94E9C0CC2BC6CF7A00D6157C /* Web3Worker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Web3Worker.swift; sourceTree = "<group>"; };
 		94EB73C42FCED285003F9269 /* WalletViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletViewController.swift; sourceTree = "<group>"; };
 		94EC81FB2BC5A61F00770DCE /* mixin-min.js */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.javascript; path = "mixin-min.js"; sourceTree = "<group>"; };
+		B20400000000000000000008 /* nsh-perps */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "nsh-perps"; sourceTree = "<group>"; };
 		94EC9B7D2F2B8E5B00B3CD82 /* PhotoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibrary.swift; sourceTree = "<group>"; };
 		94EC9BB22F2B9EBF00B3CD82 /* StickerAddView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StickerAddView.xib; sourceTree = "<group>"; };
 		94EC9C502F2BBD2500B3CD82 /* QRCodeScannerView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = QRCodeScannerView.xib; sourceTree = "<group>"; };
@@ -6562,6 +6564,7 @@
 				946BBCF330248B710080D43D /* favorite_medium.png */,
 				949A3685261D9C5C004251B2 /* post.css */,
 				94EC81FB2BC5A61F00770DCE /* mixin-min.js */,
+				B20400000000000000000008 /* nsh-perps */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -7806,6 +7809,7 @@
 				940FC5222F5031D7000C4260 /* PerpetualMarketPriceCell.xib in Resources */,
 				7C2DEFF32824FF0600758208 /* ic_time_animation@3x.gif in Resources */,
 				94EC81FC2BC5A61F00770DCE /* mixin-min.js in Resources */,
+				B20400000000000000000007 /* nsh-perps in Resources */,
 				94DC18A92D018D46006501B3 /* LoginLoadingView.xib in Resources */,
 				9451E1F42E6B6AC300A5CA45 /* ReceiveMoneyView.xib in Resources */,
 				E0BC7BB7238FADE000E3EF2C /* MyFavoriteAppProfileMenuItemView.xib in Resources */,

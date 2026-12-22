@@ -79,4 +79,13 @@ final class Web3SendingTokenToAddressPayment: Web3SendingTokenPayment {
         )
     }
     
+    func markAddressUsed() {
+        AddressDAO.shared.markAddressUsed(
+            chainID: chain.chainID,
+            destination: toAddress,
+            tag: "",
+            usedAt: Date(),
+        )
+    }
+    
 }

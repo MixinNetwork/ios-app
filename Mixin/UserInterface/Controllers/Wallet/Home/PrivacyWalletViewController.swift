@@ -23,7 +23,9 @@ final class PrivacyWalletViewController: WalletViewController {
     private var balanceChartState = PrivacyWalletOverviewCell.BalanceChartState(
         canExpand: false,
         isExpanded: false,
-        selectedRange: .week,
+        selectedRange: WalletBalanceHistoryRepository.shared.selectedRange(
+            for: LoginManager.shared.account?.userID ?? ""
+        ),
         chartMode: AppGroupUserDefaults.Wallet.balanceChartMode,
         isChartLoading: false,
         todayChange: nil,
@@ -151,7 +153,9 @@ final class PrivacyWalletViewController: WalletViewController {
         for job in jobs {
             ConcurrentJobQueue.shared.addJob(job: job)
         }
-        scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: true)
+        if !syncSharedBalanceChartSelection() {
+            scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: true)
+        }
         DispatchQueue.global().async {
             let hasAssetInLegacyNetwork = AssetDAO.shared.hasPositiveBalancedAssets()
             DispatchQueue.main.async {
@@ -734,7 +738,9 @@ final class PrivacyWalletViewController: WalletViewController {
     }
     
     @objc private func handleApplicationDidBecomeActive() {
-        scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: true)
+        if !syncSharedBalanceChartSelection() {
+            scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: true)
+        }
     }
     
     private func fetchBalanceChartSnapshot(
@@ -794,6 +800,44 @@ final class PrivacyWalletViewController: WalletViewController {
             snapshot.reconfigureItems([.overview])
             dataSource.apply(snapshot, animatingDifferences: animated)
         }
+    }
+    
+    private func syncSharedBalanceChartSelection() -> Bool {
+        let userID = LoginManager.shared.account?.userID ?? ""
+        let sharedRange = WalletBalanceHistoryRepository.shared.selectedRange(for: userID)
+        let sharedMode = AppGroupUserDefaults.Wallet.balanceChartMode
+        let rangeChanged = balanceChartState.selectedRange != sharedRange
+        let modeChanged = balanceChartState.chartMode != sharedMode
+        guard rangeChanged || modeChanged else {
+            return false
+        }
+        balanceChartState.selectedRange = sharedRange
+        balanceChartState.chartMode = sharedMode
+        if rangeChanged {
+            balanceChartState.isChartLoading = false
+            balanceChartState.detailData = nil
+            let isExpanded = balanceChartState.isExpanded
+            dataLoadingQueue.async { [weak self] in
+                guard let self else {
+                    return
+                }
+                let chartSnapshot = self.fetchBalanceChartSnapshot(
+                    isExpanded: isExpanded,
+                    selectedRange: sharedRange
+                )
+                DispatchQueue.main.async {
+                    guard self.balanceChartState.selectedRange == sharedRange else {
+                        return
+                    }
+                    self.applyChartSnapshot(chartSnapshot, forRange: sharedRange)
+                    self.scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: false)
+                    self.refreshOverviewCell(animated: false)
+                }
+            }
+            return true
+        }
+        refreshOverviewCell(animated: false)
+        return false
     }
     
     private func scheduleBalanceHistoryRefresh(
@@ -1090,6 +1134,10 @@ extension PrivacyWalletViewController: PrivacyWalletOverviewCell.Delegate {
             return
         }
         balanceChartState.selectedRange = range
+        WalletBalanceHistoryRepository.shared.setSelectedRange(
+            range,
+            for: LoginManager.shared.account?.userID ?? ""
+        )
         let isExpanded = balanceChartState.isExpanded
         dataLoadingQueue.async { [weak self] in
             guard let self else {

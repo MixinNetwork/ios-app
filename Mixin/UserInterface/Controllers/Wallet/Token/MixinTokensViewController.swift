@@ -15,7 +15,9 @@ final class MixinTokensViewController: TokensViewController {
     private var balanceChartState = PrivacyWalletOverviewCell.BalanceChartState(
         canExpand: false,
         isExpanded: false,
-        selectedRange: .week,
+        selectedRange: WalletBalanceHistoryRepository.shared.selectedRange(
+            for: LoginManager.shared.account?.userID ?? ""
+        ),
         chartMode: AppGroupUserDefaults.Wallet.balanceChartMode,
         isChartLoading: false,
         todayChange: nil,
@@ -121,7 +123,9 @@ final class MixinTokensViewController: TokensViewController {
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: true)
+        if !syncSharedBalanceChartSelection() {
+            scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: true)
+        }
         pendingDepositObserver?.reloadPendingDeposits()
     }
     
@@ -246,7 +250,9 @@ final class MixinTokensViewController: TokensViewController {
     }
     
     @objc private func handleApplicationDidBecomeActive() {
-        scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: true)
+        if !syncSharedBalanceChartSelection() {
+            scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: true)
+        }
     }
     
     @objc private func presentSearch(_ sender: Any) {
@@ -335,6 +341,44 @@ final class MixinTokensViewController: TokensViewController {
         } else {
             collectionView.reloadSections(IndexSet(integer: sectionIndex))
         }
+    }
+    
+    private func syncSharedBalanceChartSelection() -> Bool {
+        let userID = LoginManager.shared.account?.userID ?? ""
+        let sharedRange = WalletBalanceHistoryRepository.shared.selectedRange(for: userID)
+        let sharedMode = AppGroupUserDefaults.Wallet.balanceChartMode
+        let rangeChanged = balanceChartState.selectedRange != sharedRange
+        let modeChanged = balanceChartState.chartMode != sharedMode
+        guard rangeChanged || modeChanged else {
+            return false
+        }
+        balanceChartState.selectedRange = sharedRange
+        balanceChartState.chartMode = sharedMode
+        if rangeChanged {
+            balanceChartState.isChartLoading = false
+            balanceChartState.detailData = nil
+            let isExpanded = balanceChartState.isExpanded
+            dataLoadingQueue.async { [weak self] in
+                guard let self else {
+                    return
+                }
+                let chartSnapshot = self.fetchBalanceChartSnapshot(
+                    isExpanded: isExpanded,
+                    selectedRange: sharedRange
+                )
+                DispatchQueue.main.async {
+                    guard self.balanceChartState.selectedRange == sharedRange else {
+                        return
+                    }
+                    self.applyChartSnapshot(chartSnapshot, forRange: sharedRange)
+                    self.scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: false)
+                    self.refreshOverviewCell(animated: false)
+                }
+            }
+            return true
+        }
+        refreshOverviewCell(animated: false)
+        return false
     }
     
     private func scheduleBalanceHistoryRefresh(
@@ -552,6 +596,10 @@ extension MixinTokensViewController: PrivacyWalletOverviewCell.Delegate {
             return
         }
         balanceChartState.selectedRange = range
+        WalletBalanceHistoryRepository.shared.setSelectedRange(
+            range,
+            for: LoginManager.shared.account?.userID ?? ""
+        )
         let isExpanded = balanceChartState.isExpanded
         dataLoadingQueue.async { [weak self] in
             guard let self else {

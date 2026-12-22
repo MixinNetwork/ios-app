@@ -397,14 +397,8 @@ extension HomeViewController {
         guard !WebSocketService.shared.isConnected else {
             return
         }
-        AccountAPI.me { (result) in
-            guard case .failure(.requiresUpdate) = result else {
-                return
-            }
-            WebSocketService.shared.disconnect()
-            self.view.window?.rootViewController = GeneralAppearanceNavigationController(
-                rootViewController: UpdateViewController()
-            )
+        AccountAPI.me { _ in
+            // Any interruption like clock skew or update required is automatically handled by API framework
         }
     }
     

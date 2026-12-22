@@ -1,4 +1,3 @@
-import Foundation
 import GRDB
 
 public final class Web3Database: Database {
@@ -251,60 +250,6 @@ public final class Web3Database: Database {
             }
             if !tokenColumnNames.contains("sponsor_fee_amount") {
                 try db.execute(sql: "ALTER TABLE transactions ADD COLUMN sponsor_fee_amount TEXT")
-            }
-        }
-        
-        migrator.registerMigration("address_book_last_used_at") { db in
-            // UserDatabase is migrated first. Only ordinary transfers to untagged addresses count.
-            let addresses = try UserDatabase.current.read { userDB in
-                try Address.fetchAll(userDB, sql: "SELECT * FROM addresses WHERE COALESCE(tag, '') = ''")
-            }
-            guard !addresses.isEmpty else {
-                return
-            }
-            let query: GRDB.SQL = """
-            SELECT t.chain_id, t.receivers, t.transaction_at
-            FROM transactions t
-                JOIN addresses a ON a.chain_id = t.chain_id
-                    AND a.destination = t.address COLLATE NOCASE
-                    AND (a.destination = t.address OR t.chain_id IN \(Array(ChainID.evmChainIDs)))
-                JOIN wallets w ON w.wallet_id = a.wallet_id
-            WHERE w.category <> \(Web3Wallet.Category.watchAddress.rawValue)
-                AND t.transaction_type = 'transfer_out' AND t.status = 'success' AND t.receivers IS NOT NULL
-            """
-            let addressKeys = Set(addresses.map(Address.MatchKey.init))
-            var latest: [Address.MatchKey: Date] = [:]
-            let (sql, arguments) = try query.build(db)
-            let rows = try Row.fetchCursor(db, sql: sql, arguments: arguments)
-            while let row = try rows.next() {
-                let data: Data = row["receivers"]
-                let timestamp: String = row["transaction_at"]
-                guard let receivers = try? JSONDecoder.default.decode([Web3Transaction.Receiver].self, from: data),
-                      let date = DateFormatter.iso8601Full.date(from: timestamp) ?? (try? Date(timestamp, strategy: .iso8601))
-                else {
-                    continue
-                }
-                for destination in receivers.compactMap(\.to) {
-                    let key = Address.MatchKey(chainID: row["chain_id"], destination: destination, tag: "")
-                    if addressKeys.contains(key) {
-                        latest[key] = max(latest[key] ?? .distantPast, date)
-                    }
-                }
-            }
-            try UserDatabase.current.writeAndReturnError { userDB in
-                for address in addresses {
-                    guard let date = latest[Address.MatchKey(address)] else {
-                        continue
-                    }
-                    let usedAt = date.toUTCString()
-                    try userDB.execute(
-                        sql: """
-                        UPDATE addresses SET last_used_at = ?
-                        WHERE address_id = ? AND (last_used_at IS NULL OR last_used_at < ?)
-                        """,
-                        arguments: [usedAt, address.addressId, usedAt],
-                    )
-                }
             }
         }
         

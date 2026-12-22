@@ -154,8 +154,9 @@ final class NshWalletHost {
         }
         let intent = NshApprovalIntent(wallet: wallet, address: address, approvals: approvals, reply: reply) { [weak self, reference] in
             guard let self else { return false }
+            // The app is still inactive right after Face ID, so only reject when it is in the background.
             return self.reference == reference && self.userID == myUserId &&
-                self.address?.destination == address.destination && UIApplication.shared.applicationState == .active
+                self.address?.destination == address.destination && UIApplication.shared.applicationState != .background
         }
         top.present(AuthenticationViewController(intent: intent), animated: true)
     }
@@ -270,7 +271,9 @@ private final class NshApprovalIntent: @MainActor AuthenticationIntent {
                     if self.current() { reply.resolve(signatures) } else { reply.reject("STALE_SESSION") }
                 }
             } catch is CancellationError {
-                reply?.reject("USER_CANCELLED")
+                // Not a user cancellation, which the module dismisses silently. If the user did close
+                // the sheet, the reply has already been rejected and cleared.
+                reply?.reject("STALE_SESSION")
                 reply = nil
                 controller.dismiss(animated: true)
             } catch {

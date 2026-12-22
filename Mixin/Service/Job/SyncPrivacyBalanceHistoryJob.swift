@@ -204,7 +204,7 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                     return
                 }
                 
-                let allDeltas = state.completed ? PrivacyBalanceHistoryDAO.shared.allDeltas(userID: userID) : []
+                let allDeltas = state.completed ? PrivacyBalanceHistoryDAO.shared.allDeltas() : []
                 if state.completed {
                     for delta in allDeltas {
                         touchedKernelAssets.insert(delta.kernelAssetID)

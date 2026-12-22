@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 
 public struct PrivacyBalanceHourlyDelta: Equatable {
     
@@ -13,6 +14,22 @@ public struct PrivacyBalanceHourlyDelta: Equatable {
         self.bucketHour = bucketHour
         self.deltaAmount = deltaAmount
     }
+    
+}
+
+extension PrivacyBalanceHourlyDelta: Codable, DatabaseColumnConvertible, MixinFetchableRecord, MixinEncodableRecord {
+    
+    public enum CodingKeys: String, CodingKey {
+        case kernelAssetID = "kernel_asset_id"
+        case bucketHour = "bucket_hour"
+        case deltaAmount = "delta_amount"
+    }
+    
+}
+
+extension PrivacyBalanceHourlyDelta: TableRecord, PersistableRecord {
+    
+    public static let databaseTableName = "privacy_balance_hourly_deltas"
     
 }
 

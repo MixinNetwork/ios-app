@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 
 public struct AssetPriceHistory: Equatable {
     
@@ -21,6 +22,23 @@ public struct AssetPriceHistory: Equatable {
         self.bucketAt = bucketAt
         self.priceUSD = priceUSD
     }
+    
+}
+
+extension AssetPriceHistory: Codable, DatabaseColumnConvertible, MixinFetchableRecord, MixinEncodableRecord {
+    
+    public enum CodingKeys: String, CodingKey {
+        case assetID = "asset_id"
+        case granularity
+        case bucketAt = "bucket_at"
+        case priceUSD = "price_usd"
+    }
+    
+}
+
+extension AssetPriceHistory: TableRecord, PersistableRecord {
+    
+    public static let databaseTableName = "asset_price_histories"
     
 }
 

@@ -17,7 +17,6 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
     
     public static let shared = PrivacyBalanceHistoryDAO()
     
-    private static let deltaKeyPrefix = "privacy_balance_delta:"
     private static let syncStateKeyPrefix = "privacy_balance_sync_state:"
     
     public func syncState(userID: String) -> PrivacyBalanceSyncState? {
@@ -29,30 +28,16 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
         return Self.decodeSyncState(userID: userID, raw: raw)
     }
     
-    public func allDeltas(userID: String) -> [PrivacyBalanceHourlyDelta] {
-        let prefix = "\(Self.deltaKeyPrefix)\(userID):"
-        let rows: [Property] = db.select(
-            with: "SELECT * FROM properties WHERE key GLOB ?",
-            arguments: [prefix + "*"],
-        )
-        return rows.compactMap { row -> PrivacyBalanceHourlyDelta? in
-            let parts = row.key.dropFirst(prefix.count).split(separator: ":", maxSplits: 1)
-            guard parts.count == 2, let bucketHour = Int64(parts[0]) else {
-                return nil
-            }
-            return PrivacyBalanceHourlyDelta(
-                kernelAssetID: String(parts[1]),
-                bucketHour: bucketHour,
-                deltaAmount: row.value,
-            )
-        }.sorted { $0.bucketHour < $1.bucketHour }
+    public func allDeltas() -> [PrivacyBalanceHourlyDelta] {
+        db.select(with: "SELECT * FROM privacy_balance_hourly_deltas ORDER BY bucket_hour ASC")
     }
     
     public func clearAll() {
         db.write { db in
+            try db.execute(sql: "DELETE FROM privacy_balance_hourly_deltas")
             try db.execute(
-                sql: "DELETE FROM properties WHERE key GLOB ? OR key GLOB ?",
-                arguments: [Self.deltaKeyPrefix + "*", Self.syncStateKeyPrefix + "*"],
+                sql: "DELETE FROM properties WHERE key GLOB ?",
+                arguments: [Self.syncStateKeyPrefix + "*"],
             )
         }
     }
@@ -76,7 +61,7 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
                 guard state.lastSequence > currentLastSequence else {
                     return false
                 }
-                try Self.merge(pageDeltas, userID: state.userID, db: db)
+                try Self.merge(pageDeltas, db: db)
             }
             try Self.saveSyncState(state, db: db)
             return true
@@ -100,7 +85,7 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
             let deltas = Dictionary(uniqueKeysWithValues: diffs.map { kernelAssetID, diff in
                 (DeltaKey(kernelAssetID: kernelAssetID, bucketHour: bucketHour), diff)
             })
-            try Self.merge(deltas, userID: userID, db: db)
+            try Self.merge(deltas, db: db)
             let updated = PrivacyBalanceSyncState(
                 userID: userID,
                 lastSequence: current.lastSequence,
@@ -116,21 +101,26 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
     
     private static func merge(
         _ deltas: [DeltaKey: Decimal],
-        userID: String,
         db: GRDB.Database,
     ) throws {
-        let lookup = try db.cachedStatement(sql: "SELECT value FROM properties WHERE key = ?")
-        let updatedAt = Date().toUTCString()
+        let lookup = try db.cachedStatement(
+            sql: "SELECT delta_amount FROM privacy_balance_hourly_deltas WHERE kernel_asset_id = ? AND bucket_hour = ?"
+        )
+        let upsert = try db.cachedStatement(
+            sql: "INSERT OR REPLACE INTO privacy_balance_hourly_deltas (kernel_asset_id, bucket_hour, delta_amount) VALUES (?, ?, ?)"
+        )
+        let delete = try db.cachedStatement(
+            sql: "DELETE FROM privacy_balance_hourly_deltas WHERE kernel_asset_id = ? AND bucket_hour = ?"
+        )
         for (deltaKey, delta) in deltas where delta != 0 {
-            let key = "\(deltaKeyPrefix)\(userID):\(deltaKey.bucketHour):\(deltaKey.kernelAssetID)"
-            let stored = try String.fetchOne(lookup, arguments: [key])
+            let stored = try String.fetchOne(lookup, arguments: [deltaKey.kernelAssetID, deltaKey.bucketHour])
             let previous = stored.flatMap { Decimal(string: $0, locale: .enUSPOSIX) } ?? 0
             let amount = previous + delta
             if amount == 0 {
-                try Property.deleteOne(db, key: key)
+                try delete.execute(arguments: [deltaKey.kernelAssetID, deltaKey.bucketHour])
             } else {
                 let value = WalletBalanceCalculator.plainDecimalString(amount)
-                try Property(key: key, value: value, updatedAt: updatedAt).save(db)
+                try upsert.execute(arguments: [deltaKey.kernelAssetID, deltaKey.bucketHour, value])
             }
         }
     }

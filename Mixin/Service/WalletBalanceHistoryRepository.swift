@@ -122,7 +122,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             outputs: OutputDAO.shared.unspentOutputAmounts()
         )
         let diffs = WalletBalanceCalculator.computeReconcileDiffs(
-            allDeltas: PrivacyBalanceHistoryDAO.shared.allDeltas(userID: userID),
+            allDeltas: PrivacyBalanceHistoryDAO.shared.allDeltas(),
             liveBalancesByKernel: liveBalances
         )
         return !diffs.isEmpty
@@ -612,7 +612,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         guard let state = PrivacyBalanceHistoryDAO.shared.syncState(userID: userID), state.completed else {
             return nil
         }
-        let allDeltas = PrivacyBalanceHistoryDAO.shared.allDeltas(userID: userID)
+        let allDeltas = PrivacyBalanceHistoryDAO.shared.allDeltas()
         guard !allDeltas.isEmpty else {
             return []
         }

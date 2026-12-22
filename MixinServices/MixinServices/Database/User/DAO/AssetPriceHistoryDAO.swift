@@ -30,11 +30,13 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
     public static let shared = AssetPriceHistoryDAO()
     
     private static let sqliteBindChunkSize = 500
+    private static let cacheVersionKey = "asset_price_cache_version"
+    private static let cacheVersion = "2"
     private static let syncStateKeyPrefix = "asset_price_sync_state:"
     
     private let cacheVersionLock = NSLock()
     private weak var checkedDatabase: UserDatabase?
-
+    
     public func ensureCacheVersion() throws {
         try cacheVersionLock.withLock {
             guard let database = UserDatabase.current else {
@@ -44,40 +46,52 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
                 return
             }
             try database.writeAndReturnError { db in
-                let key = "asset_price_cache_version"
-                guard try Property.fetchOne(db, key: key)?.value != "2" else {
+                guard try Property.fetchOne(db, key: Self.cacheVersionKey)?.value != Self.cacheVersion else {
                     return
                 }
-                try db.execute(sql: """
-                    DELETE FROM properties
-                    WHERE key GLOB 'asset_prices:*'
-                       OR key GLOB 'asset_price_sync_state:*'
-                       OR key GLOB 'privacy_balance_delta:*'
-                       OR key GLOB 'privacy_balance_sync_state:*'
-                    """)
-                try Property(key: key, value: "2", updatedAt: Date().toUTCString()).save(db)
+                try db.execute(sql: "DELETE FROM asset_price_histories")
+                try db.execute(
+                    sql: "DELETE FROM properties WHERE key GLOB ?",
+                    arguments: [Self.syncStateKeyPrefix + "*"],
+                )
+                try Property(
+                    key: Self.cacheVersionKey,
+                    value: Self.cacheVersion,
+                    updatedAt: Date().toUTCString(),
+                ).save(db)
             }
             checkedDatabase = database
         }
     }
-
+    
     public func cachedPrices(assetIDs: [String], buckets: Set<Int64>) -> [String: [Int64: String]] {
-        guard !assetIDs.isEmpty, let firstBucket = buckets.min() else {
+        guard !assetIDs.isEmpty, !buckets.isEmpty else {
             return [:]
         }
+        let sortedBuckets = buckets.sorted()
+        let bucketChunkSize = max(1, Self.sqliteBindChunkSize / 2)
         var cached: [String: [Int64: String]] = [:]
-        for granularity in AssetPriceHistory.Granularity.allCases {
-            let prices = pricesSince(assetIDs: assetIDs, granularity: granularity.rawValue, fromBucket: firstBucket)
-            for price in prices where buckets.contains(price.bucketAt) && cached[price.assetID]?[price.bucketAt] == nil {
-                guard let value = Decimal(string: price.priceUSD, locale: .enUSPOSIX), value > 0 else {
-                    continue
+        for bucketStart in stride(from: 0, to: sortedBuckets.count, by: bucketChunkSize) {
+            let bucketChunk = Array(sortedBuckets[bucketStart..<min(bucketStart + bucketChunkSize, sortedBuckets.count)])
+            let idChunkSize = max(1, Self.sqliteBindChunkSize - bucketChunk.count)
+            for idStart in stride(from: 0, to: assetIDs.count, by: idChunkSize) {
+                let idChunk = Array(assetIDs[idStart..<min(idStart + idChunkSize, assetIDs.count)])
+                let query: GRDB.SQL = """
+                SELECT * FROM asset_price_histories
+                WHERE asset_id IN \(idChunk) AND bucket_at IN \(bucketChunk)
+                """
+                let rows: [AssetPriceHistory] = db.select(with: query)
+                for row in rows where cached[row.assetID]?[row.bucketAt] == nil {
+                    guard let value = Decimal(string: row.priceUSD, locale: .enUSPOSIX), value > 0 else {
+                        continue
+                    }
+                    cached[row.assetID, default: [:]][row.bucketAt] = row.priceUSD
                 }
-                cached[price.assetID, default: [:]][price.bucketAt] = price.priceUSD
             }
         }
         return cached
     }
-
+    
     public func syncStates(assetIDs: [String]) -> [AssetPriceSyncState] {
         properties(keys: assetIDs.map(Self.syncStateKey(assetID:))).compactMap(Self.decodeSyncState(property:))
     }
@@ -87,22 +101,19 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
         granularity: Int,
         fromBucket: Int64,
     ) -> [AssetPriceHistory] {
-        let prefix = Self.priceKeyPrefix(granularity: granularity)
-        let keys = assetIDs.map { prefix + $0 }
+        guard !assetIDs.isEmpty else {
+            return []
+        }
         var results: [AssetPriceHistory] = []
-        for property in properties(keys: keys) {
-            let assetID = String(property.key.dropFirst(prefix.count))
-            guard let prices = try? JSONDecoder().decode([Int64: String].self, from: Data(property.value.utf8)) else {
-                continue
-            }
-            for (bucket, price) in prices where bucket >= fromBucket {
-                results.append(AssetPriceHistory(
-                    assetID: assetID,
-                    granularity: granularity,
-                    bucketAt: bucket,
-                    priceUSD: price,
-                ))
-            }
+        for start in stride(from: 0, to: assetIDs.count, by: Self.sqliteBindChunkSize) {
+            let chunk = Array(assetIDs[start..<min(start + Self.sqliteBindChunkSize, assetIDs.count)])
+            let query: GRDB.SQL = """
+            SELECT * FROM asset_price_histories
+            WHERE asset_id IN \(chunk) AND granularity = \(granularity) AND bucket_at >= \(fromBucket)
+            ORDER BY bucket_at ASC
+            """
+            let rows: [AssetPriceHistory] = db.select(with: query)
+            results.append(contentsOf: rows)
         }
         return results.sorted { $0.bucketAt < $1.bucketAt }
     }
@@ -116,7 +127,7 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
             let property = try Property.fetchOne(
                 db,
                 sql: "SELECT * FROM properties WHERE key = ? LIMIT 1",
-                arguments: [key]
+                arguments: [key],
             )
             let latest = property.flatMap(Self.decodeSyncState(property:)) ?? AssetPriceSyncState(
                 assetID: assetID,
@@ -130,36 +141,33 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
             guard let mutation = mutate(latest) else {
                 return false
             }
-            let inserts = Dictionary(grouping: mutation.insertIgnoreItems, by: \.granularity)
-            let updates = Dictionary(grouping: mutation.upsertItems, by: \.granularity)
-            let granularities = mutation.clearGranularities
-                .union(inserts.keys)
-                .union(updates.keys)
-                .union(mutation.pruneCutoffs.keys)
-            let updatedAt = Date().toUTCString()
-            for granularity in granularities {
-                let priceKey = Self.priceKeyPrefix(granularity: granularity) + assetID
-                var prices: [Int64: String] = [:]
-                if !mutation.clearGranularities.contains(granularity),
-                   let stored = try Property.fetchOne(db, key: priceKey)
-                {
-                    prices = try JSONDecoder().decode([Int64: String].self, from: Data(stored.value.utf8))
+            for granularity in mutation.clearGranularities {
+                try db.execute(
+                    sql: "DELETE FROM asset_price_histories WHERE asset_id = ? AND granularity = ?",
+                    arguments: [assetID, granularity],
+                )
+            }
+            if !mutation.insertIgnoreItems.isEmpty {
+                let statement = try db.cachedStatement(
+                    sql: "INSERT OR IGNORE INTO asset_price_histories (asset_id, granularity, bucket_at, price_usd) VALUES (?, ?, ?, ?)"
+                )
+                for item in mutation.insertIgnoreItems {
+                    try statement.execute(arguments: [item.assetID, item.granularity, item.bucketAt, item.priceUSD])
                 }
-                for item in inserts[granularity] ?? [] where prices[item.bucketAt] == nil {
-                    prices[item.bucketAt] = item.priceUSD
+            }
+            if !mutation.upsertItems.isEmpty {
+                let statement = try db.cachedStatement(
+                    sql: "INSERT OR REPLACE INTO asset_price_histories (asset_id, granularity, bucket_at, price_usd) VALUES (?, ?, ?, ?)"
+                )
+                for item in mutation.upsertItems {
+                    try statement.execute(arguments: [item.assetID, item.granularity, item.bucketAt, item.priceUSD])
                 }
-                for item in updates[granularity] ?? [] {
-                    prices[item.bucketAt] = item.priceUSD
-                }
-                if let cutoff = mutation.pruneCutoffs[granularity] {
-                    prices = prices.filter { $0.key >= cutoff }
-                }
-                if prices.isEmpty {
-                    try Property.deleteOne(db, key: priceKey)
-                } else {
-                    let value = String(decoding: try JSONEncoder().encode(prices), as: UTF8.self)
-                    try Property(key: priceKey, value: value, updatedAt: updatedAt).save(db)
-                }
+            }
+            for (granularity, cutoff) in mutation.pruneCutoffs {
+                try db.execute(
+                    sql: "DELETE FROM asset_price_histories WHERE asset_id = ? AND granularity = ? AND bucket_at < ?",
+                    arguments: [assetID, granularity, cutoff],
+                )
             }
             let encodedState = [
                 mutation.syncState.hourlySyncedTo,
@@ -169,7 +177,7 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
                 mutation.syncState.allSyncedTo,
                 mutation.syncState.allSyncedFrom,
             ].map(String.init).joined(separator: ",")
-            try Property(key: key, value: encodedState, updatedAt: updatedAt).save(db)
+            try Property(key: key, value: encodedState, updatedAt: Date().toUTCString()).save(db)
             return true
         }
     }
@@ -183,10 +191,6 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
             results.append(contentsOf: properties)
         }
         return results
-    }
-    
-    private static func priceKeyPrefix(granularity: Int) -> String {
-        "asset_prices:\(granularity):"
     }
     
     private static func syncStateKey(assetID: String) -> String {

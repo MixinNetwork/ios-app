@@ -6,7 +6,7 @@ public struct BlazeMessageData: Codable {
     public var userId: String
     public var messageId: String
     public let category: String
-    public let data: String
+    public let dataBase64: String
     public let status: String
     public let createdAt: String
     public let updatedAt: String
@@ -25,7 +25,7 @@ public struct BlazeMessageData: Codable {
         userId = try container.decode(String.self, forKey: .userId)
         messageId = try container.decode(String.self, forKey: .messageId)
         category = try container.decode(String.self, forKey: .category)
-        data = try container.decode(String.self, forKey: .data)
+        dataBase64 = try container.decode(String.self, forKey: .dataBase64)
         status = try container.decode(String.self, forKey: .status)
         createdAt = try container.decode(String.self, forKey: .createdAt)
         updatedAt = try container.decode(String.self, forKey: .updatedAt)
@@ -44,7 +44,7 @@ public struct BlazeMessageData: Codable {
         case userId = "user_id"
         case messageId = "message_id"
         case category
-        case data
+        case dataBase64 = "data_base64"
         case status
         case createdAt = "created_at"
         case updatedAt = "updated_at"

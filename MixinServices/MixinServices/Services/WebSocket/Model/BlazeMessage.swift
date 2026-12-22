@@ -81,15 +81,15 @@ extension BlazeMessage {
     
     init(recallMessageId messageId: String, conversationId: String) {
         let transferPlainData = TransferRecallData(messageId: messageId)
-        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64EncodedString()) ?? ""
-        let params = BlazeMessageParam(conversationId: conversationId, category: MessageCategory.MESSAGE_RECALL.rawValue, data: encoded, status: MessageStatus.SENDING.rawValue, messageId: messageId)
+        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64RawURLEncodedString()) ?? ""
+        let params = BlazeMessageParam(conversationId: conversationId, category: MessageCategory.MESSAGE_RECALL.rawValue, dataBase64: encoded, status: MessageStatus.SENDING.rawValue, messageId: messageId)
         self.init(params: params, action: BlazeMessageAction.createMessage.rawValue)
     }
     
     init(messageId: String, pinMessageIds: [String], conversationId: String, action: TransferPinAction) {
         let transferPlainData = TransferPinData(action: action.rawValue, messageIds: pinMessageIds)
-        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64EncodedString()) ?? ""
-        let params = BlazeMessageParam(conversationId: conversationId, category: MessageCategory.MESSAGE_PIN.rawValue, data: encoded, status: MessageStatus.SENT.rawValue, messageId: messageId)
+        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64RawURLEncodedString()) ?? ""
+        let params = BlazeMessageParam(conversationId: conversationId, category: MessageCategory.MESSAGE_PIN.rawValue, dataBase64: encoded, status: MessageStatus.SENT.rawValue, messageId: messageId)
         self.init(params: params, action: BlazeMessageAction.createMessage.rawValue)
     }
     
@@ -177,9 +177,9 @@ extension BlazeMessage: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
         try container.encode(action, forKey: .action)
-        try container.encode(params, forKey: .params)
-        try container.encode(data, forKey: .data)
-        try container.encode(error, forKey: .error)
+        try container.encodeIfPresent(params, forKey: .params)
+        try container.encodeIfPresent(data, forKey: .data)
+        try container.encodeIfPresent(error, forKey: .error)
     }
     
 }

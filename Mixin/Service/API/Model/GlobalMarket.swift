@@ -9,6 +9,7 @@ struct GlobalMarket: InstanceInitializable {
     let volumeChangePercentage: Decimal
     let dominance: String
     let dominancePercentage: Decimal
+    let fearAndGreedIndex: String
     
 }
 
@@ -21,6 +22,7 @@ extension GlobalMarket: Codable {
         case volumeChangePercentage = "volume_change_percentage"
         case dominance = "dominance"
         case dominancePercentage = "dominance_percentage"
+        case fearAndGreedIndex = "fear_and_greed_index"
     }
     
 }

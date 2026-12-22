@@ -850,6 +850,7 @@
 		9424F62C2FD1AD3000D43106 /* AdvertisementBannerCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 9424F62B2FD1AD3000D43106 /* AdvertisementBannerCell.xib */; };
 		9424F62D2FD1AD3000D43106 /* AdvertisementBannerCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9424F62A2FD1AD3000D43106 /* AdvertisementBannerCell.swift */; };
 		9424F65F2FD1BEB300D43106 /* AdvertisementBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9424F65E2FD1BEB300D43106 /* AdvertisementBanner.swift */; };
+		94254AD830D946AB003BEFA1 /* MarketSentimentGaugeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94254AD730D946A9003BEFA1 /* MarketSentimentGaugeView.swift */; };
 		9425EACF2DC2218400BB018C /* MembershipPlansView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 9425EACE2DC2218400BB018C /* MembershipPlansView.xib */; };
 		9425EAD02DC2218400BB018C /* MembershipPlansViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9425EACD2DC2218400BB018C /* MembershipPlansViewController.swift */; };
 		9426DDFF2FC4302D009B924E /* SharePerpsPositionCarouselLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9426DDFE2FC43028009B924E /* SharePerpsPositionCarouselLayout.swift */; };
@@ -924,6 +925,7 @@
 		94341BFA2862F302009C9147 /* libopus.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 94341BF62862F302009C9147 /* libopus.xcframework */; };
 		94341BFB2862F302009C9147 /* libopusenc.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 94341BF72862F302009C9147 /* libopusenc.xcframework */; };
 		94341C002863530B009C9147 /* libogg.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 94341BFF2862F454009C9147 /* libogg.xcframework */; };
+		9434DB5730D2B8C5008D1260 /* AccountDeactivatedHintView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9434DB5630D2B8C4008D1260 /* AccountDeactivatedHintView.swift */; };
 		94350E3A2BCFE8C5007283B7 /* InputAmountView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94350E362BCFE8C5007283B7 /* InputAmountView.xib */; };
 		94350E3B2BCFE8C5007283B7 /* DecimalButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94350E372BCFE8C5007283B7 /* DecimalButton.swift */; };
 		94350E3C2BCFE8C5007283B7 /* InputAmountViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94350E382BCFE8C5007283B7 /* InputAmountViewController.swift */; };
@@ -1857,6 +1859,7 @@
 		C0DE00101600000000000002 /* PerpsPositionValueTextField.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00101600000000000001 /* PerpsPositionValueTextField.swift */; };
 		C0DE11030000000000000002 /* PerpsProCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE11030000000000000001 /* PerpsProCell.swift */; };
 		C764FAFA5AF64A85A5824F01 /* PopupAlertViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C764FAFA5AF64A85A5824F02 /* PopupAlertViewController.swift */; };
+		C764FAFA5AF64A85A5824F11 /* AppInfoViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C764FAFA5AF64A85A5824F12 /* AppInfoViewController.swift */; };
 		CD5F2363F86FF166C35694CE /* AddressViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79552A3E007334B2C3FAA68 /* AddressViewController.swift */; };
 		D0CA00010000000000000002 /* CandleChartViewportState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA00010000000000000001 /* CandleChartViewportState.swift */; };
 		D0CA00010000000000000004 /* PriceRangeAnimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CA00010000000000000003 /* PriceRangeAnimator.swift */; };
@@ -2941,6 +2944,7 @@
 		9424F62A2FD1AD3000D43106 /* AdvertisementBannerCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvertisementBannerCell.swift; sourceTree = "<group>"; };
 		9424F62B2FD1AD3000D43106 /* AdvertisementBannerCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = AdvertisementBannerCell.xib; sourceTree = "<group>"; };
 		9424F65E2FD1BEB300D43106 /* AdvertisementBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvertisementBanner.swift; sourceTree = "<group>"; };
+		94254AD730D946A9003BEFA1 /* MarketSentimentGaugeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketSentimentGaugeView.swift; sourceTree = "<group>"; };
 		9425EACD2DC2218400BB018C /* MembershipPlansViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MembershipPlansViewController.swift; sourceTree = "<group>"; };
 		9425EACE2DC2218400BB018C /* MembershipPlansView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = MembershipPlansView.xib; sourceTree = "<group>"; };
 		9426DDFE2FC43028009B924E /* SharePerpsPositionCarouselLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePerpsPositionCarouselLayout.swift; sourceTree = "<group>"; };
@@ -3016,6 +3020,7 @@
 		94341BF62862F302009C9147 /* libopus.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = libopus.xcframework; sourceTree = "<group>"; };
 		94341BF72862F302009C9147 /* libopusenc.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = libopusenc.xcframework; sourceTree = "<group>"; };
 		94341BFF2862F454009C9147 /* libogg.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = libogg.xcframework; sourceTree = "<group>"; };
+		9434DB5630D2B8C4008D1260 /* AccountDeactivatedHintView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountDeactivatedHintView.swift; sourceTree = "<group>"; };
 		94350E362BCFE8C5007283B7 /* InputAmountView.xib */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.xib; path = InputAmountView.xib; sourceTree = "<group>"; };
 		94350E372BCFE8C5007283B7 /* DecimalButton.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = DecimalButton.swift; sourceTree = "<group>"; };
 		94350E382BCFE8C5007283B7 /* InputAmountViewController.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = InputAmountViewController.swift; sourceTree = "<group>"; };
@@ -3951,6 +3956,7 @@
 		C0DE00101600000000000001 /* PerpsPositionValueTextField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerpsPositionValueTextField.swift; sourceTree = "<group>"; };
 		C0DE11030000000000000001 /* PerpsProCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerpsProCell.swift; sourceTree = "<group>"; };
 		C764FAFA5AF64A85A5824F02 /* PopupAlertViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PopupAlertViewController.swift; sourceTree = "<group>"; };
+		C764FAFA5AF64A85A5824F12 /* AppInfoViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppInfoViewController.swift; sourceTree = "<group>"; };
 		C7FEF05A2A554FAC90DA5985 /* StickersEditingCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StickersEditingCell.xib; sourceTree = "<group>"; };
 		D0CA00010000000000000001 /* CandleChartViewportState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CandleChartViewportState.swift; sourceTree = "<group>"; };
 		D0CA00010000000000000003 /* PriceRangeAnimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PriceRangeAnimator.swift; sourceTree = "<group>"; };
@@ -4471,6 +4477,7 @@
 				E039AB05237277E40071386E /* ProfileScrollView.swift */,
 				E09C5EB5236FF1860095F729 /* ProfileRelationshipView.swift */,
 				9423B6B22A6932D50092DE65 /* AccountDeactivatedHintView.xib */,
+				9434DB5630D2B8C4008D1260 /* AccountDeactivatedHintView.swift */,
 				7B7264EF209C56E500F234BE /* TextLabel.swift */,
 				7C66E7B72743988500FF24C1 /* ProfileDescriptionLabel.swift */,
 				E09C5EBB237007650095F729 /* ProfileDescriptionView.swift */,
@@ -4802,6 +4809,7 @@
 				D3769BAA3010000000000002 /* ShareCardImage.swift */,
 				94E2A67330207F6900A96B1D /* FavoriteButton.swift */,
 				C764FAFA5AF64A85A5824F02 /* PopupAlertViewController.swift */,
+				C764FAFA5AF64A85A5824F12 /* AppInfoViewController.swift */,
 			);
 			path = Common;
 			sourceTree = "<group>";
@@ -5305,6 +5313,7 @@
 				9430C254301B3E2500A0388C /* MarketLoadingCell.xib */,
 				944BC2DF2C7DB9E9008700A8 /* MarketIndicatorCell.xib */,
 				944BC2DE2C7DB9E9008700A8 /* MarketIndicatorCell.swift */,
+				94254AD730D946A9003BEFA1 /* MarketSentimentGaugeView.swift */,
 				94281698301B8C32009C8CA1 /* WatchlistRecommendationItemCell.xib */,
 				94281697301B8C32009C8CA1 /* WatchlistRecommendationItemCell.swift */,
 				942816A2301B8EB3009C8CA1 /* WatchlistRecommendationFooterView.xib */,
@@ -8086,6 +8095,7 @@
 				94D7E8532CC025420020BC24 /* RecentSearchHeaderView.swift in Sources */,
 				7B09E55A1FD157EB002E45D3 /* MessageViewModel.swift in Sources */,
 				C764FAFA5AF64A85A5824F01 /* PopupAlertViewController.swift in Sources */,
+				C764FAFA5AF64A85A5824F11 /* AppInfoViewController.swift in Sources */,
 				94E66CC02D11518A00578F19 /* PopupTipViewController.swift in Sources */,
 				52589AE32BEA52260081C2BF /* SymbolTextAttachment.swift in Sources */,
 				7BF071C02244E6A1007240AD /* UploadContactCell.swift in Sources */,
@@ -8241,6 +8251,7 @@
 				DF06D925222FAEC900FE7FBC /* CALayerExtension.swift in Sources */,
 				52B272762DAE586B00F46EC0 /* TradeSpotPreviewViewController.swift in Sources */,
 				DF0BD35323A8D4B200B44CF6 /* DynamicTextSizeExtension.swift in Sources */,
+				94254AD830D946AB003BEFA1 /* MarketSentimentGaugeView.swift in Sources */,
 				94CA5C512CE5F5390086C484 /* PaymentCollectibleSelectorViewController.swift in Sources */,
 				942DB9A72CAA9C8F00FFCB40 /* AllMarketAlertsViewController.swift in Sources */,
 				9408C5822FD801D700A46150 /* WalletActionHandler.swift in Sources */,
@@ -8517,6 +8528,7 @@
 				946E99022FF4B0000083D89C /* RefreshEarnProductJob.swift in Sources */,
 				94902E3B2DA6CD6200E52FC6 /* SimpleWeb3TransactionTableHeaderView.swift in Sources */,
 				94ABAAD02FBDDCBE00FC536D /* PerpetualActivitiesViewController.swift in Sources */,
+				9434DB5730D2B8C5008D1260 /* AccountDeactivatedHintView.swift in Sources */,
 				E041064B23C5C3BC00A6F08E /* CoreTextLabelDelegate.swift in Sources */,
 				94E207722F4EE78300D65D98 /* ClosePerpetualOrderResponse.swift in Sources */,
 				7B915F74215FB0C100A562C6 /* GiphySearchViewController.swift in Sources */,

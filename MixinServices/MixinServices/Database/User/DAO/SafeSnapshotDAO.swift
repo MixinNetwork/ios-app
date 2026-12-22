@@ -12,7 +12,7 @@ public final class SafeSnapshotDAO: UserDatabaseDAO {
         t.symbol AS \(SafeSnapshotItem.JoinedQueryCodingKeys.tokenSymbol.rawValue),
         t.price_usd AS \(SafeSnapshotItem.JoinedQueryCodingKeys.tokenUSDPrice.rawValue),
         t.confirmations AS \(SafeSnapshotItem.JoinedQueryCodingKeys.tokenConfirmations.rawValue),
-        u.user_id AS \(SafeSnapshotItem.JoinedQueryCodingKeys.opponentUserID.rawValue),
+        NULLIF(s.opponent_id, '') AS \(SafeSnapshotItem.JoinedQueryCodingKeys.opponentUserID.rawValue),
         u.full_name AS \(SafeSnapshotItem.JoinedQueryCodingKeys.opponentFullname.rawValue),
         u.avatar_url AS \(SafeSnapshotItem.JoinedQueryCodingKeys.opponentAvatarURL.rawValue),
         ii.content_type AS \(SafeSnapshotItem.JoinedQueryCodingKeys.inscriptionContentType.rawValue),

@@ -54,7 +54,12 @@ final class PaymentUserItemView: UIView {
         let badgeImage = user.badge?.smallImage
         avatarImageView.setImage(with: user)
         usernameLabel.text = user.fullName
-        identityNumberLabel.text = "(\(user.identityNumber))"
+        if user.isCreatedByMessenger {
+            identityNumberLabel.text = "(\(user.identityNumber))"
+            identityNumberLabel.isHidden = false
+        } else {
+            identityNumberLabel.isHidden = true
+        }
         badgeImageView.image = badgeImage
         badgeImageView.isHidden = badgeImage == nil
     }

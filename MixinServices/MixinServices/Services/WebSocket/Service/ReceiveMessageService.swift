@@ -193,9 +193,9 @@ public class ReceiveMessageService: MixinService {
     
     public func requestResendKey(conversationId: String, recipientId: String, messageId: String?, sessionId: String?) {
         let transferPlainData = PlainJsonMessagePayload(action: PlainDataAction.RESEND_KEY.rawValue, messages: nil, messageId: messageId, ackMessages: nil, content: nil)
-        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64EncodedString()) ?? ""
+        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64RawURLEncodedString()) ?? ""
         let messageId = UUID().uuidString.lowercased()
-        let params = BlazeMessageParam(conversationId: conversationId, recipientId: recipientId, category: MessageCategory.PLAIN_JSON.rawValue, data: encoded, status: MessageStatus.SENDING.rawValue, messageId: messageId, sessionId: sessionId)
+        let params = BlazeMessageParam(conversationId: conversationId, recipientId: recipientId, category: MessageCategory.PLAIN_JSON.rawValue, dataBase64: encoded, status: MessageStatus.SENDING.rawValue, messageId: messageId, sessionId: sessionId)
         let blazeMessage = BlazeMessage(params: params, action: BlazeMessageAction.createMessage.rawValue)
         SendMessageService.shared.sendMessage(conversationId: conversationId, userId: recipientId, blazeMessage: blazeMessage, action: .REQUEST_RESEND_KEY)
         RatchetSenderKeyDAO.shared.setRatchetSenderKeyStatus(groupId: conversationId, senderId: recipientId, status: RatchetStatus.REQUESTING.rawValue, sessionId: sessionId)
@@ -263,7 +263,7 @@ public class ReceiveMessageService: MixinService {
                                                    createdAt: data.createdAt,
                                                    userId: data.getSenderId())
         unknownMessage.status = MessageStatus.UNKNOWN.rawValue
-        unknownMessage.content = data.data
+        unknownMessage.content = Data(base64URLEncoded: data.dataBase64)?.base64EncodedString() ?? data.dataBase64
         MessageDAO.shared.insertMessage(message: unknownMessage, messageSource: data.source, silentNotification: data.silentNotification, expireIn: data.expireIn)
     }
 
@@ -286,7 +286,7 @@ public class ReceiveMessageService: MixinService {
         guard data.category == MessageCategory.APP_BUTTON_GROUP.rawValue else {
             return
         }
-        guard let appButtonData = Data(base64Encoded: data.data), let _ = try? JSONDecoder.default.decode([AppButtonData].self, from: appButtonData) else {
+        guard let appButtonData = Data(base64URLEncoded: data.dataBase64), let _ = try? JSONDecoder.default.decode([AppButtonData].self, from: appButtonData) else {
             processUnknownMessage(data: data)
             updateRemoteMessageStatus(messageId: data.messageId, status: .DELIVERED)
             return
@@ -303,7 +303,7 @@ public class ReceiveMessageService: MixinService {
         guard data.category == MessageCategory.APP_CARD.rawValue else {
             return
         }
-        guard let appCardData = Data(base64Encoded: data.data), let appCard = try? JSONDecoder.default.decode(AppCardData.self, from: appCardData) else {
+        guard let appCardData = Data(base64URLEncoded: data.dataBase64), let appCard = try? JSONDecoder.default.decode(AppCardData.self, from: appCardData) else {
             processUnknownMessage(data: data)
             updateRemoteMessageStatus(messageId: data.messageId, status: .DELIVERED)
             return
@@ -346,11 +346,11 @@ public class ReceiveMessageService: MixinService {
             updateRemoteMessageStatus(messageId: data.messageId, status: .DELIVERED)
         }
         guard ConversationDAO.shared.isExist(conversationId: data.conversationId),
-              let base64Data = Data(base64Encoded: data.data),
+              let base64Data = Data(base64URLEncoded: data.dataBase64),
               let pinData = (try? JSONDecoder.default.decode(TransferPinData.self, from: base64Data)),
               let action = TransferPinAction(rawValue: pinData.action)
         else {
-            Logger.conversation(id: data.conversationId).error(category: "ParsePin", message: "Invalid TransferPinData: \(data.data)")
+            Logger.conversation(id: data.conversationId).error(category: "ParsePin", message: "Invalid TransferPinData: \(data.dataBase64)")
             ReceiveMessageService.shared.processUnknownMessage(data: data)
             return
         }
@@ -413,7 +413,7 @@ public class ReceiveMessageService: MixinService {
         updateRemoteMessageStatus(messageId: data.messageId, status: .READ)
         MessageHistoryDAO.shared.replaceMessageHistory(messageId: data.messageId)
 
-        if let base64Data = Data(base64Encoded: data.data), let plainData = (try? JSONDecoder.default.decode(TransferRecallData.self, from: base64Data)), !plainData.messageId.isEmpty, let message = MessageDAO.shared.getFullMessage(messageId: plainData.messageId) {
+        if let base64Data = Data(base64URLEncoded: data.dataBase64), let plainData = (try? JSONDecoder.default.decode(TransferRecallData.self, from: base64Data)), !plainData.messageId.isEmpty, let message = MessageDAO.shared.getFullMessage(messageId: plainData.messageId) {
             let actorUserId = data.getSenderId()
             checkUser(userId: actorUserId, tryAgain: true)
             MessageDAO.shared.recallMessage(message: message, actorUserId: actorUserId)
@@ -434,7 +434,7 @@ public class ReceiveMessageService: MixinService {
             updateRemoteMessageStatus(messageId: data.messageId, status: .DELIVERED)
         }
 
-        let decoded = SignalProtocol.shared.decodeMessageData(encoded: data.data)
+        let decoded = SignalProtocol.shared.decodeMessageData(encoded: data.dataBase64)
         do {
             try SignalProtocol.shared.decrypt(groupId: data.conversationId, senderId: data.userId, keyType: decoded.keyType, cipherText: decoded.cipher, category: data.category, sessionId: data.sessionId, callback: { (plain) in
                 if data.category != MessageCategory.SIGNAL_KEY.rawValue {
@@ -537,14 +537,14 @@ public class ReceiveMessageService: MixinService {
             return
         }
         guard
-            let cipher = Data(base64Encoded: data.data),
+            let cipher = Data(base64URLEncoded: data.dataBase64),
             let pk = RequestSigning.edDSAPrivateKey,
             let sidString = LoginManager.shared.account?.sessionID,
             let mySessionId = UUID(uuidString: sidString)
         else {
             let hasSessionId = LoginManager.shared.account?.sessionID != nil
             let info = [
-                "is_cipher_valid": Data(base64Encoded: data.data) != nil,
+                "is_cipher_valid": Data(base64URLEncoded: data.dataBase64) != nil,
                 "has_pk": RequestSigning.edDSAPrivateKey != nil,
                 "has_sid": hasSessionId,
                 "is_sid_valid": hasSessionId && UUID(uuidString: LoginManager.shared.account?.sessionID ?? "") != nil
@@ -716,7 +716,7 @@ public class ReceiveMessageService: MixinService {
         }
         var failedMessage = Message.createMessage(messageId: data.messageId, category: data.category, conversationId: data.conversationId, createdAt: data.createdAt, userId: data.userId)
         failedMessage.status = MessageStatus.FAILED.rawValue
-        failedMessage.content = data.data
+        failedMessage.content = Data(base64URLEncoded: data.dataBase64)?.base64EncodedString() ?? data.dataBase64
         failedMessage.quoteMessageId = data.quoteMessageId.isEmpty ? nil : data.quoteMessageId
         MessageDAO.shared.insertMessage(message: failedMessage, messageSource: data.source, silentNotification: data.silentNotification, expireIn: data.expireIn)
     }
@@ -1039,7 +1039,7 @@ public class ReceiveMessageService: MixinService {
                 updateRemoteMessageStatus(messageId: data.messageId, status: .READ)
                 MessageHistoryDAO.shared.replaceMessageHistory(messageId: data.messageId)
             }
-            guard let base64Data = Data(base64Encoded: data.data), let plainData = (try? JSONDecoder.default.decode(PlainJsonMessagePayload.self, from: base64Data)) else {
+            guard let base64Data = Data(base64URLEncoded: data.dataBase64), let plainData = (try? JSONDecoder.default.decode(PlainJsonMessagePayload.self, from: base64Data)) else {
                 return
             }
 
@@ -1103,7 +1103,7 @@ public class ReceiveMessageService: MixinService {
             }
         case MessageCategory.PLAIN_TEXT.rawValue, MessageCategory.PLAIN_IMAGE.rawValue, MessageCategory.PLAIN_DATA.rawValue, MessageCategory.PLAIN_VIDEO.rawValue, MessageCategory.PLAIN_LIVE.rawValue, MessageCategory.PLAIN_AUDIO.rawValue, MessageCategory.PLAIN_STICKER.rawValue, MessageCategory.PLAIN_CONTACT.rawValue, MessageCategory.PLAIN_POST.rawValue, MessageCategory.PLAIN_LOCATION.rawValue, MessageCategory.PLAIN_TRANSCRIPT.rawValue:
             _ = syncUser(userId: data.getSenderId())
-            if let decoded = Data(base64Encoded: data.data) {
+            if let decoded = Data(base64URLEncoded: data.dataBase64) {
                 processDecryptSuccess(data: data, decryptedData: decoded)
             } else {
                 processUnknownMessage(data: data)
@@ -1122,9 +1122,9 @@ public class ReceiveMessageService: MixinService {
 
         Logger.conversation(id: conversationId).info(category: "ReceiveMessageService", message: "Request resend messages: [\(messages.joined(separator: ","))]")
         let transferPlainData = PlainJsonMessagePayload(action: PlainDataAction.RESEND_MESSAGES.rawValue, messages: messages, messageId: nil, ackMessages: nil, content: nil)
-        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64EncodedString()) ?? ""
+        let encoded = (try? JSONEncoder.default.encode(transferPlainData).base64RawURLEncodedString()) ?? ""
         let messageId = UUID().uuidString.lowercased()
-        let params = BlazeMessageParam(conversationId: conversationId, recipientId: userId, category: MessageCategory.PLAIN_JSON.rawValue, data: encoded, status: MessageStatus.SENDING.rawValue, messageId: messageId, sessionId: sessionId)
+        let params = BlazeMessageParam(conversationId: conversationId, recipientId: userId, category: MessageCategory.PLAIN_JSON.rawValue, dataBase64: encoded, status: MessageStatus.SENDING.rawValue, messageId: messageId, sessionId: sessionId)
         let blazeMessage = BlazeMessage(params: params, action: BlazeMessageAction.createMessage.rawValue)
         SendMessageService.shared.sendMessage(conversationId: conversationId, userId: userId, blazeMessage: blazeMessage, action: .REQUEST_RESEND_MESSAGES)
         RatchetSenderKeyDAO.shared.deleteRatchetSenderKey(groupId: conversationId, senderId: userId, sessionId: sessionId)
@@ -1164,7 +1164,7 @@ extension ReceiveMessageService {
     }
 
     private func processSystemUserMessage(data: BlazeMessageData) {
-        guard let base64Data = Data(base64Encoded: data.data), let systemUser = (try? JSONDecoder.default.decode(SystemUserMessagePayload.self, from: base64Data)) else {
+        guard let base64Data = Data(base64URLEncoded: data.dataBase64), let systemUser = (try? JSONDecoder.default.decode(SystemUserMessagePayload.self, from: base64Data)) else {
             return
         }
 
@@ -1174,7 +1174,7 @@ extension ReceiveMessageService {
     }
 
     private func processSystemCircleMessage(data: BlazeMessageData) {
-        guard let base64Data = Data(base64Encoded: data.data), let systemCircle = (try? JSONDecoder.default.decode(SystemCircleMessagePayload.self, from: base64Data)) else {
+        guard let base64Data = Data(base64URLEncoded: data.dataBase64), let systemCircle = (try? JSONDecoder.default.decode(SystemCircleMessagePayload.self, from: base64Data)) else {
             return
         }
 
@@ -1206,7 +1206,7 @@ extension ReceiveMessageService {
     }
 
     private func processSystemSnapshotMessage(data: BlazeMessageData) {
-        guard let base64Data = Data(base64Encoded: data.data), let snapshot = (try? JSONDecoder.default.decode(Snapshot.self, from: base64Data)) else {
+        guard let base64Data = Data(base64URLEncoded: data.dataBase64), let snapshot = (try? JSONDecoder.default.decode(Snapshot.self, from: base64Data)) else {
             return
         }
         if let opponentId = snapshot.opponentId {
@@ -1236,7 +1236,7 @@ extension ReceiveMessageService {
     }
     
     private func processSafeSnapshotMessage(data: BlazeMessageData) {
-        guard let base64Data = Data(base64Encoded: data.data), var snapshot = (try? JSONDecoder.default.decode(SafeSnapshot.self, from: base64Data)) else {
+        guard let base64Data = Data(base64URLEncoded: data.dataBase64), var snapshot = (try? JSONDecoder.default.decode(SafeSnapshot.self, from: base64Data)) else {
             return
         }
         checkUser(userId: snapshot.opponentID, tryAgain: true)
@@ -1310,7 +1310,7 @@ extension ReceiveMessageService {
     }
     
     private func processSystemSessionMessage(data: BlazeMessageData) {
-        guard let base64Data = Data(base64Encoded: data.data), let systemSession = (try? JSONDecoder.default.decode(SystemSessionMessagePayload.self, from: base64Data)) else {
+        guard let base64Data = Data(base64URLEncoded: data.dataBase64), let systemSession = (try? JSONDecoder.default.decode(SystemSessionMessagePayload.self, from: base64Data)) else {
             return
         }
 
@@ -1341,7 +1341,7 @@ extension ReceiveMessageService {
     }
 
     private func processSystemConversationMessage(data: BlazeMessageData) {
-        guard let base64Data = Data(base64Encoded: data.data), let sysMessage = (try? JSONDecoder.default.decode(SystemConversationMessagePayload.self, from: base64Data)) else {
+        guard let base64Data = Data(base64URLEncoded: data.dataBase64), let sysMessage = (try? JSONDecoder.default.decode(SystemConversationMessagePayload.self, from: base64Data)) else {
             return
         }
 

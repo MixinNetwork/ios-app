@@ -175,7 +175,7 @@ extension Message {
     }
     
     public static func createMessage(appMessage data: BlazeMessageData) -> Message {
-        return createMessage(messageId: data.messageId, conversationId: data.conversationId, userId: data.getSenderId(), category: data.category, content: data.data, status: getStatus(data: data), createdAt: data.createdAt)
+        return createMessage(messageId: data.messageId, conversationId: data.conversationId, userId: data.getSenderId(), category: data.category, content: Data(base64URLEncoded: data.dataBase64)?.base64EncodedString(), status: getStatus(data: data), createdAt: data.createdAt)
     }
     
     public static func createMessage(stickerData: TransferStickerData, data: BlazeMessageData) -> Message {

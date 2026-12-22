@@ -1015,32 +1015,72 @@ public final class UserDatabase: Database {
             }
         }
         
-        migrator.registerMigration("jobs_unencoded_plain_data") { db in
-            // Older versions stored base64 encoded data in jobs of these categories, while
-            // data is now encoded right before delivering.
-            let jobs = try Job.fetchAll(db, sql: "SELECT * FROM jobs WHERE action = 'SEND_MESSAGE'")
-            for job in jobs {
-                var blazeMessage = job.toBlazeMessage()
-                guard let data = blazeMessage.params?.data else {
+        migrator.registerMigration(
+            "jobs_blaze_data_base64",
+            merging: ["jobs_unencoded_plain_data"],
+        ) { db, appliedIDs in
+            let hasUnencodedPlainData = appliedIDs.contains("jobs_unencoded_plain_data")
+            let plainCategories: Set<String> = ["PLAIN_TEXT", "PLAIN_POST", "PLAIN_LOCATION", "PLAIN_TRANSCRIPT"]
+            let jobs = try Row.fetchCursor(
+                db,
+                sql: "SELECT rowid, blaze_message, action FROM jobs WHERE blaze_message IS NOT NULL",
+            )
+            while let row = try jobs.next() {
+                let rowID: Int64 = row[0]
+                let blob: Data = row[1]
+                guard
+                    var envelope = try? JSONSerialization.jsonObject(with: blob) as? [String: Any],
+                    var params = envelope["params"] as? [String: Any]
+                else {
                     continue
                 }
-                switch blazeMessage.params?.category {
-                case MessageCategory.PLAIN_TEXT.rawValue, MessageCategory.PLAIN_POST.rawValue, MessageCategory.PLAIN_LOCATION.rawValue:
-                    guard let decoded = data.base64Decoded() else {
-                        continue
+                if let content = params.removeValue(forKey: "data") as? String {
+                    let category = params["category"] as? String ?? ""
+                    let action: String = row["action"]
+                    let payload: Data?
+                    if !hasUnencodedPlainData, action == "SEND_MESSAGE", plainCategories.contains(category) {
+                        // Older transcripts can already contain the raw JSON array.
+                        payload = Data(base64Encoded: content) ?? Data(content.utf8)
+                    } else if category.hasPrefix("SIGNAL_") && category != "SIGNAL_KEY" {
+                        payload = Data(content.utf8)
+                    } else if ["_TEXT", "_POST", "_LOCATION", "_TRANSCRIPT"].contains(where: category.hasSuffix) {
+                        payload = Data(content.utf8)
+                    } else {
+                        payload = Data(base64URLEncoded: content)
                     }
-                    blazeMessage.params?.data = decoded
-                case MessageCategory.PLAIN_TRANSCRIPT.rawValue:
-                    // Unencoded data is a JSON array of child messages, and "[" is not in the base64 alphabet
-                    guard !data.hasPrefix("["), let decoded = data.base64Decoded() else {
-                        continue
+                    params["data_base64"] = payload?.base64RawURLEncodedString() ?? content
+                }
+                if var messages = params["messages"] as? [[String: Any]] {
+                    for index in messages.indices {
+                        if let content = messages[index].removeValue(forKey: "data") as? String {
+                            messages[index]["data_base64"] = Data(base64URLEncoded: content)?.base64RawURLEncodedString() ?? content
+                        }
                     }
-                    blazeMessage.params?.data = decoded
-                default:
+                    params["messages"] = messages
+                }
+                envelope["params"] = params
+                envelope.removeValue(forKey: "data")
+                try db.execute(
+                    sql: "UPDATE jobs SET blaze_message = ? WHERE rowid = ?",
+                    arguments: [JSONSerialization.data(withJSONObject: envelope), rowID],
+                )
+            }
+            
+            let rows = try Row.fetchCursor(db, sql: "SELECT rowid, blaze_message_data FROM jobs WHERE blaze_message_data IS NOT NULL")
+            while let row = try rows.next() {
+                let rowID: Int64 = row[0]
+                let blob: Data = row[1]
+                guard
+                    var message = try? JSONSerialization.jsonObject(with: blob) as? [String: Any],
+                    let content = message.removeValue(forKey: "data") as? String
+                else {
                     continue
                 }
-                try db.execute(sql: "UPDATE jobs SET blaze_message = ? WHERE job_id = ?",
-                               arguments: [JSONEncoder.default.encode(blazeMessage), job.jobId])
+                message["data_base64"] = Data(base64URLEncoded: content)?.base64RawURLEncodedString() ?? content
+                try db.execute(
+                    sql: "UPDATE jobs SET blaze_message_data = ? WHERE rowid = ?",
+                    arguments: [JSONSerialization.data(withJSONObject: message), rowID],
+                )
             }
         }
         

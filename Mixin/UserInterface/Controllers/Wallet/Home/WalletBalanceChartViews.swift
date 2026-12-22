@@ -655,8 +655,8 @@ final class WalletPnLBarChartView: UIView {
         range: BalanceHistoryRange,
         baseValueUSD: Decimal?,
     ) {
-        let hasRenderableBars = points.count >= 2
-        self.points = hasRenderableBars ? points : []
+        let hasRenderableBars = !points.isEmpty
+        self.points = points
         self.range = range
         self.baseValueUSD = baseValueUSD
         isUserInteractionEnabled = hasRenderableBars

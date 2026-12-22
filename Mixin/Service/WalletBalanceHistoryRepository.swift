@@ -38,8 +38,9 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             WalletBalanceCalculator.floorToBucket(now, bucketMilliseconds: bucketMilliseconds)
         }
         
+        // Fixed windows include one lead-in bucket used only as the change baseline.
         func windowStart(lastBucket: Int64) -> Int64 {
-            lastBucket - Int64(maxBuckets - 1) * bucketMilliseconds
+            lastBucket - Int64(pruneWindow ? maxBuckets : maxBuckets - 1) * bucketMilliseconds
         }
         
     }
@@ -220,14 +221,14 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             assets = []
         }
         let values: [BalanceHistoryPoint]
-        let pnls: [BalanceHistoryPoint]
+        let leadInValue: Decimal?
         let d1Values: [BalanceHistoryPoint]
         if assets.isEmpty {
             values = []
-            pnls = []
+            leadInValue = nil
             d1Values = []
         } else {
-            (values, pnls) = computeLocalPrivacySeries(assets: assets, range: selectedRange)
+            (values, leadInValue) = computeLocalPrivacySeries(assets: assets, range: selectedRange)
             if selectedRange == .day {
                 d1Values = values
             } else {
@@ -239,7 +240,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         var canExpand = total > 0 || !sparklineValues.isEmpty
         if !canExpand && !assets.isEmpty {
             for range in BalanceHistoryRange.allCases.reversed() where range != selectedRange {
-                let (otherValues, _) = computeLocalPrivacySeries(assets: assets, range: range)
+                let otherValues = computeLocalPrivacySeries(assets: assets, range: range).valuePoints
                 if !Self.sparklineValues(from: otherValues).isEmpty {
                     canExpand = true
                     break
@@ -251,8 +252,8 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                 currentTotalUSD: total,
                 todayChange: todayChange,
                 valuePoints: values,
-                pnlPoints: pnls,
                 categoryBreakdown: categoryBreakdown,
+                leadInValueUSD: leadInValue,
             )
         } else {
             nil
@@ -638,10 +639,11 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             .compactMap { WalletBalanceCalculator.firstPositiveHour(sortedDeltas: $0.sortedDeltas) }
             .min()
         guard let earliest else {
-            return Self.weeklySpec.windowStart(lastBucket: lastBucket)
+            return Self.allSpec.windowStart(lastBucket: lastBucket)
         }
         let floored = WalletBalanceCalculator.floorToBucket(earliest, bucketMilliseconds: spec.bucketMilliseconds)
-        return min(floored, lastBucket)
+        // Start at the first weekly sample that includes the earliest transfer, so sync and display sample the same weeks.
+        return min(floored + spec.bucketMilliseconds, lastBucket)
     }
     
     private func loadPrivacyAssetSeries(userID: String) -> [AssetBalanceSeries]? {
@@ -697,7 +699,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
     private func computeLocalPrivacySeries(
         assets: [AssetBalanceSeries],
         range: BalanceHistoryRange,
-    ) -> (valuePoints: [BalanceHistoryPoint], pnlPoints: [BalanceHistoryPoint]) {
+    ) -> (valuePoints: [BalanceHistoryPoint], leadInValueUSD: Decimal?) {
         let spec = spec(for: range)
         let now = Int64(floor(Date().timeIntervalSince1970 * Double(MSEC_PER_SEC)))
         let lastBucket = spec.lastBucket(now: now)
@@ -730,7 +732,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                         .map(\.assetID)
                 )
                 if syncedIDs.count < trackedAssetIDs.count {
-                    return ([], [])
+                    return ([], nil)
                 }
             }
         } else if !trackedAssetIDs.isEmpty {
@@ -754,21 +756,19 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                       state.allSyncedTo > 0,
                       state.allSyncedFrom > 0
                 else {
-                    return ([], [])
+                    return ([], nil)
                 }
                 if state.allSyncedFrom != windowStart {
                     let cachedBuckets = positiveBucketsByAssetID[assetID] ?? []
                     if !requiredBuckets.isSubset(of: cachedBuckets) {
-                        return ([], [])
+                        return ([], nil)
                     }
                 }
             }
         }
         
-        let ordered = Array(Set(gridBuckets.filter { $0 < now })).sorted()
-        let fullHistorical = spec.pruneWindow ? Array(ordered.suffix(spec.maxBuckets)) : ordered
-        let fullTimestamps = fullHistorical + [now]
-        let (fullValues, fullPnLs) = WalletBalanceCalculator.computeValueAndPnLSeries(
+        let fullTimestamps = gridBuckets.filter { $0 < now } + [now]
+        let fullValues = WalletBalanceCalculator.computeValueSeries(
             assets: assets,
             storedPricesByAsset: Dictionary(grouping: prices, by: \.assetID),
             timestamps: fullTimestamps,
@@ -776,20 +776,18 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             trackedAssetIDs: Set(trackedAssetIDs),
             trimLeadingZeroValues: !spec.pruneWindow,
         )
+        if spec.pruneWindow {
+            return (Array(fullValues.dropFirst()), fullValues.first?.valueUSD)
+        }
         let effectiveHistoricalCount = fullValues.count - 1
-        if !spec.pruneWindow,
-           effectiveHistoricalCount > spec.maxBuckets,
-           spec.maxBuckets >= 2,
-           fullValues.count == fullPnLs.count
+        if effectiveHistoricalCount > spec.maxBuckets,
+           spec.maxBuckets >= 2
         {
             var sampledIndices = Self.sampledIndices(count: effectiveHistoricalCount, limit: spec.maxBuckets)
             sampledIndices.append(fullValues.count - 1)
-            return (
-                sampledIndices.map { fullValues[$0] },
-                sampledIndices.map { fullPnLs[$0] }
-            )
+            return (sampledIndices.map { fullValues[$0] }, nil)
         }
-        return (fullValues, fullPnLs)
+        return (fullValues, nil)
     }
     
     private func trackedPeakValueUSD(asset: AssetBalanceSeries, windowStart: Int64) -> Decimal? {

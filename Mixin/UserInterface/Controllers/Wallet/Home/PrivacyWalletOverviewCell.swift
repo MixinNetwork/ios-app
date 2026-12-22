@@ -23,7 +23,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             case .value:
                 return hasPositiveValue
             case .pnl:
-                return pnlPoints.count >= 2 && (hasPositiveValue || pnlPoints.contains(where: { $0.valueUSD != 0 }))
+                return !pnlPoints.isEmpty && (hasPositiveValue || pnlPoints.contains(where: { $0.valueUSD != 0 }))
             }
         }
         
@@ -706,7 +706,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
                 pnlBarChartView?.update(
                     points: pnlPoints,
                     range: state.selectedRange,
-                    baseValueUSD: valuePoints.first(where: { $0.valueUSD > 0 })?.valueUSD,
+                    baseValueUSD: state.detailData?.baselineValueUSD,
                 )
             }
         }
@@ -728,7 +728,13 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
                 for (index, row) in categoryRowViews.enumerated() {
                     if index < breakdown.count {
                         row.isHidden = false
-                        row.configure(with: breakdown[index], percentageFormatter: Self.categoryPercentageFormatter)
+                        let summary = breakdown[index]
+                        row.configure(
+                            with: summary,
+                            // The balance history only tracks fungible assets, so today's change belongs to the Assets row.
+                            todayChangeUSD: summary.category == .assets ? state.todayChange?.changeUSD : nil,
+                            percentageFormatter: Self.categoryPercentageFormatter,
+                        )
                     } else {
                         row.isHidden = true
                     }
@@ -809,10 +815,12 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         } else {
             nil
         }
+        // The PnL series has no bar for the first sample when there is nothing to compare it with.
+        let selectedValueIndex = selectedIndex.map { $0 + valuePoints.count - activePoints.count }
         let amount: String?
-        if let selectedIndex, valuePoints.indices.contains(selectedIndex) {
+        if let selectedValueIndex, valuePoints.indices.contains(selectedValueIndex) {
             amount = CurrencyFormatter.localizedString(
-                from: valuePoints[selectedIndex].valueUSD * Currency.current.decimalRate,
+                from: valuePoints[selectedValueIndex].valueUSD * Currency.current.decimalRate,
                 format: .fiatMoneyPrecision,
                 sign: .never,
             )
@@ -851,11 +859,12 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             let headerChange: WalletBalanceChange?
             switch currentState.chartMode {
             case .value:
+                let hasLeadIn = (currentState.detailData?.leadInValueUSD ?? 0) > 0
+                let firstPositiveIndex = valuePoints.firstIndex(where: { $0.valueUSD > 0 }) ?? 0
                 if valuePoints.indices.contains(index),
-                   let baseIndex = valuePoints.firstIndex(where: { $0.valueUSD > 0 }),
-                   index >= baseIndex
+                   let baseValue = currentState.detailData?.baselineValueUSD,
+                   hasLeadIn || index >= firstPositiveIndex
                 {
-                    let baseValue = valuePoints[baseIndex].valueUSD
                     headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
                         change: valuePoints[index].valueUSD - baseValue,
                         openingValue: baseValue,
@@ -864,23 +873,11 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
                     headerChange = nil
                 }
             case .pnl:
-                if valuePoints.indices.contains(index) {
-                    let currentValue = valuePoints[index].valueUSD
-                    if index == 0 {
-                        headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
-                            change: 0,
-                            openingValue: currentValue,
-                        )
-                    } else {
-                        let previousValue = valuePoints[index - 1].valueUSD
-                        headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
-                            change: currentValue - previousValue,
-                            openingValue: previousValue,
-                        )
-                    }
-                } else {
-                    headerChange = nil
-                }
+                let valueIndex = index + valuePoints.count - pnlPoints.count
+                headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
+                    change: pnlPoints[index].valueUSD,
+                    openingValue: valueIndex == 0 ? currentState.detailData?.leadInValueUSD : valuePoints[valueIndex - 1].valueUSD,
+                )
             }
             balanceChangeView?.update(
                 change: headerChange,
@@ -1016,7 +1013,11 @@ extension PrivacyWalletOverviewCell {
             fatalError("Storyboard is not supported")
         }
         
-        func configure(with summary: WalletAssetCategorySummary, percentageFormatter: NumberFormatter) {
+        func configure(
+            with summary: WalletAssetCategorySummary,
+            todayChangeUSD: Decimal?,
+            percentageFormatter: NumberFormatter,
+        ) {
             switch summary.category {
             case .assets:
                 iconImageView?.image = R.image.wallet.category_assets()
@@ -1027,10 +1028,11 @@ extension PrivacyWalletOverviewCell {
             }
             let ratio = (summary.percentage / 100) as NSDecimalNumber
             percentageLabel?.text = percentageFormatter.string(from: ratio) ?? "\(summary.percentage)%"
-            if let changePillLabel {
+            changePillLabel?.isHidden = todayChangeUSD == nil
+            if let changePillLabel, let todayChangeUSD {
                 WalletBalanceChangeView.applyPillStyle(
                     to: changePillLabel,
-                    amountUSD: summary.todayChangeUSD,
+                    amountUSD: todayChangeUSD,
                     percentage: nil,
                 )
             }

@@ -124,7 +124,6 @@ public final class LoginManager {
                 SignalDatabase.current.erase()
                 PropertiesDAO.shared.removeValue(forKey: .iterator)
                 AppGroupUserDefaults.Crypto.clearAll()
-                MessageDAO.shared.clearPendingStatusCache()
                 BadgeManager.shared.prepareForAccountChange()
                 NotificationCenter.default.post(name: LoginManager.didLogoutNotification, object: self)
             }

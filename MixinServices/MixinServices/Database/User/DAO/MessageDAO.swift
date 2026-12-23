@@ -29,60 +29,40 @@ public final class MessageDAO: UserDatabaseDAO {
     public static let didRedecryptMessageNotification = Notification.Name("one.mixin.services.did.redecrypt.msg")
     public static let messageMediaStatusDidUpdateNotification = Notification.Name("one.mixin.services.MessageDAO.MessageMediaStatusDidUpdate")
     
-    private final class PendingStatusCache {
+    // Receipts that arrived before their message could take them, persisted to survive app termination.
+    private enum PendingStatus {
         
-        private let limit: Int
-        private let lock = NSLock()
-        private var statuses: [String: String] = [:]
-        private var insertionOrder: [String] = []
+        private static let limit = 5000
         
-        init(limit: Int) {
-            self.limit = limit
-        }
-        
-        func store(status: String, for messageId: String) {
-            guard status == MessageStatus.SENT.rawValue
-                    || status == MessageStatus.DELIVERED.rawValue
-                    || status == MessageStatus.READ.rawValue
-            else {
+        static func store(_ status: String, for messageId: String, database: GRDB.Database) throws {
+            let existing = try String.fetchOne(database,
+                                               sql: "SELECT status FROM pending_message_statuses WHERE message_id = ?",
+                                               arguments: [messageId])
+            if let existing, MessageStatus.getOrder(messageStatus: status) <= MessageStatus.getOrder(messageStatus: existing) {
                 return
             }
-            lock.lock()
-            if let existing = statuses[messageId] {
-                if MessageStatus.getOrder(messageStatus: status) > MessageStatus.getOrder(messageStatus: existing) {
-                    statuses[messageId] = status
-                }
-            } else {
-                statuses[messageId] = status
-                insertionOrder.append(messageId)
-                while insertionOrder.count > limit {
-                    let oldest = insertionOrder.removeFirst()
-                    statuses.removeValue(forKey: oldest)
-                }
-            }
-            lock.unlock()
+            try database.execute(sql: "INSERT OR REPLACE INTO pending_message_statuses(message_id, status) VALUES (?, ?)",
+                                 arguments: [messageId, status])
+            // Drop the oldest entries for messages that never arrive.
+            let prune = """
+            DELETE FROM pending_message_statuses
+            WHERE rowid <= (SELECT rowid FROM pending_message_statuses ORDER BY rowid DESC LIMIT 1 OFFSET ?)
+            """
+            try database.execute(sql: prune, arguments: [limit])
         }
         
-        func take(for messageId: String) -> String? {
-            lock.lock()
-            let status = statuses.removeValue(forKey: messageId)
-            if status != nil, let index = insertionOrder.firstIndex(of: messageId) {
-                insertionOrder.remove(at: index)
+        static func take(for messageId: String, database: GRDB.Database) throws -> String? {
+            let status = try String.fetchOne(database,
+                                             sql: "SELECT status FROM pending_message_statuses WHERE message_id = ?",
+                                             arguments: [messageId])
+            if status != nil {
+                try database.execute(sql: "DELETE FROM pending_message_statuses WHERE message_id = ?",
+                                     arguments: [messageId])
             }
-            lock.unlock()
             return status
         }
         
-        func removeAll() {
-            lock.lock()
-            statuses.removeAll()
-            insertionOrder.removeAll()
-            lock.unlock()
-        }
-        
     }
-    
-    private let pendingStatusCache = PendingStatusCache(limit: 800)
     
     static let sqlQueryLastUnreadMessageTime = """
         SELECT created_at FROM messages
@@ -375,12 +355,8 @@ public final class MessageDAO: UserDatabaseDAO {
         UNUserNotificationCenter.current().removeNotifications(withIdentifiers: mentionMessageIds)
     }
     
-    internal func removePendingStatus(for messageId: String) {
-        _ = pendingStatusCache.take(for: messageId)
-    }
-    
-    internal func clearPendingStatusCache() {
-        pendingStatusCache.removeAll()
+    internal func removePendingStatus(for messageId: String, database: GRDB.Database) throws {
+        _ = try PendingStatus.take(for: messageId, database: database)
     }
     
     public func updateMessageStatus(messageId: String, status: String, from: String) {
@@ -404,13 +380,13 @@ public final class MessageDAO: UserDatabaseDAO {
                     .filter(MessageHistory.column(of: .messageId) == messageId)
                     .fetchCount(db) > 0
                 if !existsInHistory {
-                    self.pendingStatusCache.store(status: status, for: messageId)
+                    try PendingStatus.store(status, for: messageId, database: db)
                 }
                 return
             }
             guard oldMessage.status != MessageStatus.FAILED.rawValue else {
                 if oldMessage.userId == myUserId {
-                    self.pendingStatusCache.store(status: status, for: messageId)
+                    try PendingStatus.store(status, for: messageId, database: db)
                 } else {
                     let error = MixinServicesError.badMessageData(id: messageId, status: status, from: from)
                     reporter.report(error: error)
@@ -730,7 +706,7 @@ public final class MessageDAO: UserDatabaseDAO {
     ) throws {
         var message = message
         if message.status != MessageStatus.FAILED.rawValue,
-           let pendingStatus = pendingStatusCache.take(for: message.messageId),
+           let pendingStatus = try PendingStatus.take(for: message.messageId, database: database),
            MessageStatus.getOrder(messageStatus: pendingStatus) > MessageStatus.getOrder(messageStatus: message.status)
         {
             message.status = pendingStatus
@@ -986,7 +962,7 @@ extension MessageDAO {
             try mention?.save(db)
             var resolvedStatus = status
             if resolvedStatus != MessageStatus.FAILED.rawValue,
-               let pendingStatus = self.pendingStatusCache.take(for: messageId),
+               let pendingStatus = try PendingStatus.take(for: messageId, database: db),
                MessageStatus.getOrder(messageStatus: pendingStatus) > MessageStatus.getOrder(messageStatus: resolvedStatus)
             {
                 resolvedStatus = pendingStatus

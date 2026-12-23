@@ -8,6 +8,7 @@ protocol SnapshotCellDelegate: AnyObject {
 final class SnapshotCell: ModernSelectedBackgroundCell {
     
     @IBOutlet weak var iconImageView: AvatarImageView!
+    @IBOutlet weak var iconButton: UIButton!
     @IBOutlet weak var contentStackView: UIStackView!
     @IBOutlet weak var titleLabel: UILabel!
     @IBOutlet weak var amountLabel: InsetLabel!
@@ -22,6 +23,7 @@ final class SnapshotCell: ModernSelectedBackgroundCell {
     
     override func awakeFromNib() {
         super.awakeFromNib()
+        iconButton.isUserInteractionEnabled = false
         amountLabel.contentInset = UIEdgeInsets(top: 2, left: 0, bottom: 0, right: 0)
         amountLabel.setFont(scaledFor: .condensed(size: 20), adjustForContentSize: true)
     }
@@ -29,6 +31,8 @@ final class SnapshotCell: ModernSelectedBackgroundCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         iconImageView.prepareForReuse()
+        iconButton.isUserInteractionEnabled = false
+        delegate = nil
         progress = 0
     }
     
@@ -53,6 +57,7 @@ final class SnapshotCell: ModernSelectedBackgroundCell {
         case .pending:
             iconImageView.imageView.contentMode = .center
             iconImageView.image = R.image.wallet.snapshot_deposit()
+            iconButton.isUserInteractionEnabled = false
             if var finished = snapshot.confirmations, let total = snapshot.tokenConfirmations {
                 finished = min(total, finished)
                 progress = CGFloat(finished) / CGFloat(total)
@@ -84,18 +89,22 @@ final class SnapshotCell: ModernSelectedBackgroundCell {
             if let deposit = snapshot.deposit {
                 iconImageView.imageView.contentMode = .center
                 iconImageView.image = R.image.wallet.snapshot_deposit()
+                iconButton.isUserInteractionEnabled = false
                 setTitle(deposit.compactSender)
             } else if let withdrawal = snapshot.withdrawal {
                 iconImageView.imageView.contentMode = .center
                 iconImageView.image = R.image.wallet.snapshot_withdrawal()
+                iconButton.isUserInteractionEnabled = false
                 setTitle(withdrawal.compactReceiver)
             } else if let userID = snapshot.opponentUserID, let name = snapshot.opponentFullname, let url = snapshot.opponentAvatarURL {
                 iconImageView.imageView.contentMode = .scaleAspectFill
                 iconImageView.setImage(with: url, userId: userID, name: name)
+                iconButton.isUserInteractionEnabled = true
                 setTitle(snapshot.opponentFullname)
             } else {
                 iconImageView.imageView.contentMode = .center
                 iconImageView.image = R.image.wallet.snapshot_anonymous()
+                iconButton.isUserInteractionEnabled = false
                 setTitle(nil)
             }
         }

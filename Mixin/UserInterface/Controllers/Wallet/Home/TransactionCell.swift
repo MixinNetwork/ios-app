@@ -27,6 +27,7 @@ final class TransactionCell: UICollectionViewCell {
     
     override func awakeFromNib() {
         super.awakeFromNib()
+        iconButton.isUserInteractionEnabled = false
         statusWrapperView.layer.cornerRadius = 7
         statusWrapperView.layer.masksToBounds = true
         statusImageView.layer.cornerRadius = 6
@@ -36,6 +37,8 @@ final class TransactionCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         iconView.prepareForReuse()
+        iconButton.isUserInteractionEnabled = false
+        delegate = nil
         progress = 0
     }
     

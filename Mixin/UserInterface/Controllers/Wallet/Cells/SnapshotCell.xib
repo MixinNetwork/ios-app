@@ -101,6 +101,7 @@
             <connections>
                 <outlet property="amountLabel" destination="3Eq-Iz-C6X" id="lic-rB-TNz"/>
                 <outlet property="contentStackView" destination="mI8-4d-1QY" id="wtE-nn-Uor"/>
+                <outlet property="iconButton" destination="uXI-Ar-8rs" id="k8d-2Q-m9X"/>
                 <outlet property="iconImageView" destination="dvX-OJ-H0b" id="eeu-vd-xVw"/>
                 <outlet property="symbolLabel" destination="gns-Tw-VaL" id="nxd-iD-gje"/>
                 <outlet property="titleLabel" destination="o1a-sz-8up" id="3zw-Xa-dLS"/>

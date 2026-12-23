@@ -774,7 +774,12 @@ extension PrivacyWalletViewController: TransactionCell.Delegate {
             let indexPath = collectionView.indexPath(for: cell),
             let item = dataSource.itemIdentifier(for: indexPath),
             case let .transaction(id) = item,
-            let userID = transactions[id]?.opponentUserID,
+            let snapshot = transactions[id],
+            snapshot.type != SafeSnapshot.SnapshotType.pending.rawValue,
+            snapshot.type != SafeSnapshot.SnapshotType.withdrawal.rawValue,
+            snapshot.deposit == nil,
+            snapshot.withdrawal == nil,
+            let userID = snapshot.opponentUserID,
             let user = UserDAO.shared.getUser(userId: userID)
         else {
             return

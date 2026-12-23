@@ -354,6 +354,10 @@ extension MixinTransactionHistoryViewController: SnapshotCellDelegate {
             let indexPath = tableView.indexPath(for: cell),
             let snapshotID = dataSource.itemIdentifier(for: indexPath),
             let snapshot = items[snapshotID],
+            snapshot.type != SafeSnapshot.SnapshotType.pending.rawValue,
+            snapshot.type != SafeSnapshot.SnapshotType.withdrawal.rawValue,
+            snapshot.deposit == nil,
+            snapshot.withdrawal == nil,
             let userID = snapshot.opponentUserID,
             let user = UserDAO.shared.getUser(userId: userID)
         else {

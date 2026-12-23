@@ -295,6 +295,10 @@ extension MixinTokenViewController: TransactionCell.Delegate {
         guard
             let indexPath = collectionView.indexPath(for: cell),
             case let .transaction(snapshot) = transactionRow(at: indexPath),
+            snapshot.type != SafeSnapshot.SnapshotType.pending.rawValue,
+            snapshot.type != SafeSnapshot.SnapshotType.withdrawal.rawValue,
+            snapshot.deposit == nil,
+            snapshot.withdrawal == nil,
             let userId = snapshot.opponentUserID
         else {
             return

@@ -334,7 +334,14 @@ extension SafeSnapshotViewController: UITableViewDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         switch rows[indexPath.row].key {
         case .sender, .receiver:
-            guard let id = snapshot.opponentUserID, !id.isEmpty else {
+            guard
+                snapshot.type != SafeSnapshot.SnapshotType.pending.rawValue,
+                snapshot.type != SafeSnapshot.SnapshotType.withdrawal.rawValue,
+                snapshot.deposit == nil,
+                snapshot.withdrawal == nil,
+                let id = snapshot.opponentUserID,
+                !id.isEmpty
+            else {
                 return
             }
             DispatchQueue.global().async {

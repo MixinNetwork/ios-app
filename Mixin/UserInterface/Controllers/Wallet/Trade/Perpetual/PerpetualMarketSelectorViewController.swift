@@ -14,6 +14,7 @@ final class PerpetualMarketSelectorViewController: UIViewController {
     private let intent: Intent
     private let analyticSource: String
     private let marketLoader = PerpetualMarketLoader(request: .multiple(.all), timeInterval: 3)
+    private let positionsLoader: PerpetualPositionLoader
     
     private var categorySelectorController: CategorySelectorController!
     
@@ -27,6 +28,7 @@ final class PerpetualMarketSelectorViewController: UIViewController {
     private var displayFavoritesAsRecommendations = false
     private var isUpdatingFavorites = false
     private var hasScrolledToSelectedCategory = false
+    private var hasPresentedOpenPosition = false
     
     private weak var marketsCollectionView: UICollectionView!
     private weak var addToWatchlistButton: UIButton?
@@ -54,10 +56,13 @@ final class PerpetualMarketSelectorViewController: UIViewController {
         intent: Intent,
         analyticSource: String,
     ) {
+        let selectedCategory = category.map(DisplayCategory.categorized) ?? .all
         self.wallet = wallet
         self.intent = intent
         self.analyticSource = analyticSource
-        let selectedCategory = category.map(DisplayCategory.categorized) ?? .all
+        self.positionsLoader = PerpetualPositionLoader(
+            walletID: wallet.tradingWalletID
+        )
         self.selectedCategory = selectedCategory
         self.ordering = ordering ?? selectedCategory.defaultOrdering
         let nib = R.nib.perpetualMarketSelectorView
@@ -205,6 +210,7 @@ final class PerpetualMarketSelectorViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         marketLoader.start()
+        positionsLoader.start()
         ConcurrentJobQueue.shared.addJob(
             job: ReloadWatchlistRecommendationJob(category: .perps)
         )
@@ -213,6 +219,7 @@ final class PerpetualMarketSelectorViewController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         marketLoader.stop()
+        positionsLoader.stop()
     }
     
     @objc private func prepareForSearch(_ textField: UITextField) {
@@ -426,17 +433,17 @@ extension PerpetualMarketSelectorViewController: UICollectionViewDelegate {
             return
         }
         collectionView.deselectItem(at: indexPath, animated: false)
+        guard let navigationController, navigationController.topViewController === self else {
+            return
+        }
         let market = market(at: indexPath)
         let sideToOpen: PerpetualOrderSide?
         switch intent {
-        case .view:
-            sideToOpen = nil
-        case .openPosition(let side):
+        case .openPosition(let side) where !hasPresentedOpenPosition:
             let hasPosition = PerpsPositionDAO.shared.hasPosition(marketID: market.marketID)
             sideToOpen = hasPosition ? nil : side
-        }
-        guard let navigationController else {
-            return
+        default:
+            sideToOpen = nil
         }
         var viewControllers = navigationController.viewControllers
         let viewModel = PerpetualMarketViewModel(market: market)
@@ -454,6 +461,7 @@ extension PerpetualMarketSelectorViewController: UICollectionViewDelegate {
                 leaderPosition: nil,
             )
             viewControllers.append(open)
+            hasPresentedOpenPosition = true
         } else {
             reporter.report(
                 event: .marketDetail,

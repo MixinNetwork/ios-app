@@ -194,6 +194,7 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
     
     private var pointCount = 0
     private var plotFrame: CGRect = .zero
+    private var usesSlotMapping = false
     
     init(onHighlightIndexChanged: @escaping (Int?) -> Void) {
         self.onHighlightIndexChanged = onHighlightIndexChanged
@@ -251,9 +252,10 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
         longPressRecognizer = longPress
     }
     
-    func updatePlot(pointCount: Int, plotFrame: CGRect) {
+    func updatePlot(pointCount: Int, plotFrame: CGRect, usesSlotMapping: Bool) {
         self.pointCount = pointCount
         self.plotFrame = plotFrame
+        self.usesSlotMapping = usesSlotMapping
     }
     
     func resetHighlight() {
@@ -327,6 +329,9 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
             let nextIndex: Int
             if pointCount == 1 {
                 nextIndex = 0
+            } else if usesSlotMapping {
+                let fraction = (x - plotFrame.minX) / plotFrame.width
+                nextIndex = min(max(Int(floor(fraction * CGFloat(pointCount))), 0), pointCount - 1)
             } else {
                 let fraction = (x - plotFrame.minX) / plotFrame.width
                 nextIndex = min(max(Int(round(fraction * CGFloat(pointCount - 1))), 0), pointCount - 1)
@@ -457,7 +462,7 @@ final class WalletBalanceLineChartView: UIView {
         fillGradientLayer.frame = bounds
         fillMaskLayer.frame = bounds
         lineLayer.frame = bounds
-        scrubController.updatePlot(pointCount: points.count, plotFrame: plotFrame)
+        scrubController.updatePlot(pointCount: points.count, plotFrame: plotFrame, usesSlotMapping: false)
         
         let baseColor = (isRising ? MarketColor.rising : MarketColor.falling)
             .uiColor
@@ -579,11 +584,15 @@ final class WalletPnLBarChartView: UIView {
     private static let topScrubSpace: CGFloat = 20
     private static let bottomInset: CGFloat = 6
     private static let yAxisPadding: CGFloat = 6
-    private static let tickCount = 5
+    private static let maxTickCount = 5
+    private static let minZeroBarHeight: CGFloat = 1.5
+    private static let yAxisLabelHeight: CGFloat = 14
+    private static let minMidpointSpace: CGFloat = 56
     
     var onHighlightIndexChanged: ((Int?) -> Void)?
     
     private let gridContainerLayer = CALayer()
+    private let zeroLineLayer = CAShapeLayer()
     private let barsContainerLayer = CALayer()
     
     private lazy var scrubController = BalanceChartScrubController { [weak self] index in
@@ -594,9 +603,8 @@ final class WalletPnLBarChartView: UIView {
     private var gridLineLayers: [CAShapeLayer] = []
     private var barLayers: [CAShapeLayer] = []
     private var yAxisLabels: [UILabel] = []
-    private var points: [BalanceHistoryPoint] = []
+    private var points: [BalancePnLPoint] = []
     private var range: BalanceHistoryRange = .week
-    private var baseValueUSD: Decimal?
     private var lastLayoutBounds: CGRect = .zero
     
     override init(frame: CGRect) {
@@ -604,23 +612,20 @@ final class WalletPnLBarChartView: UIView {
         backgroundColor = .clear
         
         layer.addSublayer(gridContainerLayer)
+        zeroLineLayer.fillColor = UIColor.clear.cgColor
+        zeroLineLayer.lineWidth = 1
+        gridContainerLayer.addSublayer(zeroLineLayer)
         layer.addSublayer(barsContainerLayer)
         
-        for index in 0..<Self.tickCount {
+        for _ in 0..<Self.maxTickCount {
             let gridLayer = CAShapeLayer()
             gridLayer.fillColor = UIColor.clear.cgColor
             gridLayer.lineWidth = 0.6
-            if index == 2 {
-                // Zero baseline stays above bars so dense bar edges don't fade it, and below the scrub overlay.
-                layer.addSublayer(gridLayer)
-            } else {
-                gridContainerLayer.addSublayer(gridLayer)
-            }
+            gridContainerLayer.insertSublayer(gridLayer, below: zeroLineLayer)
             gridLineLayers.append(gridLayer)
             
             let label = UILabel()
             label.font = .systemFont(ofSize: 10)
-            label.textColor = index == 2 ? R.color.text() : R.color.text_tertiary()
             label.lineBreakMode = .byClipping
             label.adjustsFontSizeToFitWidth = true
             label.minimumScaleFactor = 0.75
@@ -651,14 +656,12 @@ final class WalletPnLBarChartView: UIView {
     }
     
     func update(
-        points: [BalanceHistoryPoint],
+        points: [BalancePnLPoint],
         range: BalanceHistoryRange,
-        baseValueUSD: Decimal?,
     ) {
         let hasRenderableBars = !points.isEmpty
         self.points = points
         self.range = range
-        self.baseValueUSD = baseValueUSD
         isUserInteractionEnabled = hasRenderableBars
         scrubController.resetHighlight()
         redraw()
@@ -672,58 +675,65 @@ final class WalletPnLBarChartView: UIView {
         }
         
         gridContainerLayer.frame = bounds
+        zeroLineLayer.frame = bounds
         barsContainerLayer.frame = bounds
         
-        let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let baseValue = baseValueUSD.map { ($0 as NSDecimalNumber).doubleValue } ?? 0
-        let displayValues: [Double] = if baseValue > 0 {
-            points.map { ($0.valueUSD as NSDecimalNumber).doubleValue / baseValue }
-        } else {
-            Array(repeating: 0, count: points.count)
-        }
-        let maxAbs = displayValues.map(abs).max() ?? 0
+        let risingColor = MarketColor.rising.uiColor.resolvedColor(with: traitCollection)
+        let fallingColor = MarketColor.falling.uiColor.resolvedColor(with: traitCollection)
+        let outlineColor = (R.color.outline_primary() ?? .separator).resolvedColor(with: traitCollection)
+        let zeroLineColor = (R.color.text() ?? .label).resolvedColor(with: traitCollection).withAlphaComponent(0.55)
+        let dimmedColor = (R.color.text_tertiary() ?? .secondaryLabel).resolvedColor(with: traitCollection).withAlphaComponent(0.25)
         
-        let rawStep = maxAbs / 2
-        let step: Double
-        if rawStep > 0 && rawStep.isFinite {
-            let exponent = floor(log10(rawStep))
-            let magnitude = pow(10, exponent)
-            let fraction = rawStep / magnitude
-            let nice: Double = if fraction <= 1 {
-                1
-            } else if fraction <= 2 {
-                2
-            } else if fraction <= 5 {
-                5
-            } else {
-                10
+        let plotHeight = max(bounds.height - Self.topScrubSpace - Self.bottomInset, 1)
+        guard !points.isEmpty, bounds.width > 0, plotHeight > 0 else {
+            zeroLineLayer.path = nil
+            for layer in gridLineLayers {
+                layer.path = nil
             }
-            step = max(nice * magnitude, 0.0001)
-        } else {
-            step = 0.1
+            for label in yAxisLabels {
+                label.text = nil
+                label.isHidden = true
+            }
+            for barLayer in barLayers {
+                barLayer.path = nil
+            }
+            scrubController.updatePlot(pointCount: 0, plotFrame: .zero, usesSlotMapping: true)
+            scrubController.updateOverlay(
+                point: nil,
+                timeText: nil,
+                accentColor: risingColor,
+                traitCollection: traitCollection,
+            )
+            return
         }
-        let fractionDigits = if step < 0.001 {
-            4
-        } else if step < 0.01 {
+        
+        let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let fiatRate = (Currency.current.decimalRate as NSDecimalNumber).doubleValue
+        let axis = WaterfallChartYAxis.make(from: points, fiatRate: fiatRate)
+        let plotMinY = Self.topScrubSpace
+        let plotMaxY = plotMinY + plotHeight
+        let zeroY = plotMinY + CGFloat(axis.zeroFractionFromTop) * plotHeight
+        
+        let span = axis.maxValue - axis.minValue
+        let fractionDigits: Int = if span >= 200 {
+            0
+        } else if span >= 0.05 {
+            2
+        } else if span >= 0.005 {
             3
         } else {
-            2
+            4
         }
-        let ticks = [2 * step, step, 0, -step, -2 * step]
         let posixLocale = Locale(identifier: "en_US_POSIX")
-        let zeroText = step >= 10 ? "0" : "0." + String(repeating: "0", count: fractionDigits)
-        for (index, label) in yAxisLabels.enumerated() {
-            label.textAlignment = isRTL ? .left : .right
-            guard !points.isEmpty else {
-                label.text = nil
-                continue
-            }
-            let tick = ticks[index]
+        let zeroText = fractionDigits == 0 ? "0" : "0." + String(repeating: "0", count: fractionDigits)
+        
+        func formatTick(_ tick: Double) -> String {
             let absTick = abs(tick)
             let sign = tick < 0 ? "-" : ""
-            if !tick.isFinite {
-                label.text = zeroText
-            } else if absTick >= 1000 || (step >= 10 && absTick.rounded() >= 1000) {
+            if !tick.isFinite || absTick == 0 {
+                return zeroText
+            }
+            if absTick >= 1000 || (fractionDigits == 0 && absTick.rounded() >= 1000) {
                 let units: [(divisor: Double, suffix: String)] = [
                     (1_000_000_000, "B"),
                     (1_000_000, "M"),
@@ -740,42 +750,135 @@ final class WalletPnLBarChartView: UIView {
                 } else {
                     String(format: "%.1f", locale: posixLocale, scaled)
                 }
-                label.text = sign + number + units[unitIndex].suffix
-            } else if step >= 10 {
+                return sign + number + units[unitIndex].suffix
+            }
+            if fractionDigits == 0 {
                 let rounded = absTick.rounded()
-                label.text = rounded == 0 ? "0" : sign + String(format: "%.0f", locale: posixLocale, rounded)
-            } else {
-                let multiplier = pow(10, Double(fractionDigits))
-                let rounded = (absTick * multiplier).rounded() / multiplier
-                label.text = rounded == 0
-                    ? zeroText
-                    : sign + String(format: "%.\(fractionDigits)f", locale: posixLocale, rounded)
+                return rounded == 0 ? "0" : sign + String(format: "%.0f", locale: posixLocale, rounded)
+            }
+            let multiplier = pow(10, Double(fractionDigits))
+            let rounded = (absTick * multiplier).rounded() / multiplier
+            return rounded == 0
+                ? zeroText
+                : sign + String(format: "%.\(fractionDigits)f", locale: posixLocale, rounded)
+        }
+        
+        struct TickItem {
+            
+            let y: CGFloat
+            let text: String
+            let isZero: Bool
+            var labelY: CGFloat
+            var showsLabel: Bool
+            
+        }
+        
+        let labelHeight = Self.yAxisLabelHeight
+        let minTopLabelY = plotMinY - 6
+        let zeroLabelY = min(max(zeroY - labelHeight / 2, minTopLabelY), bounds.height - labelHeight)
+        var ticks: [TickItem] = [
+            TickItem(y: zeroY, text: zeroText, isZero: true, labelY: zeroLabelY, showsLabel: true),
+        ]
+        if axis.maxValue > 0 {
+            var topLabelY = min(max(plotMinY - labelHeight / 2, minTopLabelY), bounds.height - labelHeight)
+            var showsTopLabel = true
+            if zeroLabelY - topLabelY < labelHeight {
+                let nudged = zeroLabelY - labelHeight
+                if nudged >= minTopLabelY {
+                    topLabelY = nudged
+                } else {
+                    showsTopLabel = false
+                }
+            }
+            ticks.append(
+                TickItem(
+                    y: plotMinY,
+                    text: formatTick(axis.maxValue),
+                    isZero: false,
+                    labelY: topLabelY,
+                    showsLabel: showsTopLabel,
+                )
+            )
+            let topSpace = zeroY - plotMinY
+            if topSpace >= Self.minMidpointSpace {
+                let midY = (plotMinY + zeroY) / 2
+                let midLabelY = min(max(midY - labelHeight / 2, 0), bounds.height - labelHeight)
+                ticks.append(
+                    TickItem(
+                        y: midY,
+                        text: formatTick(axis.maxValue / 2),
+                        isZero: false,
+                        labelY: midLabelY,
+                        showsLabel: true,
+                    )
+                )
             }
         }
-        let maxLabelWidth = yAxisLabels.reduce(0) { max($0, ceil($1.intrinsicContentSize.width)) }
-        let axisWidth = maxLabelWidth + Self.yAxisPadding
+        if axis.minValue < 0 {
+            var bottomLabelY = min(max(plotMaxY - labelHeight / 2, 0), bounds.height - labelHeight)
+            var showsBottomLabel = true
+            if bottomLabelY - zeroLabelY < labelHeight {
+                let nudged = zeroLabelY + labelHeight
+                if nudged + labelHeight <= bounds.height {
+                    bottomLabelY = nudged
+                } else {
+                    showsBottomLabel = false
+                }
+            }
+            ticks.append(
+                TickItem(
+                    y: plotMaxY,
+                    text: formatTick(axis.minValue),
+                    isZero: false,
+                    labelY: bottomLabelY,
+                    showsLabel: showsBottomLabel,
+                )
+            )
+            let bottomSpace = plotMaxY - zeroY
+            if bottomSpace >= Self.minMidpointSpace {
+                let midY = (zeroY + plotMaxY) / 2
+                let midLabelY = min(max(midY - labelHeight / 2, 0), bounds.height - labelHeight)
+                ticks.append(
+                    TickItem(
+                        y: midY,
+                        text: formatTick(axis.minValue / 2),
+                        isZero: false,
+                        labelY: midLabelY,
+                        showsLabel: true,
+                    )
+                )
+            }
+        }
         
+        var maxLabelWidth: CGFloat = 0
+        for (index, label) in yAxisLabels.enumerated() {
+            label.textAlignment = isRTL ? .left : .right
+            if index < ticks.count, ticks[index].showsLabel {
+                let tick = ticks[index]
+                label.text = tick.text
+                label.textColor = tick.isZero ? R.color.text() : R.color.text_tertiary()
+                label.isHidden = false
+                maxLabelWidth = max(maxLabelWidth, ceil(label.intrinsicContentSize.width))
+            } else {
+                label.text = nil
+                label.isHidden = true
+            }
+        }
+        
+        let axisWidth = maxLabelWidth + Self.yAxisPadding
         let plotWidth = max(bounds.width - axisWidth, 0)
-        let plotHeight = max(bounds.height - Self.topScrubSpace - Self.bottomInset, 1)
         let plotFrame = CGRect(
             x: isRTL ? axisWidth : 0,
-            y: Self.topScrubSpace,
+            y: plotMinY,
             width: plotWidth,
             height: plotHeight,
         )
-        scrubController.updatePlot(pointCount: points.count, plotFrame: plotFrame)
+        scrubController.updatePlot(pointCount: points.count, plotFrame: plotFrame, usesSlotMapping: true)
         
-        let risingColor = MarketColor.rising.uiColor.resolvedColor(with: traitCollection)
-        let fallingColor = MarketColor.falling.uiColor.resolvedColor(with: traitCollection)
-        let outlineColor = (R.color.outline_primary() ?? .separator).resolvedColor(with: traitCollection)
-        let zeroLineColor = (R.color.text() ?? .label).resolvedColor(with: traitCollection)
-        
-        guard !points.isEmpty, plotWidth > 0, plotHeight > 0 else {
+        guard plotWidth > 0 else {
+            zeroLineLayer.path = nil
             for layer in gridLineLayers {
                 layer.path = nil
-            }
-            for label in yAxisLabels {
-                label.text = nil
             }
             for barLayer in barLayers {
                 barLayer.path = nil
@@ -790,21 +893,36 @@ final class WalletPnLBarChartView: UIView {
         }
         
         let labelX = isRTL ? 0 : bounds.width - maxLabelWidth
-        let zeroY = plotFrame.midY
+        let zeroPath = CGMutablePath()
+        zeroPath.move(to: CGPoint(x: plotFrame.minX, y: zeroY))
+        zeroPath.addLine(to: CGPoint(x: plotFrame.maxX, y: zeroY))
+        zeroLineLayer.path = zeroPath
+        zeroLineLayer.strokeColor = zeroLineColor.cgColor
         
-        for index in 0..<Self.tickCount {
-            let y = plotFrame.minY + (CGFloat(index) / CGFloat(Self.tickCount - 1)) * plotFrame.height
-            let gridPath = CGMutablePath()
-            gridPath.move(to: CGPoint(x: plotFrame.minX, y: y))
-            gridPath.addLine(to: CGPoint(x: plotFrame.maxX, y: y))
-            let gridLayer = gridLineLayers[index]
-            gridLayer.frame = bounds
-            gridLayer.path = gridPath
-            gridLayer.strokeColor = (index == 2 ? zeroLineColor : outlineColor.withAlphaComponent(0.35)).cgColor
-            
-            let labelHeight: CGFloat = 14
-            let labelY = min(max(y - labelHeight / 2, plotFrame.minY - 6), bounds.height - labelHeight)
-            yAxisLabels[index].frame = CGRect(x: labelX, y: labelY, width: maxLabelWidth, height: labelHeight)
+        var gridLayerIndex = 0
+        for (index, tick) in ticks.enumerated() {
+            if tick.showsLabel, index < yAxisLabels.count {
+                yAxisLabels[index].frame = CGRect(
+                    x: labelX,
+                    y: tick.labelY,
+                    width: maxLabelWidth,
+                    height: labelHeight,
+                )
+            }
+            if !tick.isZero, gridLayerIndex < gridLineLayers.count {
+                let gridPath = CGMutablePath()
+                gridPath.move(to: CGPoint(x: plotFrame.minX, y: tick.y))
+                gridPath.addLine(to: CGPoint(x: plotFrame.maxX, y: tick.y))
+                let gridLayer = gridLineLayers[gridLayerIndex]
+                gridLayer.frame = bounds
+                gridLayer.path = gridPath
+                gridLayer.strokeColor = outlineColor.withAlphaComponent(0.35).cgColor
+                gridLayerIndex += 1
+            }
+        }
+        while gridLayerIndex < gridLineLayers.count {
+            gridLineLayers[gridLayerIndex].path = nil
+            gridLayerIndex += 1
         }
         
         while barLayers.count < points.count {
@@ -817,50 +935,53 @@ final class WalletPnLBarChartView: UIView {
         }
         
         let slotWidth = plotFrame.width / CGFloat(points.count)
-        let barWidth = min(max(slotWidth * 0.6, 1), 8)
-        let halfPlotHeight = plotFrame.height / 2
+        let barWidth = min(max(slotWidth * 0.65, 2), 10)
         let highlightedIndex = scrubController.highlightedIndex
         
-        for (index, value) in displayValues.enumerated() {
+        for (index, point) in points.enumerated() {
             let barLayer = barLayers[index]
             barLayer.frame = bounds
-            guard value != 0 else {
-                barLayer.path = nil
-                continue
-            }
+            let startValue = (point.startCumulativePnLUSD as NSDecimalNumber).doubleValue * fiatRate
+            let endValue = (point.cumulativePnLUSD as NSDecimalNumber).doubleValue * fiatRate
+            let yStart = plotFrame.minY + CGFloat(axis.yFractionFromTop(for: startValue)) * plotFrame.height
+            let yEnd = plotFrame.minY + CGFloat(axis.yFractionFromTop(for: endValue)) * plotFrame.height
+            let topY = min(yStart, yEnd)
+            let bottomY = max(yStart, yEnd)
+            let rawHeight = bottomY - topY
             let centerX = plotFrame.minX + (CGFloat(index) + 0.5) * slotWidth
-            let ratio = min(max(abs(value) / (2 * step), 0), 1)
-            let barHeight = max(CGFloat(ratio) * halfPlotHeight, 1)
             let barX = centerX - barWidth / 2
-            let cornerRadius = min(2.5, barWidth / 2, barHeight / 2)
             let rect: CGRect
-            let roundedCorners: UIRectCorner
-            if value > 0 {
-                rect = CGRect(x: barX, y: zeroY - barHeight, width: barWidth, height: barHeight)
-                roundedCorners = [.topLeft, .topRight]
+            if rawHeight < Self.minZeroBarHeight {
+                let clampedY = min(
+                    max(yEnd - Self.minZeroBarHeight / 2, plotFrame.minY),
+                    plotFrame.maxY - Self.minZeroBarHeight,
+                )
+                rect = CGRect(x: barX, y: clampedY, width: barWidth, height: Self.minZeroBarHeight)
             } else {
-                rect = CGRect(x: barX, y: zeroY, width: barWidth, height: barHeight)
-                roundedCorners = [.bottomLeft, .bottomRight]
+                rect = CGRect(x: barX, y: topY, width: barWidth, height: rawHeight)
             }
-            barLayer.path = UIBezierPath(
-                roundedRect: rect,
-                byRoundingCorners: roundedCorners,
-                cornerRadii: CGSize(width: cornerRadius, height: cornerRadius),
-            ).cgPath
-            let baseColor = value >= 0 ? risingColor : fallingColor
-            let alpha: CGFloat = if let highlightedIndex, index > highlightedIndex { 0.3 } else { 1.0 }
-            barLayer.fillColor = baseColor.withAlphaComponent(alpha).cgColor
+            let cornerRadius = min(2.0, barWidth / 2, rect.height / 2)
+            barLayer.path = UIBezierPath(roundedRect: rect, cornerRadius: cornerRadius).cgPath
+            if let highlightedIndex, index > highlightedIndex {
+                barLayer.fillColor = dimmedColor.cgColor
+            } else {
+                let baseColor = point.intervalPnLUSD >= 0 ? risingColor : fallingColor
+                barLayer.fillColor = baseColor.cgColor
+            }
         }
         
         if let index = highlightedIndex, index < points.count {
+            let point = points[index]
+            let endValue = (point.cumulativePnLUSD as NSDecimalNumber).doubleValue * fiatRate
+            let yEnd = plotFrame.minY + CGFloat(axis.yFractionFromTop(for: endValue)) * plotFrame.height
             let centerX = plotFrame.minX + (CGFloat(index) + 0.5) * slotWidth
-            let accentColor = displayValues[index] >= 0 ? risingColor : fallingColor
+            let accentColor = point.intervalPnLUSD >= 0 ? risingColor : fallingColor
             let timeText = WalletBalanceTimeFormatter.scrubLabel(
-                timestampMilliseconds: points[index].timestampMilliseconds,
+                timestampMilliseconds: point.timestampMilliseconds,
                 range: range,
             )
             scrubController.updateOverlay(
-                point: CGPoint(x: centerX, y: zeroY),
+                point: CGPoint(x: centerX, y: yEnd),
                 timeText: timeText,
                 accentColor: accentColor,
                 traitCollection: traitCollection,
@@ -1263,8 +1384,6 @@ final class WalletBalanceChartModeToggleView: UIView {
                 attributes.foregroundColor = isSelected ? R.color.text() : R.color.text_tertiary()
                 config.attributedTitle = AttributedString(item.title, attributes: attributes)
                 config.background.backgroundColor = isSelected ? R.color.background() : .clear
-                config.background.strokeColor = isSelected ? R.color.line() : .clear
-                config.background.strokeWidth = isSelected ? 0.5 : 0
                 config.background.cornerRadius = 6
                 item.button.configuration = config
             }

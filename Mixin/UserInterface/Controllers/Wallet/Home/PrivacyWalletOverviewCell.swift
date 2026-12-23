@@ -23,7 +23,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             case .value:
                 return hasPositiveValue
             case .pnl:
-                return !pnlPoints.isEmpty && (hasPositiveValue || pnlPoints.contains(where: { $0.valueUSD != 0 }))
+                return !pnlPoints.isEmpty && (hasPositiveValue || pnlPoints.contains(where: { $0.intervalPnLUSD != 0 || $0.cumulativePnLUSD != 0 }))
             }
         }
         
@@ -430,7 +430,11 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         delegate = nil
         highlightedIndex = nil
         currentOverview = nil
+        titleLabel?.text = R.string.localizable.total_balance()
+        valueLabel?.marketColor = nil
+        valueLabel?.textColor = R.color.text()!
         valueLabel?.reset()
+        currencyLabel?.textColor = R.color.text()
         balanceChangeView?.reset()
         headerTapRecognizer?.isEnabled = false
         rangeStackView?.isHidden = false
@@ -466,7 +470,6 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
                 pnlBarChartView?.update(
                     points: [],
                     range: effectiveState.selectedRange,
-                    baseValueUSD: nil,
                 )
             }
             applyExpandedLayout(isExpanded: effectiveState.isExpanded)
@@ -537,7 +540,6 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             pnlBarChartView?.update(
                 points: [],
                 range: currentState.selectedRange,
-                baseValueUSD: nil,
             )
             rightAccessoryView?.isHidden = !hasPositiveSparkline(in: currentState)
         }
@@ -661,7 +663,6 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             pnlBarChartView?.update(
                 points: [],
                 range: state.selectedRange,
-                baseValueUSD: nil,
             )
         } else if !hasRenderableChart {
             loadingIndicator?.stopAnimating()
@@ -672,7 +673,6 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             pnlBarChartView?.update(
                 points: [],
                 range: state.selectedRange,
-                baseValueUSD: nil,
             )
         } else {
             loadingIndicator?.stopAnimating()
@@ -697,7 +697,6 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
                 pnlBarChartView?.update(
                     points: [],
                     range: state.selectedRange,
-                    baseValueUSD: nil,
                 )
             case .pnl:
                 lineChartView?.isHidden = true
@@ -706,7 +705,6 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
                 pnlBarChartView?.update(
                     points: pnlPoints,
                     range: state.selectedRange,
-                    baseValueUSD: state.detailData?.baselineValueUSD,
                 )
             }
         }
@@ -760,6 +758,21 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         currencyBaselineConstraint?.constant = amountFont.descender - amountFont.leading
     }
     
+    private func rangeTitle(for range: BalanceHistoryRange) -> String {
+        switch range {
+        case .day:
+            R.string.localizable.days_count_short(1).uppercased()
+        case .week:
+            R.string.localizable.weeks_count_short(1).uppercased()
+        case .month:
+            R.string.localizable.months_count_short(1).uppercased()
+        case .year:
+            R.string.localizable.years_count_short(1)
+        case .all:
+            R.string.localizable.all().uppercased()
+        }
+    }
+    
     private func updateRangeButtons(selectedRange: BalanceHistoryRange) {
         if lastRenderedRange == selectedRange {
             return
@@ -770,18 +783,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             for (index, button) in rangeButtons.enumerated() where index < ranges.count {
                 let range = ranges[index]
                 let isSelected = range == selectedRange
-                let title = switch range {
-                case .day:
-                    R.string.localizable.days_count_short(1).uppercased()
-                case .week:
-                    R.string.localizable.weeks_count_short(1).uppercased()
-                case .month:
-                    R.string.localizable.months_count_short(1).uppercased()
-                case .year:
-                    R.string.localizable.years_count_short(1)
-                case .all:
-                    R.string.localizable.all().uppercased()
-                }
+                let title = rangeTitle(for: range)
                 var config = UIButton.Configuration.plain()
                 config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
                 var attributes = AttributeContainer()
@@ -804,41 +806,27 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
     private func updateHeaderAndAxisForHighlight(animated: Bool) {
         let valuePoints = currentState.detailData?.valuePoints ?? []
         let pnlPoints = currentState.detailData?.pnlPoints ?? []
-        let activePoints = currentState.chartMode == .value ? valuePoints : pnlPoints
+        let activeTimestamps: [Int64] = switch currentState.chartMode {
+        case .value:
+            valuePoints.map(\.timestampMilliseconds)
+        case .pnl:
+            pnlPoints.map(\.timestampMilliseconds)
+        }
         
         let selectedIndex: Int? = if let highlightedIndex,
                                      currentState.isExpanded,
                                      currentState.hasRenderableChart,
-                                     activePoints.indices.contains(highlightedIndex)
+                                     activeTimestamps.indices.contains(highlightedIndex)
         {
             highlightedIndex
         } else {
             nil
         }
-        // The PnL series has no bar for the first sample when there is nothing to compare it with.
-        let selectedValueIndex = selectedIndex.map { $0 + valuePoints.count - activePoints.count }
-        let amount: String?
-        if let selectedValueIndex, valuePoints.indices.contains(selectedValueIndex) {
-            amount = CurrencyFormatter.localizedString(
-                from: valuePoints[selectedValueIndex].valueUSD * Currency.current.decimalRate,
-                format: .fiatMoneyPrecision,
-                sign: .never,
-            )
-        } else {
-            amount = currentOverview?.value
-        }
-        if let amount {
-            valueLabel?.setText(amount, animated: animated)
-            currencyLabel?.text = Currency.current.code
-            currencyLabel?.isHidden = false
-        } else {
-            valueLabel?.setText("-", animated: false)
-            currencyLabel?.isHidden = true
-        }
+        
         rangeStackView?.isHidden = selectedIndex != nil
         timeTicksStackView?.isHidden = selectedIndex == nil
         if let index = selectedIndex {
-            let count = activePoints.count
+            let count = activeTimestamps.count
             let sampledIndices: [Int] = if count >= Self.timeTickCount {
                 [0, (count - 1) / 4, (count - 1) / 2, 3 * (count - 1) / 4, count - 1]
             } else {
@@ -848,7 +836,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
                 if slot < sampledIndices.count {
                     label.isHidden = false
                     label.text = WalletBalanceTimeFormatter.tickLabel(
-                        timestampMilliseconds: activePoints[sampledIndices[slot]].timestampMilliseconds,
+                        timestampMilliseconds: activeTimestamps[sampledIndices[slot]],
                         range: currentState.selectedRange,
                     )
                 } else {
@@ -856,46 +844,102 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
                 }
             }
             
-            let headerChange: WalletBalanceChange?
             switch currentState.chartMode {
             case .value:
+                titleLabel?.text = R.string.localizable.total_balance()
+                valueLabel?.marketColor = nil
+                valueLabel?.textColor = R.color.text()!
+                currencyLabel?.textColor = R.color.text()
+                if valuePoints.indices.contains(index) {
+                    let amount = CurrencyFormatter.localizedString(
+                        from: valuePoints[index].valueUSD * Currency.current.decimalRate,
+                        format: .fiatMoneyPrecision,
+                        sign: .never,
+                    )
+                    valueLabel?.setText(amount, animated: animated)
+                    currencyLabel?.text = Currency.current.code
+                    currencyLabel?.isHidden = false
+                } else {
+                    valueLabel?.setText("-", animated: false)
+                    currencyLabel?.isHidden = true
+                }
                 let hasLeadIn = (currentState.detailData?.leadInValueUSD ?? 0) > 0
                 let firstPositiveIndex = valuePoints.firstIndex(where: { $0.valueUSD > 0 }) ?? 0
-                if valuePoints.indices.contains(index),
-                   let baseValue = currentState.detailData?.baselineValueUSD,
-                   hasLeadIn || index >= firstPositiveIndex
+                let headerChange: WalletBalanceChange? = if valuePoints.indices.contains(index),
+                                                            let baseValue = currentState.detailData?.baselineValueUSD,
+                                                            hasLeadIn || index >= firstPositiveIndex
                 {
-                    headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
+                    WalletBalanceCalculator.balanceChangeWithPercentage(
                         change: valuePoints[index].valueUSD - baseValue,
                         openingValue: baseValue,
                     )
                 } else {
-                    headerChange = nil
+                    nil
                 }
+                balanceChangeView?.update(
+                    change: headerChange,
+                    periodTitle: nil,
+                    showsTodayInfo: false,
+                    reserveSpaceWhenEmpty: true,
+                    animated: animated,
+                )
             case .pnl:
-                let valueIndex = index + valuePoints.count - pnlPoints.count
-                headerChange = WalletBalanceCalculator.balanceChangeWithPercentage(
-                    change: pnlPoints[index].valueUSD,
-                    openingValue: valueIndex == 0 ? currentState.detailData?.leadInValueUSD : valuePoints[valueIndex - 1].valueUSD,
+                let point = pnlPoints[index]
+                let fiatInterval = point.intervalPnLUSD * Currency.current.decimalRate
+                let absRounded = abs(WalletBalanceCalculator.rounded(fiatInterval, scale: 2, mode: .down))
+                let displayInterval = absRounded == 0 ? Decimal.zero : fiatInterval
+                let formattedInterval = CurrencyFormatter.localizedString(
+                    from: displayInterval,
+                    format: .fiatMoneyPrecision,
+                    sign: .always,
+                )
+                let intervalColor = MarketColor.byValue(displayInterval)
+                titleLabel?.text = R.string.localizable.pnl()
+                valueLabel?.marketColor = intervalColor
+                valueLabel?.setText(formattedInterval, animated: animated)
+                currencyLabel?.textColor = intervalColor.uiColor
+                currencyLabel?.text = Currency.current.code
+                currencyLabel?.isHidden = false
+                balanceChangeView?.update(
+                    change: point.cumulativeChange,
+                    periodTitle: nil,
+                    showsTodayInfo: false,
+                    reserveSpaceWhenEmpty: true,
+                    animated: animated,
                 )
             }
+            return
+        }
+        
+        titleLabel?.text = R.string.localizable.total_balance()
+        valueLabel?.marketColor = nil
+        valueLabel?.textColor = R.color.text()!
+        currencyLabel?.textColor = R.color.text()
+        if let amount = currentOverview?.value {
+            valueLabel?.setText(amount, animated: animated)
+            currencyLabel?.text = Currency.current.code
+            currencyLabel?.isHidden = false
+        } else {
+            valueLabel?.setText("-", animated: false)
+            currencyLabel?.isHidden = true
+        }
+        if currentState.isExpanded && currentState.chartMode == .pnl {
             balanceChangeView?.update(
-                change: headerChange,
-                periodTitle: nil,
+                change: pnlPoints.last?.cumulativeChange,
+                periodTitle: rangeTitle(for: currentState.selectedRange),
                 showsTodayInfo: false,
                 reserveSpaceWhenEmpty: true,
                 animated: animated,
             )
-            return
+        } else {
+            balanceChangeView?.update(
+                change: currentState.todayChange,
+                periodTitle: R.string.localizable.today(),
+                showsTodayInfo: true,
+                reserveSpaceWhenEmpty: currentState.isExpanded,
+                animated: animated,
+            )
         }
-        
-        balanceChangeView?.update(
-            change: currentState.todayChange,
-            periodTitle: R.string.localizable.today(),
-            showsTodayInfo: true,
-            reserveSpaceWhenEmpty: currentState.isExpanded,
-            animated: animated,
-        )
     }
     
 }

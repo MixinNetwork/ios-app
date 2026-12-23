@@ -131,16 +131,113 @@ public struct WalletBalanceChange: Equatable {
     
 }
 
+public struct BalancePnLPoint: Equatable {
+    
+    public let timestampMilliseconds: Int64
+    public let startCumulativePnLUSD: Decimal
+    public let cumulativePnLUSD: Decimal
+    public let intervalPnLUSD: Decimal
+    public let cumulativeCostBasisUSD: Decimal
+    
+    public var cumulativeChange: WalletBalanceChange {
+        if cumulativeCostBasisUSD > 0 {
+            let percentage = WalletBalanceCalculator.rounded(
+                cumulativePnLUSD * 100 / cumulativeCostBasisUSD,
+                scale: 2,
+                mode: .plain,
+            )
+            return WalletBalanceChange(changeUSD: cumulativePnLUSD, percentage: percentage)
+        } else {
+            return WalletBalanceChange(changeUSD: cumulativePnLUSD, percentage: 0)
+        }
+    }
+    
+    public init(
+        timestampMilliseconds: Int64,
+        startCumulativePnLUSD: Decimal,
+        cumulativePnLUSD: Decimal,
+        intervalPnLUSD: Decimal,
+        cumulativeCostBasisUSD: Decimal,
+    ) {
+        self.timestampMilliseconds = timestampMilliseconds
+        self.startCumulativePnLUSD = startCumulativePnLUSD
+        self.cumulativePnLUSD = cumulativePnLUSD
+        self.intervalPnLUSD = intervalPnLUSD
+        self.cumulativeCostBasisUSD = cumulativeCostBasisUSD
+    }
+    
+}
+
+public struct BalanceHistorySeries: Equatable {
+    
+    public let valuePoints: [BalanceHistoryPoint]
+    public let pnlPoints: [BalancePnLPoint]
+    public let leadInValueUSD: Decimal?
+    
+    public init(
+        valuePoints: [BalanceHistoryPoint],
+        pnlPoints: [BalancePnLPoint],
+        leadInValueUSD: Decimal?,
+    ) {
+        self.valuePoints = valuePoints
+        self.pnlPoints = pnlPoints
+        self.leadInValueUSD = leadInValueUSD
+    }
+    
+}
+
+public struct WaterfallChartYAxis: Equatable {
+    
+    public let minValue: Double
+    public let maxValue: Double
+    public let zeroFractionFromTop: Double
+    
+    public static func make(from points: [BalancePnLPoint], fiatRate: Double) -> WaterfallChartYAxis {
+        var rawMin = 0.0
+        var rawMax = 0.0
+        for point in points {
+            let start = (point.startCumulativePnLUSD as NSDecimalNumber).doubleValue * fiatRate
+            let end = (point.cumulativePnLUSD as NSDecimalNumber).doubleValue * fiatRate
+            if start.isFinite {
+                rawMin = min(rawMin, start)
+                rawMax = max(rawMax, start)
+            }
+            if end.isFinite {
+                rawMin = min(rawMin, end)
+                rawMax = max(rawMax, end)
+            }
+        }
+        guard rawMin < rawMax else {
+            return WaterfallChartYAxis(minValue: -0.1, maxValue: 0.1, zeroFractionFromTop: 0.5)
+        }
+        let paddingRatio = 0.08
+        let minValue = rawMin < 0 ? rawMin * (1 + paddingRatio) : 0
+        let maxValue = rawMax > 0 ? rawMax * (1 + paddingRatio) : 0
+        let span = maxValue - minValue
+        let zeroFractionFromTop = span > 0 ? maxValue / span : 0.5
+        return WaterfallChartYAxis(
+            minValue: minValue,
+            maxValue: maxValue,
+            zeroFractionFromTop: zeroFractionFromTop,
+        )
+    }
+    
+    public func yFractionFromTop(for value: Double) -> Double {
+        let span = maxValue - minValue
+        guard span > 0, value.isFinite else {
+            return zeroFractionFromTop
+        }
+        return min(max((maxValue - value) / span, 0), 1)
+    }
+    
+}
+
 public struct WalletBalanceDetailData: Equatable {
     
     public let currentTotalUSD: Decimal
     public let todayChange: WalletBalanceChange?
     public let valuePoints: [BalanceHistoryPoint]
-    
-    // Periodic PnL against the previous sample. Without a lead-in the first sample is only a baseline and has no bar.
-    // A sample that follows a zero balance has no meaningful return and stays at zero.
-    public let pnlPoints: [BalanceHistoryPoint]
-    
+    public let pnlPoints: [BalancePnLPoint]
     public let categoryBreakdown: [WalletAssetCategorySummary]
     
     // Value of the sample right before the window, one full range before the latest bucket. Nil for `all`.
@@ -158,20 +255,14 @@ public struct WalletBalanceDetailData: Equatable {
         currentTotalUSD: Decimal,
         todayChange: WalletBalanceChange?,
         valuePoints: [BalanceHistoryPoint],
+        pnlPoints: [BalancePnLPoint],
         categoryBreakdown: [WalletAssetCategorySummary],
         leadInValueUSD: Decimal?,
     ) {
         self.currentTotalUSD = currentTotalUSD
         self.todayChange = todayChange
         self.valuePoints = valuePoints
-        let previousValues = (leadInValueUSD.map { [$0] } ?? []) + valuePoints.map(\.valueUSD)
-        let pnlSamples = leadInValueUSD == nil ? valuePoints.dropFirst() : valuePoints[...]
-        self.pnlPoints = zip(previousValues, pnlSamples).map { previous, point in
-            BalanceHistoryPoint(
-                timestampMilliseconds: point.timestampMilliseconds,
-                valueUSD: previous > 0 ? point.valueUSD - previous : 0,
-            )
-        }
+        self.pnlPoints = pnlPoints
         self.categoryBreakdown = categoryBreakdown
         self.leadInValueUSD = leadInValueUSD
     }
@@ -380,29 +471,37 @@ public enum WalletBalanceCalculator {
         return nil
     }
     
-    // Computes historical portfolio values from hourly UTXO deltas
-    // and historical asset prices without adjusting for deposits or withdrawals:
-    //   value(t_k) = sum_i amount_i(t_k) * price_i(t_k)
+    // Computes historical portfolio values (including transfers) and waterfall PnL (excluding net inflows):
+    //   value(t_k) = sum_a amount_a(t_k) * price_a(t_k)
+    //   netInflow(t_{k-1} -> t_k) = sum_a (amount_a(t_k) - amount_a(t_{k-1})) * price_a(t_k)
+    //   intervalPnL(t_{k-1} -> t_k) = (value(t_k) - value(t_{k-1})) - netInflow(t_{k-1} -> t_k)
+    //   cumPnL(t_i) = (value(t_i) - value(t_0)) - sum_{k=1..i} netInflow(t_{k-1} -> t_k)
     // An hourly delta covers transfers within [hour, hour + 1h), so a sample on the hour excludes that hour's delta.
-    public static func computeValueSeries(
+    // When `hasLeadIn` is true (1D/1W/1M/1Y), timestamps[0] is the t_{-1} baseline and bar 0 runs from 0 to intervalPnL[0].
+    // When `hasLeadIn` is false (ALL), leading zero values are trimmed and cumPnL[0] = 0 at the first positive sample.
+    public static func computeValueAndPnLSeries(
         assets: [AssetBalanceSeries],
         storedPricesByAsset: [String: [AssetPriceHistory]],
         timestamps: [Int64],
         endTime: Int64,
         trackedAssetIDs: Set<String>,
-        trimLeadingZeroValues: Bool,
-    ) -> [BalanceHistoryPoint] {
+        hasLeadIn: Bool,
+    ) -> BalanceHistorySeries {
+        let empty = BalanceHistorySeries(valuePoints: [], pnlPoints: [], leadInValueUSD: nil)
         guard !assets.isEmpty, timestamps.count >= 2 else {
-            return []
+            return empty
         }
         guard timestamps.last == endTime else {
-            return []
+            return empty
         }
         for i in 1..<timestamps.count where timestamps[i - 1] >= timestamps[i] {
-            return []
+            return empty
         }
         
+        let trimLeadingZeroValues = !hasLeadIn
         var values = Array(repeating: Decimal.zero, count: timestamps.count)
+        var intervalNetInflows = Array(repeating: Decimal.zero, count: timestamps.count)
+        var intervalPnLs = Array(repeating: Decimal.zero, count: timestamps.count)
         
         for asset in assets {
             let history: [(bucketAt: Int64, priceUSD: Decimal)] = (storedPricesByAsset[asset.assetID] ?? [])
@@ -423,6 +522,8 @@ public enum WalletBalanceCalculator {
             var deltaIndex = 0
             var runningAmount: Decimal = 0
             var priceIndex = 0
+            var previousAmount: Decimal = 0
+            var previousPrice: Decimal?
             
             for (index, time) in timestamps.enumerated() {
                 while deltaIndex < deltas.count, deltas[deltaIndex].bucketHour < time {
@@ -449,27 +550,155 @@ public enum WalletBalanceCalculator {
                     priceAtTime = livePrice
                 }
                 
-                if let currentPrice = priceAtTime, amountAtTime > 0 {
-                    values[index] += amountAtTime * currentPrice
+                let currentValue: Decimal = if let currentPrice = priceAtTime, amountAtTime > 0 {
+                    amountAtTime * currentPrice
+                } else {
+                    0
                 }
+                values[index] += currentValue
+                
+                if index > 0 {
+                    let previousValue: Decimal = if let prevPrice = previousPrice, previousAmount > 0 {
+                        previousAmount * prevPrice
+                    } else {
+                        0
+                    }
+                    if let prevPrice = previousPrice, let currentPrice = priceAtTime {
+                        let netInflow = (amountAtTime - previousAmount) * currentPrice
+                        let pnl = previousAmount * (currentPrice - prevPrice)
+                        intervalNetInflows[index] += netInflow
+                        intervalPnLs[index] += pnl
+                    } else {
+                        // Asset entered or exited price coverage; treat valuation jump as flow rather than PnL.
+                        intervalNetInflows[index] += currentValue - previousValue
+                    }
+                }
+                
+                previousAmount = amountAtTime
+                previousPrice = priceAtTime
             }
         }
         
-        let startIndex: Int
-        if trimLeadingZeroValues {
-            guard let firstPositiveIndex = values.firstIndex(where: { $0 > 0 }),
-                  values.count - firstPositiveIndex >= 2
-            else {
-                return []
+        if hasLeadIn {
+            let leadInValueUSD = values[0]
+            var valuePoints: [BalanceHistoryPoint] = []
+            var pnlPoints: [BalancePnLPoint] = []
+            valuePoints.reserveCapacity(timestamps.count - 1)
+            pnlPoints.reserveCapacity(timestamps.count - 1)
+            var runningCumPnL = Decimal.zero
+            var runningCostBasis = leadInValueUSD
+            for index in 1..<timestamps.count {
+                valuePoints.append(BalanceHistoryPoint(timestampMilliseconds: timestamps[index], valueUSD: values[index]))
+                let startCumPnL = runningCumPnL
+                let intervalPnL = intervalPnLs[index]
+                runningCumPnL += intervalPnL
+                if intervalNetInflows[index] > 0 {
+                    runningCostBasis += intervalNetInflows[index]
+                }
+                pnlPoints.append(
+                    BalancePnLPoint(
+                        timestampMilliseconds: timestamps[index],
+                        startCumulativePnLUSD: startCumPnL,
+                        cumulativePnLUSD: runningCumPnL,
+                        intervalPnLUSD: intervalPnL,
+                        cumulativeCostBasisUSD: runningCostBasis,
+                    )
+                )
             }
-            startIndex = firstPositiveIndex
-        } else {
-            startIndex = 0
+            return BalanceHistorySeries(
+                valuePoints: valuePoints,
+                pnlPoints: pnlPoints,
+                leadInValueUSD: leadInValueUSD,
+            )
         }
         
-        return (startIndex..<timestamps.count).map { index in
-            BalanceHistoryPoint(timestampMilliseconds: timestamps[index], valueUSD: values[index])
+        guard let firstPositiveIndex = values.firstIndex(where: { $0 > 0 }),
+              values.count - firstPositiveIndex >= 2
+        else {
+            return empty
         }
+        var valuePoints: [BalanceHistoryPoint] = []
+        var pnlPoints: [BalancePnLPoint] = []
+        let count = timestamps.count - firstPositiveIndex
+        valuePoints.reserveCapacity(count)
+        pnlPoints.reserveCapacity(count)
+        var runningCumPnL = Decimal.zero
+        var runningCostBasis = values[firstPositiveIndex]
+        valuePoints.append(BalanceHistoryPoint(timestampMilliseconds: timestamps[firstPositiveIndex], valueUSD: values[firstPositiveIndex]))
+        pnlPoints.append(
+            BalancePnLPoint(
+                timestampMilliseconds: timestamps[firstPositiveIndex],
+                startCumulativePnLUSD: 0,
+                cumulativePnLUSD: 0,
+                intervalPnLUSD: 0,
+                cumulativeCostBasisUSD: runningCostBasis,
+            )
+        )
+        for index in (firstPositiveIndex + 1)..<timestamps.count {
+            valuePoints.append(BalanceHistoryPoint(timestampMilliseconds: timestamps[index], valueUSD: values[index]))
+            let startCumPnL = runningCumPnL
+            let intervalPnL = intervalPnLs[index]
+            runningCumPnL += intervalPnL
+            if intervalNetInflows[index] > 0 {
+                runningCostBasis += intervalNetInflows[index]
+            }
+            pnlPoints.append(
+                BalancePnLPoint(
+                    timestampMilliseconds: timestamps[index],
+                    startCumulativePnLUSD: startCumPnL,
+                    cumulativePnLUSD: runningCumPnL,
+                    intervalPnLUSD: intervalPnL,
+                    cumulativeCostBasisUSD: runningCostBasis,
+                )
+            )
+        }
+        return BalanceHistorySeries(
+            valuePoints: valuePoints,
+            pnlPoints: pnlPoints,
+            leadInValueUSD: nil,
+        )
+    }
+    
+    public static func resampleSeries(
+        _ series: BalanceHistorySeries,
+        maxHistoricalBuckets: Int,
+    ) -> BalanceHistorySeries {
+        let effectiveHistoricalCount = series.valuePoints.count - 1
+        guard effectiveHistoricalCount > maxHistoricalBuckets,
+              maxHistoricalBuckets >= 2,
+              series.valuePoints.count == series.pnlPoints.count
+        else {
+            return series
+        }
+        var sampledIndices = (0..<maxHistoricalBuckets).map {
+            $0 * (effectiveHistoricalCount - 1) / (maxHistoricalBuckets - 1)
+        }
+        sampledIndices.append(series.valuePoints.count - 1)
+        let sampledValues = sampledIndices.map { series.valuePoints[$0] }
+        var sampledPnL: [BalancePnLPoint] = []
+        sampledPnL.reserveCapacity(sampledIndices.count)
+        for (position, sourceIndex) in sampledIndices.enumerated() {
+            let source = series.pnlPoints[sourceIndex]
+            let prevCum: Decimal = if position == 0 {
+                series.leadInValueUSD == nil ? source.cumulativePnLUSD : 0
+            } else {
+                series.pnlPoints[sampledIndices[position - 1]].cumulativePnLUSD
+            }
+            sampledPnL.append(
+                BalancePnLPoint(
+                    timestampMilliseconds: source.timestampMilliseconds,
+                    startCumulativePnLUSD: prevCum,
+                    cumulativePnLUSD: source.cumulativePnLUSD,
+                    intervalPnLUSD: source.cumulativePnLUSD - prevCum,
+                    cumulativeCostBasisUSD: source.cumulativeCostBasisUSD,
+                )
+            )
+        }
+        return BalanceHistorySeries(
+            valuePoints: sampledValues,
+            pnlPoints: sampledPnL,
+            leadInValueUSD: series.leadInValueUSD,
+        )
     }
     
     public static func accumulateOutputDeltas(

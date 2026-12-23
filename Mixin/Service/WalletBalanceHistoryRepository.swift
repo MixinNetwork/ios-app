@@ -220,26 +220,21 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         } else {
             assets = []
         }
-        let values: [BalanceHistoryPoint]
-        let leadInValue: Decimal?
-        let d1Values: [BalanceHistoryPoint]
-        let d1LeadInValue: Decimal?
+        let series: BalanceHistorySeries
+        let d1Series: BalanceHistorySeries
         if assets.isEmpty {
-            values = []
-            leadInValue = nil
-            d1Values = []
-            d1LeadInValue = nil
+            series = BalanceHistorySeries(valuePoints: [], pnlPoints: [], leadInValueUSD: nil)
+            d1Series = series
         } else {
-            (values, leadInValue) = computeLocalPrivacySeries(assets: assets, range: selectedRange)
+            series = computeLocalPrivacySeries(assets: assets, range: selectedRange)
             if selectedRange == .day {
-                d1Values = values
-                d1LeadInValue = leadInValue
+                d1Series = series
             } else {
-                (d1Values, d1LeadInValue) = computeLocalPrivacySeries(assets: assets, range: .day)
+                d1Series = computeLocalPrivacySeries(assets: assets, range: .day)
             }
         }
-        let todayChange = Self.localTodayChange(from: d1Values, leadInValue: d1LeadInValue)
-        let sparklineValues = Self.sparklineValues(from: values)
+        let todayChange = Self.localTodayChange(from: d1Series.valuePoints, leadInValue: d1Series.leadInValueUSD)
+        let sparklineValues = Self.sparklineValues(from: series.valuePoints)
         var canExpand = total > 0 || !sparklineValues.isEmpty
         if !canExpand && !assets.isEmpty {
             for range in BalanceHistoryRange.allCases.reversed() where range != selectedRange {
@@ -254,9 +249,10 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             WalletBalanceDetailData(
                 currentTotalUSD: total,
                 todayChange: todayChange,
-                valuePoints: values,
+                valuePoints: series.valuePoints,
+                pnlPoints: series.pnlPoints,
                 categoryBreakdown: categoryBreakdown,
-                leadInValueUSD: leadInValue,
+                leadInValueUSD: series.leadInValueUSD,
             )
         } else {
             nil
@@ -716,7 +712,8 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
     private func computeLocalPrivacySeries(
         assets: [AssetBalanceSeries],
         range: BalanceHistoryRange,
-    ) -> (valuePoints: [BalanceHistoryPoint], leadInValueUSD: Decimal?) {
+    ) -> BalanceHistorySeries {
+        let empty = BalanceHistorySeries(valuePoints: [], pnlPoints: [], leadInValueUSD: nil)
         let spec = spec(for: range)
         let now = Int64(floor(Date().timeIntervalSince1970 * Double(MSEC_PER_SEC)))
         let lastBucket = spec.lastBucket(now: now)
@@ -749,7 +746,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                         .map(\.assetID)
                 )
                 if syncedIDs.count < trackedAssetIDs.count {
-                    return ([], nil)
+                    return empty
                 }
             }
         } else if !trackedAssetIDs.isEmpty {
@@ -773,38 +770,30 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                       state.allSyncedTo > 0,
                       state.allSyncedFrom > 0
                 else {
-                    return ([], nil)
+                    return empty
                 }
                 if state.allSyncedFrom != windowStart {
                     let cachedBuckets = positiveBucketsByAssetID[assetID] ?? []
                     if !requiredBuckets.isSubset(of: cachedBuckets) {
-                        return ([], nil)
+                        return empty
                     }
                 }
             }
         }
         
         let fullTimestamps = gridBuckets.filter { $0 < now } + [now]
-        let fullValues = WalletBalanceCalculator.computeValueSeries(
+        let series = WalletBalanceCalculator.computeValueAndPnLSeries(
             assets: assets,
             storedPricesByAsset: Dictionary(grouping: prices, by: \.assetID),
             timestamps: fullTimestamps,
             endTime: now,
             trackedAssetIDs: Set(trackedAssetIDs),
-            trimLeadingZeroValues: !spec.pruneWindow,
+            hasLeadIn: spec.pruneWindow,
         )
         if spec.pruneWindow {
-            return (Array(fullValues.dropFirst()), fullValues.first?.valueUSD)
+            return series
         }
-        let effectiveHistoricalCount = fullValues.count - 1
-        if effectiveHistoricalCount > spec.maxBuckets,
-           spec.maxBuckets >= 2
-        {
-            var sampledIndices = Self.sampledIndices(count: effectiveHistoricalCount, limit: spec.maxBuckets)
-            sampledIndices.append(fullValues.count - 1)
-            return (sampledIndices.map { fullValues[$0] }, nil)
-        }
-        return (fullValues, nil)
+        return WalletBalanceCalculator.resampleSeries(series, maxHistoricalBuckets: spec.maxBuckets)
     }
     
     private func trackedPeakValueUSD(asset: AssetBalanceSeries, windowStart: Int64) -> Decimal? {

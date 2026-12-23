@@ -282,9 +282,8 @@ public final class WebSocketService {
             }
             switch result {
             case .success:
-                if isAppExtension {
-                    SendMessageService.shared.processMessages()
-                } else {
+                SendMessageService.shared.processMessages()
+                if !isAppExtension {
                     NotificationCenter.default.post(
                         onMainThread: Self.didSendListPendingMessageNotification,
                         object: self
@@ -379,6 +378,7 @@ extension WebSocketService: WebSocketConnectionDelegate {
         )
         switch error {
         case .none:
+            ReceiveMessageService.shared.beginStatusOffsetCatchUp()
             updateStatus(.connected)
             ReceiveMessageService.shared.processReceiveMessages()
             requestListPendingMessages()
@@ -427,7 +427,14 @@ extension WebSocketService: WebSocketConnectionDelegate {
         _ connection: WebSocketConnection,
         didReceiveData data: Data,
     ) {
-        guard let message = try? BlazeMessageFramer.decompressAndDecode(data: data) else {
+        let message: BlazeMessage
+        do {
+            message = try BlazeMessageFramer.decompressAndDecode(data: data)
+        } catch {
+            Logger.general.error(
+                category: "WebSocketService",
+                message: "Failed to decode incoming frame: \(error)",
+            )
             return
         }
         requestManager.resolve(with: message)

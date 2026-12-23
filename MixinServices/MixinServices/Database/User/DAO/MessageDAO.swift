@@ -29,6 +29,61 @@ public final class MessageDAO: UserDatabaseDAO {
     public static let didRedecryptMessageNotification = Notification.Name("one.mixin.services.did.redecrypt.msg")
     public static let messageMediaStatusDidUpdateNotification = Notification.Name("one.mixin.services.MessageDAO.MessageMediaStatusDidUpdate")
     
+    private final class PendingStatusCache {
+        
+        private let limit: Int
+        private let lock = NSLock()
+        private var statuses: [String: String] = [:]
+        private var insertionOrder: [String] = []
+        
+        init(limit: Int) {
+            self.limit = limit
+        }
+        
+        func store(status: String, for messageId: String) {
+            guard status == MessageStatus.SENT.rawValue
+                    || status == MessageStatus.DELIVERED.rawValue
+                    || status == MessageStatus.READ.rawValue
+            else {
+                return
+            }
+            lock.lock()
+            if let existing = statuses[messageId] {
+                if MessageStatus.getOrder(messageStatus: status) > MessageStatus.getOrder(messageStatus: existing) {
+                    statuses[messageId] = status
+                }
+            } else {
+                statuses[messageId] = status
+                insertionOrder.append(messageId)
+                while insertionOrder.count > limit {
+                    let oldest = insertionOrder.removeFirst()
+                    statuses.removeValue(forKey: oldest)
+                }
+            }
+            lock.unlock()
+        }
+        
+        func take(for messageId: String) -> String? {
+            lock.lock()
+            let status = statuses.removeValue(forKey: messageId)
+            if status != nil, let index = insertionOrder.firstIndex(of: messageId) {
+                insertionOrder.remove(at: index)
+            }
+            lock.unlock()
+            return status
+        }
+        
+        func removeAll() {
+            lock.lock()
+            statuses.removeAll()
+            insertionOrder.removeAll()
+            lock.unlock()
+        }
+        
+    }
+    
+    private let pendingStatusCache = PendingStatusCache(limit: 800)
+    
     static let sqlQueryLastUnreadMessageTime = """
         SELECT created_at FROM messages
         WHERE conversation_id = ? AND status = 'DELIVERED' AND user_id != ?
@@ -320,42 +375,65 @@ public final class MessageDAO: UserDatabaseDAO {
         UNUserNotificationCenter.current().removeNotifications(withIdentifiers: mentionMessageIds)
     }
     
+    internal func removePendingStatus(for messageId: String) {
+        _ = pendingStatusCache.take(for: messageId)
+    }
+    
+    internal func clearPendingStatusCache() {
+        pendingStatusCache.removeAll()
+    }
+    
     public func updateMessageStatus(messageId: String, status: String, from: String) {
-        guard let oldMessage: Message = db.select(where: Message.column(of: .messageId) == messageId) else {
+        guard status == MessageStatus.SENT.rawValue
+                || status == MessageStatus.DELIVERED.rawValue
+                || status == MessageStatus.READ.rawValue
+        else {
             return
         }
-        guard oldMessage.status != MessageStatus.FAILED.rawValue else {
-            let error = MixinServicesError.badMessageData(id: messageId, status: status, from: from)
-            reporter.report(error: error)
+        if let oldMessage: Message = db.select(where: Message.column(of: .messageId) == messageId),
+           oldMessage.status != MessageStatus.FAILED.rawValue,
+           MessageStatus.getOrder(messageStatus: status) <= MessageStatus.getOrder(messageStatus: oldMessage.status)
+        {
             return
-        }
-        guard MessageStatus.getOrder(messageStatus: status) > MessageStatus.getOrder(messageStatus: oldMessage.status) else {
-            return
-        }
-        
-        let conversationId = oldMessage.conversationId
-        
-        let completion: ((GRDB.Database) -> Void)?
-        if isAppExtension {
-            completion = nil
-        } else {
-            completion = { _ in
-                let status = MessageStatus(rawValue: status) ?? .UNKNOWN
-                let change = ConversationChange(conversationId: conversationId,
-                                                action: .updateMessageStatus(messageId: messageId, newStatus: status))
-                NotificationCenter.default.post(onMainThread: conversationDidChangeNotification, object: change)
-            }
         }
         
         db.write { db in
+            guard let oldMessage = try Message.filter(Message.column(of: .messageId) == messageId).fetchOne(db) else {
+                // ACK can arrive before synced messages finish decrypting and inserting into `messages`.
+                let existsInHistory = try MessageHistory
+                    .filter(MessageHistory.column(of: .messageId) == messageId)
+                    .fetchCount(db) > 0
+                if !existsInHistory {
+                    self.pendingStatusCache.store(status: status, for: messageId)
+                }
+                return
+            }
+            guard oldMessage.status != MessageStatus.FAILED.rawValue else {
+                if oldMessage.userId == myUserId {
+                    self.pendingStatusCache.store(status: status, for: messageId)
+                } else {
+                    let error = MixinServicesError.badMessageData(id: messageId, status: status, from: from)
+                    reporter.report(error: error)
+                }
+                return
+            }
+            guard MessageStatus.getOrder(messageStatus: status) > MessageStatus.getOrder(messageStatus: oldMessage.status) else {
+                return
+            }
             try Message
                 .filter(Message.column(of: .messageId) == messageId)
                 .updateAll(db, [Message.column(of: .status).set(to: status)])
-            if status == MessageStatus.SENT.rawValue {
+            if status == MessageStatus.SENT.rawValue || oldMessage.userId == myUserId {
                 try ExpiredMessageDAO.shared.updateExpireAt(for: messageId, database: db, postNotification: true)
             }
-            if let completion = completion {
-                db.afterNextTransaction(onCommit: completion)
+            if !isAppExtension {
+                let conversationId = oldMessage.conversationId
+                db.afterNextTransaction { _ in
+                    let status = MessageStatus(rawValue: status) ?? .UNKNOWN
+                    let change = ConversationChange(conversationId: conversationId,
+                                                    action: .updateMessageStatus(messageId: messageId, newStatus: status))
+                    NotificationCenter.default.post(onMainThread: conversationDidChangeNotification, object: change)
+                }
             }
         }
     }
@@ -650,6 +728,13 @@ public final class MessageDAO: UserDatabaseDAO {
         expireIn: Int64 = 0,
         completion: (() -> Void)? = nil
     ) throws {
+        var message = message
+        if message.status != MessageStatus.FAILED.rawValue,
+           let pendingStatus = pendingStatusCache.take(for: message.messageId),
+           MessageStatus.getOrder(messageStatus: pendingStatus) > MessageStatus.getOrder(messageStatus: message.status)
+        {
+            message.status = pendingStatus
+        }
         if message.category.hasPrefix("SIGNAL_") {
             try message.insert(database)
         } else {
@@ -661,7 +746,10 @@ public final class MessageDAO: UserDatabaseDAO {
                                                                       database: database)
         if expireIn != 0 && !message.category.hasPrefix("SYSTEM_") {
             let expireAt: Int64?
-            if message.status == MessageStatus.SENT.rawValue || message.status == MessageStatus.READ.rawValue {
+            let isOutgoingSentOrLater = message.userId == myUserId
+                && message.status != MessageStatus.SENDING.rawValue
+                && message.status != MessageStatus.FAILED.rawValue
+            if isOutgoingSentOrLater || message.status == MessageStatus.SENT.rawValue || message.status == MessageStatus.READ.rawValue {
                 expireAt = Int64(message.createdAt.toUTCDate().timeIntervalSince1970) + expireIn
             } else {
                 expireAt = nil
@@ -883,6 +971,7 @@ extension MessageDAO {
     
     private func updateRedecryptMessage(
         assignments: [ColumnAssignment],
+        status: String,
         mention: MessageMention? = nil,
         messageId: String,
         category: String,
@@ -895,9 +984,16 @@ extension MessageDAO {
         
         db.write { (db) in
             try mention?.save(db)
+            var resolvedStatus = status
+            if resolvedStatus != MessageStatus.FAILED.rawValue,
+               let pendingStatus = self.pendingStatusCache.take(for: messageId),
+               MessageStatus.getOrder(messageStatus: pendingStatus) > MessageStatus.getOrder(messageStatus: resolvedStatus)
+            {
+                resolvedStatus = pendingStatus
+            }
             let condition: SQLSpecificExpressible = Message.column(of: .messageId) == messageId
                 && Message.column(of: .category) != MessageCategory.MESSAGE_RECALL.rawValue
-            let changes = try Message.filter(condition).updateAll(db, assignments)
+            let changes = try Message.filter(condition).updateAll(db, assignments + [Message.column(of: .status).set(to: resolvedStatus)])
             if changes > 0 {
                 try MessageDAO.shared.updateUnseenMessageCount(database: db, conversationId: conversationId)
                 newMessage = try MessageItem.fetchOne(db, sql: MessageDAO.sqlQueryFullMessageById, arguments: [messageId], adapter: nil)
@@ -928,10 +1024,10 @@ extension MessageDAO {
         
     public func updateMessageContentAndStatus(content: String, status: String, mention: MessageMention?, messageId: String, category: String, conversationId: String, messageSource: String, silentNotification: Bool) {
         let assignments = [
-            Message.column(of: .content).set(to: content),
-            Message.column(of: .status).set(to: status)
+            Message.column(of: .content).set(to: content)
         ]
         updateRedecryptMessage(assignments: assignments,
+                               status: status,
                                mention: mention,
                                messageId: messageId,
                                category: category,
@@ -953,13 +1049,13 @@ extension MessageDAO {
             Message.column(of: .mediaDigest).set(to: mediaData.digest),
             Message.column(of: .mediaStatus).set(to: mediaStatus.rawValue),
             Message.column(of: .mediaWaveform).set(to: mediaData.waveform),
-            Message.column(of: .name).set(to: mediaData.name),
-            Message.column(of: .status).set(to: status)
+            Message.column(of: .name).set(to: mediaData.name)
         ]
         if let caption = mediaData.caption {
             assignments.append(Message.column(of: .caption).set(to: caption))
         }
         updateRedecryptMessage(assignments: assignments,
+                               status: status,
                                messageId: messageId,
                                category: category,
                                conversationId: conversationId,
@@ -973,10 +1069,10 @@ extension MessageDAO {
             Message.column(of: .mediaWidth).set(to: liveData.width),
             Message.column(of: .mediaHeight).set(to: liveData.height),
             Message.column(of: .mediaUrl).set(to: liveData.url),
-            Message.column(of: .thumbUrl).set(to: liveData.thumbUrl),
-            Message.column(of: .status).set(to: status)
+            Message.column(of: .thumbUrl).set(to: liveData.thumbUrl)
         ]
         updateRedecryptMessage(assignments: assignments,
+                               status: status,
                                messageId: messageId,
                                category: category,
                                conversationId: conversationId,
@@ -986,10 +1082,10 @@ extension MessageDAO {
     
     public func updateStickerMessage(stickerData: TransferStickerData, status: String, messageId: String, category: String, conversationId: String, messageSource: String, silentNotification: Bool) {
         let assignments = [
-            Message.column(of: .stickerId).set(to: stickerData.stickerId),
-            Message.column(of: .status).set(to: status),
+            Message.column(of: .stickerId).set(to: stickerData.stickerId)
         ]
         updateRedecryptMessage(assignments: assignments,
+                               status: status,
                                messageId: messageId,
                                category: category,
                                conversationId: conversationId,
@@ -999,10 +1095,10 @@ extension MessageDAO {
     
     public func updateContactMessage(transferData: TransferContactData, status: String, messageId: String, category: String, conversationId: String, messageSource: String, silentNotification: Bool) {
         let assignments = [
-            Message.column(of: .sharedUserId).set(to: transferData.userId),
-            Message.column(of: .status).set(to: status)
+            Message.column(of: .sharedUserId).set(to: transferData.userId)
         ]
         updateRedecryptMessage(assignments: assignments,
+                               status: status,
                                messageId: messageId,
                                category: category,
                                conversationId: conversationId,
@@ -1012,11 +1108,11 @@ extension MessageDAO {
     
     public func updateTranscriptMessage(children: [TranscriptMessage], status: String, mediaStatus: MediaStatus, content: String, messageId: String, category: String, conversationId: String, messageSource: String, silentNotification: Bool) {
         let assignments = [
-            Message.column(of: .status).set(to: status),
             Message.column(of: .content).set(to: content),
             Message.column(of: .mediaStatus).set(to: mediaStatus.rawValue)
         ]
         updateRedecryptMessage(assignments: assignments,
+                               status: status,
                                messageId: messageId,
                                category: category,
                                conversationId: conversationId,

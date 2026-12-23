@@ -19,6 +19,10 @@ public class ReceiveMessageService: MixinService {
 
     private let processDispatchQueue = DispatchQueue(label: "one.mixin.services.queue.receive.messages")
     private let receiveDispatchQueue = DispatchQueue(label: "one.mixin.services.queue.receive")
+    private let statusOffsetLock = NSLock()
+    private var statusOffsetSynced = false
+    private var statusOffsetCatchUpGeneration: UInt64 = 0
+    private var pendingLiveStatusOffset: Int64?
     
     let messageDispatchQueue = DispatchQueue(label: "one.mixin.services.queue.messages")
     var refreshRefreshOneTimePreKeys = [String: TimeInterval]()
@@ -45,6 +49,79 @@ public class ReceiveMessageService: MixinService {
     public var isProcessingMessagesInAppExtension: Bool {
         return isAppExtension && processOperationQueue.operationCount == 0
     }
+    
+    public var isStatusOffsetSynced: Bool {
+        statusOffsetLock.lock()
+        let synced = statusOffsetSynced
+        statusOffsetLock.unlock()
+        return synced
+    }
+    
+    public func currentStatusOffsetCatchUpGeneration() -> UInt64 {
+        statusOffsetLock.lock()
+        let generation = statusOffsetCatchUpGeneration
+        statusOffsetLock.unlock()
+        return generation
+    }
+    
+    public func advanceStatusOffsetFromRefresh(_ updatedAt: String) -> Int64? {
+        guard let nanoseconds = updatedAt.rfc3339NanoEpochNanoseconds() else {
+            return nil
+        }
+        statusOffsetLock.lock()
+        if nanoseconds > AppGroupUserDefaults.Crypto.Offset.status {
+            AppGroupUserDefaults.Crypto.Offset.status = nanoseconds
+        }
+        statusOffsetLock.unlock()
+        return nanoseconds
+    }
+    
+    public func finishStatusOffsetCatchUp(generation: UInt64) -> Bool {
+        statusOffsetLock.lock()
+        defer {
+            statusOffsetLock.unlock()
+        }
+        guard generation == statusOffsetCatchUpGeneration else {
+            return false
+        }
+        statusOffsetSynced = true
+        if let pending = pendingLiveStatusOffset {
+            if pending > AppGroupUserDefaults.Crypto.Offset.status {
+                AppGroupUserDefaults.Crypto.Offset.status = pending
+            }
+            pendingLiveStatusOffset = nil
+        }
+        return true
+    }
+    
+    internal func beginStatusOffsetCatchUp() {
+        guard !isAppExtension else {
+            return
+        }
+        statusOffsetLock.lock()
+        statusOffsetCatchUpGeneration &+= 1
+        statusOffsetSynced = false
+        pendingLiveStatusOffset = nil
+        statusOffsetLock.unlock()
+    }
+    
+    private func recordLiveStatusOffset(_ updatedAt: String) {
+        guard !isAppExtension else {
+            return
+        }
+        guard let nanoseconds = updatedAt.rfc3339NanoEpochNanoseconds() else {
+            return
+        }
+        statusOffsetLock.lock()
+        if statusOffsetSynced {
+            if nanoseconds > AppGroupUserDefaults.Crypto.Offset.status {
+                AppGroupUserDefaults.Crypto.Offset.status = nanoseconds
+            }
+        } else {
+            pendingLiveStatusOffset = max(pendingLiveStatusOffset ?? 0, nanoseconds)
+        }
+        statusOffsetLock.unlock()
+    }
 
     func receiveMessage(blazeMessage: BlazeMessage) {
         receiveDispatchQueue.async {
@@ -59,7 +136,7 @@ public class ReceiveMessageService: MixinService {
 
             if blazeMessage.action == BlazeMessageAction.acknowledgeMessageReceipt.rawValue {
                 MessageDAO.shared.updateMessageStatus(messageId: messageId, status: status, from: blazeMessage.action)
-                AppGroupUserDefaults.Crypto.Offset.status = blazeMessageData.updatedAt.toUTCDate().nanosecond()
+                self.recordLiveStatusOffset(blazeMessageData.updatedAt)
             } else if blazeMessage.action == BlazeMessageAction.createMessage.rawValue || blazeMessage.action == BlazeMessageAction.createCall.rawValue || blazeMessage.action == BlazeMessageAction.createKraken.rawValue {
                 if blazeMessageData.userId == myUserId && blazeMessageData.category.isEmpty {
                     MessageDAO.shared.updateMessageStatus(messageId: messageId, status: status, from: blazeMessage.action)

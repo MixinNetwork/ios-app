@@ -47,6 +47,8 @@ class ConversationDataSource {
     private var messageProcessingIsCancelled = false
     private var didInitializedData = false
     private var pendingPinningUpdateMessageId: String?
+    private var pendingStatusUpdates: [String: MessageStatus] = [:]
+    private var pendingStatusUpdateOrder: [String] = []
     
     var layoutSize: CGSize {
         Queue.main.autoSync {
@@ -195,6 +197,18 @@ class ConversationDataSource {
             prepareBeforeReload?()
             self.dates = dates
             self.viewModels = viewModels
+            if !self.pendingStatusUpdates.isEmpty {
+                for sectionModels in self.viewModels.values {
+                    for case let detailViewModel as DetailInfoMessageViewModel in sectionModels {
+                        let id = detailViewModel.message.messageId
+                        if let pendingStatus = self.removePendingStatusUpdate(for: id),
+                           MessageStatus.getOrder(messageStatus: pendingStatus.rawValue) > MessageStatus.getOrder(messageStatus: detailViewModel.status)
+                        {
+                            detailViewModel.status = pendingStatus.rawValue
+                        }
+                    }
+                }
+            }
             tableView.reloadData()
             self.didLoadEarliestMessage = didLoadEarliestMessage
             self.didLoadLatestMessage = didLoadLatestMessage
@@ -739,13 +753,42 @@ extension ConversationDataSource {
     }
     
     private func updateMessageStatus(messageId: String, status: MessageStatus) {
-        guard let indexPath = indexPath(where: { $0.messageId == messageId }), let viewModel = viewModel(for: indexPath) as? DetailInfoMessageViewModel else {
+        if let indexPath = indexPath(where: { $0.messageId == messageId }), let viewModel = viewModel(for: indexPath) as? DetailInfoMessageViewModel {
+            _ = removePendingStatusUpdate(for: messageId)
+            if MessageStatus.getOrder(messageStatus: status.rawValue) > MessageStatus.getOrder(messageStatus: viewModel.status) {
+                viewModel.status = status.rawValue
+                if let cell = tableView?.cellForRow(at: indexPath) as? DetailInfoMessageCell {
+                    cell.updateStatusImageView()
+                }
+            }
             return
         }
-        viewModel.status = status.rawValue
-        if let cell = tableView?.cellForRow(at: indexPath) as? DetailInfoMessageCell {
-            cell.updateStatusImageView()
+        storePendingStatusUpdate(status, for: messageId)
+    }
+    
+    private func storePendingStatusUpdate(_ status: MessageStatus, for messageId: String) {
+        if let existing = pendingStatusUpdates[messageId] {
+            if MessageStatus.getOrder(messageStatus: status.rawValue) > MessageStatus.getOrder(messageStatus: existing.rawValue) {
+                pendingStatusUpdates[messageId] = status
+            }
+        } else {
+            pendingStatusUpdates[messageId] = status
+            pendingStatusUpdateOrder.append(messageId)
+            while pendingStatusUpdateOrder.count > 200 {
+                let oldest = pendingStatusUpdateOrder.removeFirst()
+                pendingStatusUpdates.removeValue(forKey: oldest)
+            }
         }
+    }
+    
+    private func removePendingStatusUpdate(for messageId: String) -> MessageStatus? {
+        guard let status = pendingStatusUpdates.removeValue(forKey: messageId) else {
+            return nil
+        }
+        if let index = pendingStatusUpdateOrder.firstIndex(of: messageId) {
+            pendingStatusUpdateOrder.remove(at: index)
+        }
+        return status
     }
     
     private func updateMessageMentionStatus(messageId: String, status: MessageMentionStatus) {
@@ -980,6 +1023,12 @@ extension ConversationDataSource {
                     self.postNewMessageOutOfBoundsNotification(message: message)
                 }
                 return
+            }
+            if let pendingStatus = self.removePendingStatusUpdate(for: message.messageId),
+               let detailViewModel = viewModel as? DetailInfoMessageViewModel,
+               MessageStatus.getOrder(messageStatus: pendingStatus.rawValue) > MessageStatus.getOrder(messageStatus: detailViewModel.status)
+            {
+                detailViewModel.status = pendingStatus.rawValue
             }
             let lastIndexPathBeforeInsertion = self.lastIndexPath
             let existingSection = self.dates.firstIndex(of: date)

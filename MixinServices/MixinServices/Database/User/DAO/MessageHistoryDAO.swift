@@ -10,6 +10,7 @@ public final class MessageHistoryDAO: UserDatabaseDAO {
     }
     
     public func replaceMessageHistory(messageId: String) {
+        MessageDAO.shared.removePendingStatus(for: messageId)
         let history = MessageHistory(messageId: messageId)
         db.save(history)
     }

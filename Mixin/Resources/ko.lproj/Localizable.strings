@@ -785,7 +785,6 @@
 "help" = "도움말";
 "help_center" = "도움말 센터";
 "hidden_assets" = "숨겨진 자산";
-"hide" = "숨기기";
 "hide_asset" = "자산 숨기기";
 "high_24h" = "24시간 최고";
 "hint_address" = "지갑 주소, 거래소 주소를 입력하세요.";
@@ -2106,7 +2105,6 @@
 "wallet_category_safe" = "Mixin Safe";
 "wallet_category_watching" = "보기 전용";
 "wallet_enable_biometric_pay" = "활성화되면 %@을 사용하여 빠른 이체를 수행할 수 있습니다.";
-"wallet_hide_asset_confirmation" = "정말 %@을 숨기시겠습니까?";
 "wallet_home_add_wallet_banner_title" = "개인 키, 복구 문구 또는 보기 전용 주소로 지갑 추가";
 "wallet_home_buy_crypto" = "암호화폐 구매";
 "wallet_home_common_wallet_reason_1" = "모든 앱에 연결하고 DeFi 및 SocialFi를 즐겨보세요.";

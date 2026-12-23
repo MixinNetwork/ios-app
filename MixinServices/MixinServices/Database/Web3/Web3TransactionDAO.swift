@@ -301,14 +301,19 @@ extension Web3TransactionDAO {
         }
         
         var recipientConditions: [GRDB.SQL] = []
-        for address in filter.addresses {
-            let keyword = "%\(address.destination.sqlEscaped)%"
+        // The address book is shared with privacy wallets, so tagged addresses can still reach here.
+        // Web3 transactions have no memo/tag, so exclude tagged entries rather than matching by destination alone.
+        for address in filter.addresses where address.tag.isEmpty {
+            let keyword = "%\"\(address.destination.sqlEscaped)\"%"
             recipientConditions.append(
-                "txn.transaction_type = 'transfer_in' AND txn.senders LIKE \(keyword) ESCAPE '/'"
+                "txn.chain_id = \(address.chainId) AND txn.transaction_type = 'transfer_in' AND txn.senders LIKE \(keyword) ESCAPE '/'"
             )
             recipientConditions.append(
-                "txn.transaction_type = 'transfer_out' AND txn.receivers LIKE \(keyword) ESCAPE '/'"
+                "txn.chain_id = \(address.chainId) AND txn.transaction_type = 'transfer_out' AND txn.receivers LIKE \(keyword) ESCAPE '/'"
             )
+        }
+        if !filter.addresses.isEmpty && recipientConditions.isEmpty {
+            return []
         }
         if !recipientConditions.isEmpty {
             conditions.append("\(recipientConditions.joined(operator: .or))")

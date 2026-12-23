@@ -296,31 +296,6 @@ final class PrivacyWalletViewController: WalletViewController {
         dataSource.apply(snapshot, animatingDifferences: false)
     }
     
-    override func hideTokenAction(indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        let action = UIContextualAction(
-            style: .destructive,
-            title: R.string.localizable.hide()
-        ) { [weak self] (action, _, completionHandler) in
-            guard
-                let self,
-                let item = self.dataSource.itemIdentifier(for: indexPath),
-                case let .token(assetID) = item,
-                let token = self.tokens[assetID]
-            else {
-                return
-            }
-            let alert = UIAlertController(title: R.string.localizable.wallet_hide_asset_confirmation(token.symbol), message: nil, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
-            alert.addAction(UIAlertAction(title: R.string.localizable.hide(), style: .default, handler: { (_) in
-                self.hide(token: token)
-            }))
-            self.present(alert, animated: true, completion: nil)
-            completionHandler(true)
-        }
-        action.backgroundColor = R.color.theme()
-        return UISwipeActionsConfiguration(actions: [action])
-    }
-    
     override func viewAllTokens() {
         let tokens = MixinTokensViewController()
         navigationController?.pushViewController(tokens, animated: true)
@@ -887,26 +862,6 @@ final class PrivacyWalletViewController: WalletViewController {
             case .failure:
                 hud.set(style: .error, text: R.string.localizable.network_connection_lost())
                 hud.scheduleAutoHidden()
-            }
-        }
-    }
-    
-    private func hide(token: MixinTokenItem) {
-        DispatchQueue.global().async { [weak self] in
-            let extra = TokenExtra(
-                assetID: token.assetID,
-                kernelAssetID: token.kernelAssetID,
-                isHidden: true,
-                balance: token.balance,
-                updatedAt: Date().toUTCString()
-            )
-            TokenExtraDAO.shared.insertOrUpdateHidden(extra: extra)
-            DispatchQueue.main.async {
-                guard let self else {
-                    return
-                }
-                self.reloadData()
-                self.scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: false)
             }
         }
     }

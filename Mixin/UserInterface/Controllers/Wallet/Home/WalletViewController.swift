@@ -146,16 +146,12 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
                     return section
                 }
                 
-                func listSection(
-                    showFooter: Bool,
-                    trailingSwipeActionsConfigurationProvider: UICollectionLayoutListConfiguration.SwipeActionsConfigurationProvider?
-                ) -> NSCollectionLayoutSection {
+                func listSection(showFooter: Bool) -> NSCollectionLayoutSection {
                     let contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
                     
                     var config = UICollectionLayoutListConfiguration(appearance: .plain)
                     config.showsSeparators = false
                     config.backgroundColor = .clear
-                    config.trailingSwipeActionsConfigurationProvider = trailingSwipeActionsConfigurationProvider
                     config.headerMode = .supplementary
                     config.headerTopPadding = 0
                     
@@ -273,26 +269,13 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
                         return section
                     }
                 case .perpsPositions:
-                    return listSection(
-                        showFooter: self.hasMorePerpsPositions,
-                        trailingSwipeActionsConfigurationProvider: nil
-                    )
+                    return listSection(showFooter: self.hasMorePerpsPositions)
                 case .tokens:
-                    return listSection(
-                        showFooter: self.hasMoreTokens
-                    ) { [weak self] indexPath in
-                        self?.hideTokenAction(indexPath: indexPath)
-                    }
+                    return listSection(showFooter: self.hasMoreTokens)
                 case .collectibles:
-                    return listSection(
-                        showFooter: self.hasMoreCollectibles,
-                        trailingSwipeActionsConfigurationProvider: nil
-                    )
+                    return listSection(showFooter: self.hasMoreCollectibles)
                 case .transactions:
-                    return listSection(
-                        showFooter: self.hasMoreTransactions,
-                        trailingSwipeActionsConfigurationProvider: nil
-                    )
+                    return listSection(showFooter: self.hasMoreTransactions)
                 case .perpsTopMovers:
                     let itemSize = NSCollectionLayoutSize(
                         widthDimension: .estimated(76),
@@ -696,10 +679,6 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
     
     func reload(earnAccount: EarnAccount) {
         
-    }
-    
-    func hideTokenAction(indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        nil
     }
     
     func viewAllTokens() {

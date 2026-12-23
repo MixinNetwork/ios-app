@@ -1,8 +1,58 @@
-import Foundation
+import UIKit
 import MixinServices
 
 final class MarketIndicator {
     
+    struct Sentiment {
+        
+        enum Level {
+            case extremeFear
+            case fear
+            case neutral
+            case greed
+            case extremeGreed
+        }
+        
+        let value: Int
+        let level: Level
+        let title: String
+        let color: UIColor
+        
+        init?(rawValue: String) {
+            let value: Int
+            if let intValue = Int(rawValue) {
+                value = min(max(intValue, 0), 100)
+            } else {
+                return nil
+            }
+            self.value = value
+            switch value {
+            case 0...30:
+                self.level = .extremeFear
+                self.title = R.string.localizable.sentiment_extreme_fear()
+                self.color = UIColor(displayP3RgbValue: 0xDB4444)
+            case 31...45:
+                self.level = .fear
+                self.title = R.string.localizable.sentiment_fear()
+                self.color = UIColor(displayP3RgbValue: 0xE88D02)
+            case 46...55:
+                self.level = .neutral
+                self.title = R.string.localizable.sentiment_neutral()
+                self.color = UIColor(displayP3RgbValue: 0xEEBA00)
+            case 56...70:
+                self.level = .greed
+                self.title = R.string.localizable.sentiment_greed()
+                self.color = UIColor(displayP3RgbValue: 0x8ACC00)
+            default:
+                self.level = .extremeGreed
+                self.title = R.string.localizable.sentiment_extreme_greed()
+                self.color = UIColor(displayP3RgbValue: 0x15C983)
+            }
+        }
+        
+    }
+    
+    let sentiment: Sentiment?
     let marketCap: String
     let marketCapChange: String
     let marketCapColor: MarketColor
@@ -14,6 +64,7 @@ final class MarketIndicator {
     let otherPercentageString: String
     
     init(market: GlobalMarket) {
+        self.sentiment = Sentiment(rawValue: market.fearAndGreedIndex)
         self.marketCap = NamedLargeNumberFormatter.string(
             number: market.marketCap * Currency.current.decimalRate,
             currency: .current,

@@ -34,6 +34,9 @@ public final class ExpiredMessageDAO: UserDatabaseDAO {
     
     // In argument messages, key is message id, value is expire_at
     public func updateExpireAt(for messages: [String: Int64]) {
+        guard !messages.isEmpty else {
+            return
+        }
         db.write { db in
             for message in messages {
                 try updateExpireAt(for: message.key, database: db, expireAt: message.value, postNotification: false)

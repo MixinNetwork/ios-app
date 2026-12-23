@@ -2,8 +2,14 @@ import UIKit
 
 final class MarketIndicatorCell: UICollectionViewCell {
     
-    @IBOutlet weak var topView: UIView!
-    @IBOutlet weak var bottomView: UIView!
+    @IBOutlet weak var sentimentView: UIView!
+    @IBOutlet weak var statisticsView: UIView!
+    @IBOutlet weak var dominanceView: UIView!
+    
+    @IBOutlet weak var sentimentTitleLabel: UILabel!
+    @IBOutlet weak var sentimentLevelLabel: UILabel!
+    @IBOutlet weak var sentimentValueLabel: UILabel!
+    @IBOutlet weak var sentimentGaugeView: MarketSentimentGaugeView!
     
     @IBOutlet weak var marketCapTitleLabel: UILabel!
     @IBOutlet weak var marketCapContentLabel: UILabel!
@@ -26,15 +32,27 @@ final class MarketIndicatorCell: UICollectionViewCell {
     
     override func awakeFromNib() {
         super.awakeFromNib()
-        let borderColor = R.color.line()!.cgColor
-        topView.layer.borderColor = borderColor
-        topView.layer.borderWidth = 1
-        topView.layer.cornerRadius = 8
-        topView.layer.masksToBounds = true
-        bottomView.layer.borderColor = borderColor
-        bottomView.layer.borderWidth = 1
-        bottomView.layer.cornerRadius = 8
-        bottomView.layer.masksToBounds = true
+        sentimentView.layer.borderWidth = 1
+        sentimentView.layer.cornerRadius = 8
+        sentimentView.layer.masksToBounds = true
+        statisticsView.layer.borderWidth = 1
+        statisticsView.layer.cornerRadius = 8
+        statisticsView.layer.masksToBounds = true
+        dominanceView.layer.borderWidth = 1
+        dominanceView.layer.cornerRadius = 8
+        dominanceView.layer.masksToBounds = true
+        updateBorderColors()
+        
+        sentimentTitleLabel.setFont(
+            scaledFor: .systemFont(ofSize: 14),
+            adjustForContentSize: true
+        )
+        sentimentValueLabel.setFont(
+            scaledFor: .systemFont(ofSize: 14),
+            adjustForContentSize: true
+        )
+        sentimentTitleLabel.text = R.string.localizable.market_sentiment()
+        
         marketCapTitleLabel.setFont(
             scaledFor: .systemFont(ofSize: 14),
             adjustForContentSize: true
@@ -67,7 +85,23 @@ final class MarketIndicatorCell: UICollectionViewCell {
         }
     }
     
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            updateBorderColors()
+        }
+    }
+    
     func load(indicator: MarketIndicator) {
+        if let sentiment = indicator.sentiment {
+            sentimentView.isHidden = false
+            sentimentLevelLabel.text = sentiment.title
+            sentimentLevelLabel.textColor = sentiment.color
+            sentimentValueLabel.text = String(sentiment.value)
+            sentimentGaugeView.value = sentiment.value
+        } else {
+            sentimentView.isHidden = true
+        }
         marketCapContentLabel.text = indicator.marketCap
         marketCapChangeLabel.text = indicator.marketCapChange
         marketCapChangeLabel.marketColor = indicator.marketCapColor
@@ -80,6 +114,13 @@ final class MarketIndicatorCell: UICollectionViewCell {
         }
         btcPercentageContentLabel.text = indicator.btcPercentageString
         otherPercentageContentLabel.text = indicator.otherPercentageString
+    }
+    
+    private func updateBorderColors() {
+        let borderColor = R.color.line()!.resolvedColor(with: traitCollection).cgColor
+        sentimentView.layer.borderColor = borderColor
+        statisticsView.layer.borderColor = borderColor
+        dominanceView.layer.borderColor = borderColor
     }
     
 }

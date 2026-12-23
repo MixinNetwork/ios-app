@@ -135,6 +135,7 @@
 "all_conversations" = "すべてのチャットルーム";
 "all_dates" = "すべての日付";
 "all_invoices" = "すべての請求書";
+"all_networks" = "すべてのネットワーク";
 "all_signer_failure" = "すべてのノードが失敗しました";
 "all_time_high" = "過去最高値";
 "all_time_low" = "過去最安値";
@@ -784,7 +785,6 @@
 "help" = "ヘルプ";
 "help_center" = "ヘルプセンター";
 "hidden_assets" = "非表示資産";
-"hide" = "非表示";
 "hide_asset" = "資産を非表示にする";
 "high_24h" = "24 時間高";
 "hint_address" = "ウォレット アドレス、交換アドレスを入力します。";
@@ -882,6 +882,7 @@
 "last_1y" = "過去 1 年";
 "last_active_time" = "直近のアクティビティ%@";
 "last_backup_hint" = "最後に行ったバックアップ %@, 合計サイズ %@.";
+"last_used_at" = "最終使用: %@";
 "later" = "後で";
 "learn_how_to_trade_perps" = "永久先物の取引方法を学ぶ";
 "learn_more" = "こちら";
@@ -960,6 +961,7 @@
 "market_cap" = "時価総額";
 "market_change_short" = "騰落率";
 "market_display" = "市場表示";
+"market_sentiment" = "市場センチメント";
 "market_share_card_asset" = "🔥 %1$@ (%2$@)";
 "market_share_card_market_button" = "市場";
 "market_share_card_market_cap" = "📈 時価総額: %@";
@@ -1082,6 +1084,7 @@
 "network_connection_lost" = "ネットワークが切断されました。確認してから再度接続してください";
 "network_fee" = "ネットワーク料金";
 "network_type" = "ネットワークタイプ";
+"never" = "なし";
 "never_auto_download" = "しない";
 "new_chat" = "チャットを作成";
 "new_group" = "グループを作成";
@@ -1109,6 +1112,8 @@
 "no_orders" = "注文はありません";
 "no_position" = "ポジションがありません";
 "no_posts" = "投稿がありません";
+"no_records" = "記録がありません";
+"no_records_found" = "該当する記録が見つかりません";
 "no_results" = "結果なし";
 "no_stickers" = "スタンプはありません";
 "no_tag" = "タグなし";
@@ -1135,6 +1140,7 @@
 "now_an_addmin" = "%@は管理者です";
 "number_of_assets" = "%d アセット";
 "number_of_days" = "%d 日";
+"number_of_networks" = "%d ネットワーク";
 "number_of_opponents" = "%d の対戦相手";
 "number_of_recipients" = "%d 受信者";
 "number_of_words" = "%d 単語";
@@ -1689,6 +1695,11 @@
 "sending_success" = "送信成功";
 "sending_transfer_request" = "転送リクエストの送信";
 "sending_withdrawal_request" = "出金リクエストの送信";
+"sentiment_extreme_fear" = "極度の恐怖";
+"sentiment_extreme_greed" = "極度の強欲";
+"sentiment_fear" = "恐怖";
+"sentiment_greed" = "強欲";
+"sentiment_neutral" = "中立";
 "session_not_found" = "セッションが見つかりません";
 "set" = "設定";
 "set_amount" = "金額を設定";
@@ -2100,7 +2111,6 @@
 "wallet_category_safe" = "Mixin Safe";
 "wallet_category_watching" = "視聴中";
 "wallet_enable_biometric_pay" = "一度有効にすると%@を使ってスムーズに送金できます";
-"wallet_hide_asset_confirmation" = "%@を非表示にしますか?";
 "wallet_home_add_wallet_banner_title" = "秘密キー、フレーズ、または閲覧専用アドレスでウォレットを追加";
 "wallet_home_buy_crypto" = "仮想通貨を購入する";
 "wallet_home_common_wallet_reason_1" = "あらゆるアプリに接続して、DeFi と SocialFi をお楽しみください。";

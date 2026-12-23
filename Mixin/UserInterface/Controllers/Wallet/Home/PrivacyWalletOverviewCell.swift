@@ -324,7 +324,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         collapseConfig.baseForegroundColor = R.color.icon_tint_tertiary()
         collapseButton.configuration = collapseConfig
         collapseButton.transform = CGAffineTransform(rotationAngle: .pi)
-        collapseButton.accessibilityLabel = R.string.localizable.hide()
+        collapseButton.accessibilityLabel = R.string.localizable.close()
         collapseButton.addTarget(self, action: #selector(handleTapCollapseButton), for: .touchUpInside)
         
         let collapseRowContainer = UIView()

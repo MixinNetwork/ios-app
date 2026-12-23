@@ -695,6 +695,7 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
             Logger.web3.info(category: "EVMTransfer(Gasless)", message: "Will send tx")
             let sponsorTxID = try await RouteAPI.gaslessSubmit(transaction: signedTransaction)
             Logger.web3.info(category: "EVMTransfer(Gasless)", message: "Sponsor txid: \(sponsorTxID)")
+            payment.markAddressUsed()
             let now = Date().toUTCString()
             let rawTransaction: Web3RawTransaction = .gaslessSponsorTransaction(
                 sponsorTxID: sponsorTxID,
@@ -728,7 +729,7 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
     }
     
     override func respond(hash: String) async throws {
-        
+        payment.markAddressUsed()
     }
     
     override func reject() {

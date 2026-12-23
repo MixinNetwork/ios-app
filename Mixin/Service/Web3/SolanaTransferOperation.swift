@@ -566,7 +566,7 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
     }
     
     override func respond(signature: String, transactionHash: String?) async throws {
-        
+        payment.markAddressUsed()
     }
     
     override func reject() {

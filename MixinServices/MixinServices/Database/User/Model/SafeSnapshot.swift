@@ -294,9 +294,20 @@ extension SafeSnapshot {
                 isIncluded = isIncluded && users.contains(where: { $0.userId == snapshot.opponentID })
             }
             if !addresses.isEmpty {
-                isIncluded = isIncluded && addresses.contains(where: { address in
-                    snapshot.deposit?.sender == address.destination || snapshot.withdrawal?.receiver == address.destination
-                })
+                let endpoints = [snapshot.deposit?.sender, snapshot.withdrawal?.receiver]
+                let matchesAddress = endpoints.contains { endpoint in
+                    guard let endpoint, !endpoint.isEmpty else {
+                        return false
+                    }
+                    return addresses.contains { address in
+                        Address.MatchKey.matching(
+                            chainID: address.chainId,
+                            receiver: endpoint,
+                            in: [Address.MatchKey(address)],
+                        ) != nil
+                    }
+                }
+                isIncluded = isIncluded && matchesAddress
             }
             if let startDate {
                 isIncluded = isIncluded && snapshot.createdAt.toUTCDate() >= startDate

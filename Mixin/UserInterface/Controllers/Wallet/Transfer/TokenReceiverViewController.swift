@@ -33,7 +33,6 @@ class TokenReceiverViewController: KeyboardBasedLayoutViewController {
         self.tableView = tableView
         tableView.backgroundColor = R.color.background_secondary()
         tableView.separatorStyle = .none
-        tableView.tableHeaderView = headerView
         tableView.register(R.nib.sendingDestinationCell)
         tableView.estimatedRowHeight = 74
         tableView.rowHeight = UITableView.automaticDimension
@@ -81,6 +80,16 @@ class TokenReceiverViewController: KeyboardBasedLayoutViewController {
         
     }
     
+    func layoutTableHeaderView() {
+        let size = headerView.systemLayoutSizeFitting(
+            CGSize(width: tableView.bounds.width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        headerView.frame.size = size
+        tableView.tableHeaderView = headerView
+    }
+    
     func showError(description: String) {
         guard let trayView else {
             return
@@ -95,13 +104,7 @@ class TokenReceiverViewController: KeyboardBasedLayoutViewController {
 extension TokenReceiverViewController: AddressInfoInputHeaderView.Delegate {
     
     func addressInfoInputHeaderView(_ headerView: AddressInfoInputHeaderView, didUpdateContent content: String) {
-        let newHeaderSize = headerView.systemLayoutSizeFitting(
-            CGSize(width: headerView.bounds.width, height: UIView.layoutFittingExpandedSize.height),
-            withHorizontalFittingPriority: .required,
-            verticalFittingPriority: .fittingSizeLevel
-        )
-        headerView.frame.size.height = newHeaderSize.height
-        tableView.tableHeaderView = headerView
+        layoutTableHeaderView()
         if content.isEmpty {
             tableView.dataSource = self as? UITableViewDataSource
             tableView.contentInset.bottom = 0

@@ -7,7 +7,7 @@
 "acknowledgements" = "Acknowledgements";
 "add" = "Add";
 "add_a_note" = "Add a note";
-"add_address" = "Add address";
+"add_address" = "Add Address";
 "add_alert" = "Add Alert";
 "add_bot" = "Add Bot";
 "add_by_id_or_phone_number" = "Add by Mixin ID or phone number";
@@ -135,6 +135,7 @@
 "all_conversations" = "All Conversations";
 "all_dates" = "All Dates";
 "all_invoices" = "All Invoices";
+"all_networks" = "All Networks";
 "all_signer_failure" = "All node failed";
 "all_time_high" = "All Time High";
 "all_time_low" = "All Time Low";
@@ -784,7 +785,6 @@
 "help" = "Help";
 "help_center" = "Help Center";
 "hidden_assets" = "Hidden Assets";
-"hide" = "Hide";
 "hide_asset" = "Hide asset";
 "high_24h" = "24H HIGH";
 "hint_address" = "Enter a wallet address, exchange address.";
@@ -882,6 +882,7 @@
 "last_1y" = "Last 1Y";
 "last_active_time" = "Last active %@";
 "last_backup_hint" = "Last backup on %@, total size %@.";
+"last_used_at" = "Last Used: %@";
 "later" = "Later";
 "learn_how_to_trade_perps" = "Learn how to trade perpetual futures";
 "learn_more" = "Learn More";
@@ -960,6 +961,7 @@
 "market_cap" = "Market Cap";
 "market_change_short" = "Change";
 "market_display" = "Market Display";
+"market_sentiment" = "Market Sentiment";
 "market_share_card_asset" = "🔥 %1$@ (%2$@)";
 "market_share_card_market_button" = "Market";
 "market_share_card_market_cap" = "📈 Market Cap: %@";
@@ -1082,6 +1084,7 @@
 "network_connection_lost" = "The network connection was lost, please check your network and try again later";
 "network_fee" = "Network Fee";
 "network_type" = "Network Type";
+"never" = "Never";
 "never_auto_download" = "Never";
 "new_chat" = "New Chat";
 "new_group" = "New Group";
@@ -1109,6 +1112,8 @@
 "no_orders" = "NO ORDERS";
 "no_position" = "No Position";
 "no_posts" = "NO POSTS";
+"no_records" = "No records";
+"no_records_found" = "No records found";
 "no_results" = "NO RESULTS";
 "no_stickers" = "NO STICKERS";
 "no_tag" = "No Tag";
@@ -1135,6 +1140,7 @@
 "now_an_addmin" = "%@ now an admin";
 "number_of_assets" = "%d Assets";
 "number_of_days" = "%d Days";
+"number_of_networks" = "%d Networks";
 "number_of_opponents" = "%d Opponents";
 "number_of_recipients" = "%d Recipients";
 "number_of_words" = "%d words";
@@ -1689,6 +1695,11 @@
 "sending_success" = "Sending Success";
 "sending_transfer_request" = "Sending Transfer Request";
 "sending_withdrawal_request" = "Sending Withdrawal Request";
+"sentiment_extreme_fear" = "Extreme Fear";
+"sentiment_extreme_greed" = "Extreme Greed";
+"sentiment_fear" = "Fear";
+"sentiment_greed" = "Greed";
+"sentiment_neutral" = "Neutral";
 "session_not_found" = "Session not found";
 "set" = "Set";
 "set_amount" = "Set Amount";
@@ -2100,7 +2111,6 @@
 "wallet_category_safe" = "Safe";
 "wallet_category_watching" = "Watching";
 "wallet_enable_biometric_pay" = "Once enabled, %@ can be used to make quick transfers.";
-"wallet_hide_asset_confirmation" = "Are you sure you want to hide %@?";
 "wallet_home_add_wallet_banner_title" = "Add Wallets via Private Key, Phrase, or Watch Address";
 "wallet_home_buy_crypto" = "Buy Crypto";
 "wallet_home_common_wallet_reason_1" = "Connect to any app, enjoy DeFi & SocialFi.";

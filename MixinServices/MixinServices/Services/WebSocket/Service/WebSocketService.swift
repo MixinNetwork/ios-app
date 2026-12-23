@@ -343,7 +343,7 @@ extension WebSocketService {
             }
             self.updateStatus(.disconnected)
             
-            if ReachabilityManger.shared.isReachable {
+            if canProcessMessages, ReachabilityManger.shared.isReachable {
                 if -self.lastConnectionDate.timeIntervalSinceNow >= 2 {
                     self.connect()
                 } else {

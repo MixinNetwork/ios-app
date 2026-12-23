@@ -25,10 +25,18 @@ public final class RawTransactionDAO: UserDatabaseDAO {
     }
     
     public func signRawTransactions(requestIDs: any Sequence<String>) {
+        let ids = Array(requestIDs)
+        guard !ids.isEmpty else {
+            return
+        }
         db.write { db in
-            let ids = requestIDs.joined(separator: "','")
-            try db.execute(sql: "UPDATE raw_transactions SET state = ? WHERE request_id IN ('\(ids)')",
-                           arguments: [RawTransaction.State.signed.rawValue])
+            let query: GRDB.SQL = """
+            UPDATE raw_transactions
+            SET state = \(RawTransaction.State.signed.rawValue)
+            WHERE request_id IN \(ids)
+            """
+            let (sql, arguments) = try query.build(db)
+            try db.execute(sql: sql, arguments: arguments)
         }
     }
     

@@ -14,6 +14,7 @@ public class MixinService {
     public static let willRecallMessageNotification = Notification.Name(rawValue: "one.mixin.services.will.recall.msg")
     public static let messageReadStatusDidChangeNotification = Notification.Name(rawValue: "one.mixin.services.msg.read.did.change")
     public static let clockSkewDetectedNotification = Notification.Name(rawValue: "one.mixin.services.clock.skew.detected")
+    public static let requiresUpdateNotification = Notification.Name(rawValue: "one.mixin.services.requires.update")
     
     public static var callMessageCoordinator: CallMessageCoordinator!
 

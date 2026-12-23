@@ -38,7 +38,12 @@ final class UpdateViewController: UIViewController {
     }
     
     @IBAction func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: ["source": "update"])
+        let customerService = CustomerServiceViewController(
+            context: nil,
+            presentLoginLogsOnLongPressingTitle: true,
+            reportingTags: ["source": "update"]
+        )
+        present(customerService, animated: true)
     }
     
 }

@@ -223,19 +223,22 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         let values: [BalanceHistoryPoint]
         let leadInValue: Decimal?
         let d1Values: [BalanceHistoryPoint]
+        let d1LeadInValue: Decimal?
         if assets.isEmpty {
             values = []
             leadInValue = nil
             d1Values = []
+            d1LeadInValue = nil
         } else {
             (values, leadInValue) = computeLocalPrivacySeries(assets: assets, range: selectedRange)
             if selectedRange == .day {
                 d1Values = values
+                d1LeadInValue = leadInValue
             } else {
-                d1Values = computeLocalPrivacySeries(assets: assets, range: .day).valuePoints
+                (d1Values, d1LeadInValue) = computeLocalPrivacySeries(assets: assets, range: .day)
             }
         }
-        let todayChange = Self.utcTodayChange(from: d1Values)
+        let todayChange = Self.localTodayChange(from: d1Values, leadInValue: d1LeadInValue)
         let sparklineValues = Self.sparklineValues(from: values)
         var canExpand = total > 0 || !sparklineValues.isEmpty
         if !canExpand && !assets.isEmpty {
@@ -539,15 +542,29 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         }
     }
     
-    private static func utcTodayChange(from valuePoints: [BalanceHistoryPoint]) -> WalletBalanceChange? {
-        guard valuePoints.count >= 2, let end = valuePoints.last else {
+    private static func localTodayChange(
+        from valuePoints: [BalanceHistoryPoint],
+        leadInValue: Decimal?,
+    ) -> WalletBalanceChange? {
+        guard valuePoints.count >= 2, let first = valuePoints.first, let end = valuePoints.last else {
             return nil
         }
-        let utcDayStart = WalletBalanceCalculator.floorToBucket(
-            end.timestampMilliseconds,
-            bucketMilliseconds: WalletBalanceCalculator.dayMilliseconds,
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let endDate = Date(timeIntervalSince1970: TimeInterval(end.timestampMilliseconds) / 1000)
+        let localDayStart = calendar.startOfDay(for: endDate)
+        let startBucket = WalletBalanceCalculator.floorToBucket(
+            Int64(localDayStart.timeIntervalSince1970 * 1000),
+            bucketMilliseconds: WalletBalanceCalculator.hourMilliseconds,
         )
-        guard let start = valuePoints.first(where: { $0.timestampMilliseconds == utcDayStart })?.valueUSD else {
+        let startValue: Decimal?
+        // Local midnight in fractional-hour time zones can fall in the bucket just before the 1D window.
+        if startBucket == first.timestampMilliseconds - WalletBalanceCalculator.hourMilliseconds {
+            startValue = leadInValue
+        } else {
+            startValue = valuePoints.first(where: { $0.timestampMilliseconds == startBucket })?.valueUSD
+        }
+        guard let start = startValue else {
             return nil
         }
         return WalletBalanceCalculator.balanceChangeWithPercentage(

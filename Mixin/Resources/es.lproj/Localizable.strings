@@ -1880,7 +1880,7 @@
 "to" = "A";
 "today" = "Hoy";
 "today_pnl" = "PnL de hoy";
-"today_pnl_desc" = "Cambio en el valor de tus activos en comparación con las 00:00 (UTC+0) de hoy, incluidas las transferencias entrantes y salientes.\n\nNota: la Cuenta de efectivo, la Cuenta Earn, las Posiciones y los Coleccionables no están incluidos en el PnL de hoy.";
+"today_pnl_desc" = "Cambio en el valor de tus activos en comparación con las 00:00 de hoy en tu zona horaria local, incluidas las transferencias entrantes y salientes.\n\nNota: la Cuenta de efectivo, la Cuenta Earn, las Posiciones y los Coleccionables no están incluidos en el PnL de hoy.";
 "token" = "Ficha";
 "top_count" = "Mejor %d";
 "top_gainers" = "Principales ganadores";

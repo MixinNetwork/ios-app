@@ -41,6 +41,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         )
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(handleRequiresUpdate),
+            name: MixinService.requiresUpdateNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(handlePendingEventsIfNeeded),
             name: HomeContainerViewController.viewDidAppearNotification,
             object: nil
@@ -316,7 +322,11 @@ extension SceneDelegate {
             return
         }
         tearDownGalleryWindow()
-        if let account = LoginManager.shared.account {
+        if AppGroupUserDefaults.isUpdateRequired {
+            mainWindow.rootViewController = GeneralAppearanceNavigationController(
+                rootViewController: UpdateViewController()
+            )
+        } else if let account = LoginManager.shared.account {
             mainWindow.rootViewController = CheckSessionEnvironmentViewController(localAccount: account)
             if ContactsManager.shared.authorization == .authorized && AppGroupUserDefaults.User.autoUploadsContacts {
                 DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: {
@@ -364,6 +374,22 @@ extension SceneDelegate {
             mainWindow.rootViewController = CheckSessionEnvironmentViewController(localAccount: account)
         } else {
             mainWindow.rootViewController = LoginNavigationController()
+        }
+    }
+    
+    @objc private func handleRequiresUpdate() {
+        guard let mainWindow else {
+            return
+        }
+        tearDownGalleryWindow()
+        if let navigation = mainWindow.rootViewController as? UINavigationController,
+           navigation.viewControllers.first is UpdateViewController
+        {
+            // Do nothing, it's fatal until app updated
+        } else {
+            mainWindow.rootViewController = GeneralAppearanceNavigationController(
+                rootViewController: UpdateViewController()
+            )
         }
     }
     

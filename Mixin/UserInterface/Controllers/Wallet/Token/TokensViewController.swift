@@ -43,9 +43,6 @@ class TokensViewController: UIViewController {
                     var config = UICollectionLayoutListConfiguration(appearance: .plain)
                     config.showsSeparators = false
                     config.backgroundColor = .clear
-                    config.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
-                        self?.hideTokenAction(indexPath: indexPath)
-                    }
                     config.headerMode = .none
                     config.footerMode = .none
                     config.headerTopPadding = 0
@@ -95,10 +92,6 @@ class TokensViewController: UIViewController {
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         updateCollectionViewInsets()
-    }
-    
-    func hideTokenAction(indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        nil
     }
     
     private func updateCollectionViewInsets() {

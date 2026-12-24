@@ -49,6 +49,8 @@ final class TransactionCell: UICollectionViewCell {
     }
     
     func load(transaction: Web3Transaction, symbols: [String: String]) {
+        progressLayer?.isHidden = true
+        inscriptionIconView?.isHidden = true
         switch transaction.transactionType.knownCase {
         case .transferIn:
             iconView.image = R.image.wallet.snapshot_deposit()

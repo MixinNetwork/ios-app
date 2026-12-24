@@ -50,6 +50,18 @@ open class MixinAPI {
     
     public static let userAgent = "Mixin/\(Bundle.main.shortVersionString) (iOS \(UIDevice.current.systemVersion); \(Device.current.machineName); \(Locale.current.languageCode ?? "")-\(Locale.current.regionCode ?? ""))"
     
+    public static func handleRequiresUpdate() {
+        guard !AppGroupUserDefaults.isUpdateRequired else {
+            return
+        }
+        AppGroupUserDefaults.requiresUpdateVersion = Bundle.main.shortVersionString
+        session.cancelAllRequests()
+        WebSocketService.shared.disconnect()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: MixinService.requiresUpdateNotification, object: self)
+        }
+    }
+    
 }
 
 extension MixinAPI {
@@ -242,6 +254,9 @@ extension MixinAPI {
         makeRequest: @escaping (Alamofire.Session, AccessTokenInterceptor) -> DataRequest,
         debugDescription: String
     ) -> MixinAPI.Result<Response> {
+        guard !AppGroupUserDefaults.isUpdateRequired else {
+            return .failure(.response(.requiresUpdate))
+        }
         let semaphore = DispatchSemaphore(value: 0)
         var result: MixinAPI.Result<Response> = .failure(.foundNilResult)
         
@@ -268,6 +283,12 @@ extension MixinAPI {
         queue: DispatchQueue = .main,
         completion: @escaping (MixinAPI.Result<Response>) -> Void
     ) -> Request? {
+        guard !AppGroupUserDefaults.isUpdateRequired else {
+            queue.async {
+                completion(.failure(.response(.requiresUpdate)))
+            }
+            return nil
+        }
         guard options.contains(.authIndependent) || LoginManager.shared.isLoggedIn else {
             return nil
         }
@@ -363,6 +384,9 @@ extension MixinAPI {
                             switch error {
                             case .unauthorized:
                                 handleDeauthorization(requestID: requestId, response: response.response)
+                            case .requiresUpdate:
+                                handleRequiresUpdate()
+                                completion(.failure(.response(error)))
                             default:
                                 Logger.general.error(category: "MixinAPI", message: "Request with path: \(path), id: \(requestId), failed with error: \(error)")
                                 completion(.failure(.response(error)))
@@ -384,6 +408,9 @@ extension MixinAPI {
                                 completion(.success(data))
                             } else if case .some(.unauthorized) = responseObject.error {
                                 handleDeauthorization(requestID: requestId, response: response.response)
+                            } else if case .some(.requiresUpdate) = responseObject.error {
+                                handleRequiresUpdate()
+                                completion(.failure(.response(.requiresUpdate)))
                             } else if let error = responseObject.error {
                                 Logger.general.error(category: "MixinAPI", message: "Request with path: \(path), id: \(requestId), failed with error: \(error)")
                                 completion(.failure(.response(error)))

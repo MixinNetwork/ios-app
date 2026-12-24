@@ -713,20 +713,27 @@ final class WalletPnLBarChartView: UIView {
         let plotMaxY = plotMinY + plotHeight
         let zeroY = plotMinY + CGFloat(axis.zeroFractionFromTop) * plotHeight
         
-        // One denominator for every tick, so bar heights stay proportional. Ticks are ratios: 1.00 means 100%.
-        let fiatCostBasis = ((points.last?.cumulativeCostBasisUSD ?? 0) as NSDecimalNumber).doubleValue * fiatRate
-        let ratioScale = fiatCostBasis > 0 ? 1 / fiatCostBasis : 0
         let posixLocale = Locale(identifier: "en_US_POSIX")
         
+        // Ticks are cumulative PnL amounts in the current fiat currency.
         func tickText(_ value: Double) -> String {
-            let ratio = value * ratioScale
-            return if ratio == 0 {
-                "0.00"
-            } else if abs(ratio) < 0.01 {
-                ratio > 0 ? "<0.01" : "<-0.01"
-            } else {
-                String(format: "%.2f", locale: posixLocale, ratio)
+            let magnitude = abs(value)
+            if magnitude == 0 {
+                return "0.00"
+            } else if magnitude < 0.01 {
+                return value > 0 ? "<0.01" : "<-0.01"
             }
+            // Thresholds account for rounding, so 999.996 becomes 1.00K instead of 1000.00
+            let (divisor, suffix): (Double, String) = if magnitude >= 999_995_000 {
+                (1_000_000_000, "B")
+            } else if magnitude >= 999_995 {
+                (1_000_000, "M")
+            } else if magnitude >= 999.995 {
+                (1_000, "K")
+            } else {
+                (1, "")
+            }
+            return String(format: "%.2f", locale: posixLocale, value / divisor) + suffix
         }
         
         struct TickItem {

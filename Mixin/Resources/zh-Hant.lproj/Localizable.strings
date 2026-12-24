@@ -877,9 +877,6 @@
 "large_amount_confirmation" = "大額轉賬確認";
 "large_amount_confirmation_with_symbol" = "大額轉賬確認（%@）";
 "large_amount_reminder" = "本次轉賬 %1$@ 的價值高達 %2$@，請注意金額是否正確。";
-"last_1m" = "最近 1 個月";
-"last_1w" = "最近 1 週";
-"last_1y" = "最近 1 年";
 "last_active_time" = "最後登入於 %@";
 "last_backup_hint" = "上次備份是 %@，佔用空間 %@。";
 "last_used_at" = "最後使用：%@";

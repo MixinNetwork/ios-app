@@ -877,9 +877,6 @@
 "large_amount_confirmation" = "送金時に通知を行う金額の設定";
 "large_amount_confirmation_with_symbol" = "送金時に通知を行う金額の設定（%@）";
 "large_amount_reminder" = "The value of this transfer of %1$@ is up to %2$@.金額が正しいことを確認してください。";
-"last_1m" = "過去 1 か月";
-"last_1w" = "過去 1 週間";
-"last_1y" = "過去 1 年";
 "last_active_time" = "直近のアクティビティ%@";
 "last_backup_hint" = "最後に行ったバックアップ %@, 合計サイズ %@.";
 "last_used_at" = "最終使用: %@";

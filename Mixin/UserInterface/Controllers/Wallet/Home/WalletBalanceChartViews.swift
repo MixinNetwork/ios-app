@@ -190,6 +190,7 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
     private weak var hostView: UIView?
     private weak var panRecognizer: UIPanGestureRecognizer?
     private weak var longPressRecognizer: UILongPressGestureRecognizer?
+    private weak var activeRecognizer: UIGestureRecognizer?
     private weak var scrubTimeLabel: UILabel?
     
     private var pointCount = 0
@@ -259,6 +260,7 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
     }
     
     func resetHighlight() {
+        activeRecognizer = nil
         guard highlightedIndex != nil else {
             return
         }
@@ -318,30 +320,23 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
     
     @objc private func handleScrubGesture(_ recognizer: UIGestureRecognizer) {
         switch recognizer.state {
-        case .began, .changed:
-            if recognizer.state == .began {
-                feedbackGenerator.prepare()
-            }
-            guard let hostView, pointCount > 0, plotFrame.width > 0 else {
+        case .began:
+            guard activeRecognizer == nil || activeRecognizer === recognizer else {
                 return
             }
-            let x = recognizer.location(in: hostView).x
-            let nextIndex: Int
-            if pointCount == 1 {
-                nextIndex = 0
-            } else if usesSlotMapping {
-                let fraction = (x - plotFrame.minX) / plotFrame.width
-                nextIndex = min(max(Int(floor(fraction * CGFloat(pointCount))), 0), pointCount - 1)
-            } else {
-                let fraction = (x - plotFrame.minX) / plotFrame.width
-                nextIndex = min(max(Int(round(fraction * CGFloat(pointCount - 1))), 0), pointCount - 1)
+            activeRecognizer = recognizer
+            feedbackGenerator.prepare()
+            updateHighlight(for: recognizer)
+        case .changed:
+            guard activeRecognizer === recognizer else {
+                return
             }
-            if highlightedIndex != nextIndex {
-                highlightedIndex = nextIndex
-                feedbackGenerator.selectionChanged()
-                onHighlightIndexChanged(nextIndex)
-            }
+            updateHighlight(for: recognizer)
         case .ended, .cancelled, .failed:
+            guard activeRecognizer === recognizer else {
+                return
+            }
+            activeRecognizer = nil
             if highlightedIndex != nil {
                 highlightedIndex = nil
                 onHighlightIndexChanged(nil)
@@ -350,6 +345,28 @@ private final class BalanceChartScrubController: NSObject, UIGestureRecognizerDe
             break
         @unknown default:
             break
+        }
+    }
+    
+    private func updateHighlight(for recognizer: UIGestureRecognizer) {
+        guard let hostView, pointCount > 0, plotFrame.width > 0 else {
+            return
+        }
+        let x = recognizer.location(in: hostView).x
+        let nextIndex: Int
+        if pointCount == 1 {
+            nextIndex = 0
+        } else if usesSlotMapping {
+            let fraction = (x - plotFrame.minX) / plotFrame.width
+            nextIndex = min(max(Int(floor(fraction * CGFloat(pointCount))), 0), pointCount - 1)
+        } else {
+            let fraction = (x - plotFrame.minX) / plotFrame.width
+            nextIndex = min(max(Int(round(fraction * CGFloat(pointCount - 1))), 0), pointCount - 1)
+        }
+        if highlightedIndex != nextIndex {
+            highlightedIndex = nextIndex
+            feedbackGenerator.selectionChanged()
+            onHighlightIndexChanged(nextIndex)
         }
     }
     
@@ -654,6 +671,27 @@ final class WalletPnLBarChartView: UIView {
         }
     }
     
+    // Ticks are cumulative PnL amounts in the current fiat currency.
+    static func formattedTickValue(_ value: Double) -> String {
+        let magnitude = abs(value)
+        if magnitude == 0 {
+            return "0.00"
+        } else if magnitude < 0.01 {
+            return value > 0 ? "<0.01" : ">-0.01"
+        }
+        // Thresholds account for rounding, so 999.996 becomes 1.00K instead of 1000.00
+        let (divisor, suffix): (Double, String) = if magnitude >= 999_995_000 {
+            (1_000_000_000, "B")
+        } else if magnitude >= 999_995 {
+            (1_000_000, "M")
+        } else if magnitude >= 999.995 {
+            (1_000, "K")
+        } else {
+            (1, "")
+        }
+        return String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), value / divisor) + suffix
+    }
+    
     func update(
         points: [BalancePnLPoint],
         range: BalanceHistoryRange,
@@ -713,29 +751,6 @@ final class WalletPnLBarChartView: UIView {
         let plotMaxY = plotMinY + plotHeight
         let zeroY = plotMinY + CGFloat(axis.zeroFractionFromTop) * plotHeight
         
-        let posixLocale = Locale(identifier: "en_US_POSIX")
-        
-        // Ticks are cumulative PnL amounts in the current fiat currency.
-        func tickText(_ value: Double) -> String {
-            let magnitude = abs(value)
-            if magnitude == 0 {
-                return "0.00"
-            } else if magnitude < 0.01 {
-                return value > 0 ? "<0.01" : "<-0.01"
-            }
-            // Thresholds account for rounding, so 999.996 becomes 1.00K instead of 1000.00
-            let (divisor, suffix): (Double, String) = if magnitude >= 999_995_000 {
-                (1_000_000_000, "B")
-            } else if magnitude >= 999_995 {
-                (1_000_000, "M")
-            } else if magnitude >= 999.995 {
-                (1_000, "K")
-            } else {
-                (1, "")
-            }
-            return String(format: "%.2f", locale: posixLocale, value / divisor) + suffix
-        }
-        
         struct TickItem {
             
             let y: CGFloat
@@ -760,7 +775,7 @@ final class WalletPnLBarChartView: UIView {
             ticks.append(
                 TickItem(
                     y: plotMinY,
-                    text: tickText(axis.maxValue),
+                    text: Self.formattedTickValue(axis.maxValue),
                     isZero: false,
                     labelY: min(plotMinY - labelHeight / 2, zeroLabelY - labelHeight),
                 )
@@ -770,7 +785,7 @@ final class WalletPnLBarChartView: UIView {
             ticks.append(
                 TickItem(
                     y: plotMaxY,
-                    text: tickText(axis.minValue),
+                    text: Self.formattedTickValue(axis.minValue),
                     isZero: false,
                     labelY: max(bottomLabelY, zeroLabelY + labelHeight),
                 )

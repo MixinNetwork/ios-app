@@ -14,7 +14,7 @@ final class MixinTokensViewController: TokensViewController {
     private var pendingDepositObserver: PrivacyWalletPendingDepositObserver?
     private var balanceChartState = PrivacyWalletOverviewCell.BalanceChartState(
         canExpand: false,
-        isExpanded: false,
+        isExpanded: AppGroupUserDefaults.Wallet.isBalanceChartExpanded,
         selectedRange: WalletBalanceHistoryRepository.shared.selectedRange(
             for: LoginManager.shared.account?.userID ?? ""
         ),
@@ -25,6 +25,9 @@ final class MixinTokensViewController: TokensViewController {
         detailData: nil,
         showsCategoryBreakdown: false,
     )
+    private var isScrubbingBalanceChart = false
+    private var needsReloadAfterScrub = false
+    private var needsOverviewRefreshAfterScrub = false
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -129,8 +132,19 @@ final class MixinTokensViewController: TokensViewController {
         pendingDepositObserver?.reloadPendingDeposits()
     }
     
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        isScrubbingBalanceChart = false
+        needsReloadAfterScrub = false
+        needsOverviewRefreshAfterScrub = false
+    }
+    
     @objc private func reloadData() {
-        let isExpanded = balanceChartState.isExpanded
+        if isScrubbingBalanceChart {
+            needsReloadAfterScrub = true
+            return
+        }
+        let isExpanded = AppGroupUserDefaults.Wallet.isBalanceChartExpanded
         let selectedRange = balanceChartState.selectedRange
         dataLoadingQueue.async { [weak self] in
             let chartSnapshot = self?.fetchBalanceChartSnapshot(
@@ -163,6 +177,10 @@ final class MixinTokensViewController: TokensViewController {
             }
             DispatchQueue.main.async {
                 guard let self else {
+                    return
+                }
+                if self.isScrubbingBalanceChart {
+                    self.needsReloadAfterScrub = true
                     return
                 }
                 self.sections = sections
@@ -199,7 +217,7 @@ final class MixinTokensViewController: TokensViewController {
             balanceChartState.isChartLoading = false
         }
         if didUpdate {
-            let isExpanded = balanceChartState.isExpanded
+            let isExpanded = AppGroupUserDefaults.Wallet.isBalanceChartExpanded
             let selectedRange = balanceChartState.selectedRange
             guard finishedRange == selectedRange || finishedRange == .day || !balanceChartState.canExpand else {
                 return
@@ -283,8 +301,14 @@ final class MixinTokensViewController: TokensViewController {
             balanceChartState.isChartLoading = false
             balanceChartState.sparklineValues = []
             balanceChartState.detailData = nil
-        } else if balanceChartState.selectedRange == selectedRange, let detailData = chartSnapshot.detailData {
-            balanceChartState.detailData = detailData
+        } else {
+            balanceChartState.isExpanded = AppGroupUserDefaults.Wallet.isBalanceChartExpanded
+            if !balanceChartState.isExpanded {
+                balanceChartState.isChartLoading = false
+            }
+            if balanceChartState.selectedRange == selectedRange, let detailData = chartSnapshot.detailData {
+                balanceChartState.detailData = detailData
+            }
         }
     }
     
@@ -297,6 +321,10 @@ final class MixinTokensViewController: TokensViewController {
     }
     
     private func refreshOverviewCell(animated: Bool) {
+        if isScrubbingBalanceChart {
+            needsOverviewRefreshAfterScrub = true
+            return
+        }
         guard let sectionIndex = sections.firstIndex(of: .overview) else {
             return
         }
@@ -324,27 +352,37 @@ final class MixinTokensViewController: TokensViewController {
         let userID = LoginManager.shared.account?.userID ?? ""
         let sharedRange = WalletBalanceHistoryRepository.shared.selectedRange(for: userID)
         let sharedMode = AppGroupUserDefaults.Wallet.balanceChartMode
+        let sharedExpanded = AppGroupUserDefaults.Wallet.isBalanceChartExpanded
+        let targetExpanded = balanceChartState.canExpand ? sharedExpanded : balanceChartState.isExpanded
         let rangeChanged = balanceChartState.selectedRange != sharedRange
         let modeChanged = balanceChartState.chartMode != sharedMode
-        guard rangeChanged || modeChanged else {
+        let expandedChanged = balanceChartState.isExpanded != targetExpanded
+        guard rangeChanged || modeChanged || expandedChanged else {
             return false
         }
         balanceChartState.selectedRange = sharedRange
         balanceChartState.chartMode = sharedMode
-        if rangeChanged {
+        balanceChartState.isExpanded = targetExpanded
+        if !targetExpanded {
             balanceChartState.isChartLoading = false
-            balanceChartState.detailData = nil
-            let isExpanded = balanceChartState.isExpanded
+        }
+        if rangeChanged || (expandedChanged && targetExpanded) {
+            balanceChartState.isChartLoading = false
+            if rangeChanged {
+                balanceChartState.detailData = nil
+            }
             dataLoadingQueue.async { [weak self] in
                 guard let self else {
                     return
                 }
                 let chartSnapshot = self.fetchBalanceChartSnapshot(
-                    isExpanded: isExpanded,
+                    isExpanded: targetExpanded,
                     selectedRange: sharedRange
                 )
                 DispatchQueue.main.async {
-                    guard self.balanceChartState.selectedRange == sharedRange else {
+                    guard self.balanceChartState.selectedRange == sharedRange,
+                          AppGroupUserDefaults.Wallet.isBalanceChartExpanded == sharedExpanded
+                    else {
                         return
                     }
                     self.applyChartSnapshot(chartSnapshot, forRange: sharedRange)
@@ -371,7 +409,7 @@ final class MixinTokensViewController: TokensViewController {
             SyncPrivacyBalancePriceHistoryJob.preSyncAll()
         }
         let added = ConcurrentJobQueue.shared.addJob(job: priceJob)
-        if isExpanded {
+        if isExpanded && balanceChartState.canExpand {
             let jobID = SyncPrivacyBalancePriceHistoryJob.jobID(range: targetRange)
             let exists = ConcurrentJobQueue.shared.isExistJob(jodId: jobID)
             let previousLoading = balanceChartState.isChartLoading
@@ -470,9 +508,11 @@ extension MixinTokensViewController: PrivacyWalletPendingDepositObserver.Delegat
 extension MixinTokensViewController: PrivacyWalletOverviewCell.Delegate {
     
     func privacyWalletOverviewCellDidToggleExpanded(_ cell: PrivacyWalletOverviewCell) {
+        isScrubbingBalanceChart = false
         if balanceChartState.isExpanded {
             balanceChartState.isExpanded = false
             balanceChartState.isChartLoading = false
+            AppGroupUserDefaults.Wallet.isBalanceChartExpanded = false
             if let overviewCell = overviewCell() {
                 overviewCell.prepareAnimatedCollapse(
                     overview: overview,
@@ -503,6 +543,7 @@ extension MixinTokensViewController: PrivacyWalletOverviewCell.Delegate {
             return
         }
         balanceChartState.isExpanded = true
+        AppGroupUserDefaults.Wallet.isBalanceChartExpanded = true
         let targetRange = balanceChartState.selectedRange
         dataLoadingQueue.async { [weak self] in
             guard let self else {
@@ -548,6 +589,7 @@ extension MixinTokensViewController: PrivacyWalletOverviewCell.Delegate {
     }
     
     func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didSelectRange range: BalanceHistoryRange) {
+        isScrubbingBalanceChart = false
         guard balanceChartState.selectedRange != range else {
             return
         }
@@ -577,12 +619,28 @@ extension MixinTokensViewController: PrivacyWalletOverviewCell.Delegate {
     }
     
     func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didSelectChartMode mode: BalanceChartMode) {
+        isScrubbingBalanceChart = false
         guard balanceChartState.chartMode != mode else {
             return
         }
         balanceChartState.chartMode = mode
         AppGroupUserDefaults.Wallet.balanceChartMode = mode
         refreshOverviewCell(animated: false)
+    }
+    
+    func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didChangeScrubbing isScrubbing: Bool) {
+        isScrubbingBalanceChart = isScrubbing
+        guard !isScrubbing else {
+            return
+        }
+        if needsReloadAfterScrub {
+            needsReloadAfterScrub = false
+            needsOverviewRefreshAfterScrub = false
+            reloadData()
+        } else if needsOverviewRefreshAfterScrub {
+            needsOverviewRefreshAfterScrub = false
+            refreshOverviewCell(animated: false)
+        }
     }
     
     func privacyWalletOverviewCellDidTapTodayInfo(_ cell: PrivacyWalletOverviewCell) {

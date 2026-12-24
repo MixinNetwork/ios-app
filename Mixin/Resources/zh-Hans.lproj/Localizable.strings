@@ -877,9 +877,6 @@
 "large_amount_confirmation" = "大额转账确认";
 "large_amount_confirmation_with_symbol" = "大额转账确认（%@）";
 "large_amount_reminder" = "本次转账 %1$@ 的价值高达 %2$@，请注意金额是否正确。";
-"last_1m" = "最近 1 个月";
-"last_1w" = "最近 1 周";
-"last_1y" = "最近 1 年";
 "last_active_time" = "最后登入于 %@";
 "last_backup_hint" = "上次备份是 %@，占用空间 %@。";
 "last_used_at" = "最后使用：%@";

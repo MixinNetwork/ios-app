@@ -55,6 +55,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         func privacyWalletOverviewCellDidToggleExpanded(_ cell: PrivacyWalletOverviewCell)
         func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didSelectRange range: BalanceHistoryRange)
         func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didSelectChartMode mode: BalanceChartMode)
+        func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didChangeScrubbing isScrubbing: Bool)
         func privacyWalletOverviewCellDidTapTodayInfo(_ cell: PrivacyWalletOverviewCell)
         func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didSelectTokenAction action: TokenAction)
         func privacyWalletOverviewCellDidSelectPendingDeposits(_ cell: PrivacyWalletOverviewCell)
@@ -320,7 +321,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         
         let collapseButton = UIButton(type: .system)
         var collapseConfig = UIButton.Configuration.plain()
-        collapseConfig.image = R.image.wallet.balance_collapse()
+        collapseConfig.image = R.image.arrow_down_compact()
         collapseConfig.baseForegroundColor = R.color.icon_tint_tertiary()
         collapseButton.configuration = collapseConfig
         collapseButton.transform = CGAffineTransform(rotationAngle: .pi)
@@ -430,6 +431,8 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         delegate = nil
         highlightedIndex = nil
         currentOverview = nil
+        lineChartView?.update(points: [], range: .week, isRising: true)
+        pnlBarChartView?.update(points: [], range: .week)
         titleLabel?.text = R.string.localizable.total_balance()
         valueLabel?.marketColor = nil
         valueLabel?.textColor = R.color.text()!
@@ -460,6 +463,15 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         balanceChartState: BalanceChartState,
     ) {
         let effectiveState = sanitizedState(balanceChartState)
+        let wasScrubbing = highlightedIndex != nil
+        if wasScrubbing,
+           effectiveState.canExpand == currentState.canExpand,
+           effectiveState.isExpanded == currentState.isExpanded,
+           effectiveState.selectedRange == currentState.selectedRange,
+           effectiveState.chartMode == currentState.chartMode
+        {
+            return
+        }
         UIView.performWithoutAnimation {
             applyCommonState(overview: overview, tray: tray, state: effectiveState)
             if effectiveState.isExpanded {
@@ -476,6 +488,9 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             rightAccessoryView?.isHidden = !effectiveState.isExpanded && !hasPositiveSparkline(in: effectiveState)
             updateHeaderAndAxisForHighlight(animated: false)
             contentView.layoutIfNeeded()
+        }
+        if wasScrubbing {
+            delegate?.privacyWalletOverviewCell(self, didChangeScrubbing: false)
         }
     }
     
@@ -742,8 +757,13 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
     }
     
     private func handleHighlightIndexChanged(_ index: Int?) {
+        let wasScrubbing = highlightedIndex != nil
         highlightedIndex = index
         updateHeaderAndAxisForHighlight(animated: true)
+        let isScrubbing = index != nil
+        if wasScrubbing != isScrubbing {
+            delegate?.privacyWalletOverviewCell(self, didChangeScrubbing: isScrubbing)
+        }
     }
     
     private func updateValueFonts() {
@@ -1054,7 +1074,7 @@ extension PrivacyWalletOverviewCell {
         ) {
             switch summary.category {
             case .assets:
-                iconImageView?.image = R.image.wallet.category_assets()
+                iconImageView?.image = R.image.earn_total_amount()
                 nameLabel?.text = R.string.localizable.assets()
             case .collectibles:
                 iconImageView?.image = R.image.wallet.category_collectibles()

@@ -877,9 +877,6 @@
 "large_amount_confirmation" = "고액확인";
 "large_amount_confirmation_with_symbol" = "고액 확인(%@)";
 "large_amount_reminder" = "%1$@의 이적 가치는 최대 %2$@입니다. 금액이 맞는지 확인해주세요.";
-"last_1m" = "최근 1개월";
-"last_1w" = "최근 1주";
-"last_1y" = "최근 1년";
 "last_active_time" = "마지막 활성 %@";
 "last_backup_hint" = "%@의 마지막 백업, 전체 크기 %@.";
 "last_used_at" = "마지막 사용: %@";

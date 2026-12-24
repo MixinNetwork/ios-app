@@ -877,9 +877,6 @@
 "large_amount_confirmation" = "Confirmación de gran cantidad";
 "large_amount_confirmation_with_symbol" = "Confirmación de gran cantidad(%@)";
 "large_amount_reminder" = "El valor de esta transferencia de %1$@ es de hasta %2$@. Asegúrese de que la cantidad sea correcta.";
-"last_1m" = "Último mes";
-"last_1w" = "Última semana";
-"last_1y" = "Último año";
 "last_active_time" = "Último Activo %@";
 "last_backup_hint" = "Última copia de seguridad en %@, tamaño total %@.";
 "last_used_at" = "Último uso: %@";

@@ -1,84 +1,133 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DatabaseUpgradeViewController: UIViewController, CheckSessionEnvironmentChild {
     
-    class var needsUpgrade: Bool {
-        !AppGroupUserDefaults.isDocumentsMigrated
-            || AppGroupUserDefaults.User.needsUpgradeInMainApp
-    }
+    private let session: SignedInSession
+    private let sessionHost: AppSessionHost
     
     private var isUpgrading = false
     
+    init(session: SignedInSession, sessionHost: AppSessionHost) {
+        self.session = session
+        self.sessionHost = sessionHost
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(upgrade),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil,
+        )
         upgrade()
-        NotificationCenter.default.addObserver(self, selector: #selector(applicationDidBecomeActive(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
     
-    deinit {
-        NotificationCenter.default.removeObserver(self)
+    static func needsUpgrade(session: SignedInSession) async throws(MixinClientError) -> Bool {
+        if try await session.client.needsDatabaseUpgrade() {
+            return true
+        }
+        if try await session.web3Store.needsUpgrade() {
+            return true
+        }
+        return try await session.perpsStore.needsUpgrade()
     }
     
-    private func upgrade() {
-        Logger.login.info(category: "DatabaseUpgrade", message: "Begin upgrade with app state: \(UIApplication.shared.applicationStateString)")
-        guard UIApplication.shared.applicationState == .active else {
+    @objc private func upgrade() {
+        guard UIApplication.shared.applicationState == .active, !isUpgrading else {
             return
         }
-        guard !isUpgrading else {
-            return
-        }
+        session.client.logs.login.info(
+            category: "DatabaseUpgrade",
+            message: "Begin upgrade with app state: \(UIApplication.shared.applicationStateString)",
+        )
         isUpgrading = true
-        
-        let startTime = Date()
-        DispatchQueue.global().async {
-            let localVersion = AppGroupUserDefaults.User.localVersion
-            
-            AppGroupContainer.migrateIfNeeded()
-            TaskDatabase.reloadCurrent()
-            UserDatabase.reloadCurrent()
-            Web3Database.reloadCurrent()
-            PerpsDatabase.reloadCurrent()
-            
-            if localVersion < 4 {
-                ConcurrentJobQueue.shared.addJob(job: RefreshAssetsJob(request: .allAssets))
+        let keepAlive = session.client.acquireDatabaseUpgradeKeepAlive()
+        Task { [weak self, session, sessionHost] in
+            defer {
+                keepAlive.release()
             }
-            if localVersion < 18 {
-                AppGroupUserDefaults.User.hasRecoverMedia = true
-            }
-            if localVersion < 26 {
-                AppGroupUserDefaults.User.isCircleSynchronized = true
-            }
-            if localVersion < 27 {
-                Logger.migrate()
-            }
-            if localVersion < 28 {
-                let lottieCacheURL = AppGroupContainer.documentsUrl
-                    .appendingPathComponent("Sticker")
-                    .appendingPathComponent("Lottie")
-                try? FileManager.default.removeItem(at: lottieCacheURL)
-            }
-            if localVersion < 30 {
-                ConcurrentJobQueue.shared.addJob(job: RefreshAlbumJob())
-            }
-            if localVersion < 31 {
-                if let id = Keychain.shared.removeDeviceID() {
-                    AppGroupKeychain.deviceID = id
+            do {
+                try await session.client.upgradeDatabases()
+                guard sessionHost.signedInSession === session,
+                      let lockManager = sessionHost.lockManager,
+                      case let .held(leaseID) = lockManager.currentState
+                else {
+                    throw MixinClientError.lifecycleInterrupted
+                }
+                let defaults = session.client.userDefaults
+                let user = defaults.user
+                let localVersion = user[.localVersion]
+                
+                try await session.web3Store.upgrade()
+                try await session.perpsStore.upgrade()
+                if localVersion < 28 {
+                    await Task.detached(priority: .userInitiated) {
+                        guard lockManager.currentState == .held(leaseID: leaseID) else {
+                            return
+                        }
+                        guard let container = try? AppGroupContainer.resolve(
+                            groupIdentifier: MixinClientConfiguration.appGroupIdentifier,
+                        ) else {
+                            return
+                        }
+                        let cache = container.documentsURL.appendingPathComponent("Sticker/Lottie", isDirectory: true)
+                        try? FileManager.default.removeItem(at: cache)
+                    }.value
+                }
+                
+                guard !Task.isCancelled,
+                      sessionHost.signedInSession === session,
+                      lockManager.currentState == .held(leaseID: leaseID)
+                else {
+                    throw MixinClientError.lifecycleInterrupted
+                }
+                
+                if localVersion < 4 {
+                    session.managedTasks.submit(RefreshAllTokensTask())
+                }
+                if localVersion < 18 {
+                    user[.hasRecoverMedia] = true
+                }
+                if localVersion < 26 {
+                    user[.isCircleSynchronized] = true
+                }
+                if localVersion < 27 {
+                    // Intentionally dropped legacy logs. Those are too old and don't mean a lot
+                }
+                if localVersion < 30 {
+                    session.stickers.refresh()
+                }
+                if localVersion < 31 {
+                    // Intentionally dropped legacy device IDs. Not that important
+                }
+                if localVersion < 34, let offset = defaults.crypto[.statusOffset] {
+                    // Legacy Date.nanosecond() counted the fractional second twice.
+                    defaults.crypto[.statusOffset] = max(offset, Int64(NSEC_PER_SEC)) - Int64(NSEC_PER_SEC)
+                }
+                
+                let build = Bundle.main.bundleVersion
+                if user[.lastUpdateOrInstallVersion] != build {
+                    user[.lastUpdateOrInstallDate] = Date()
+                    user[.lastUpdateOrInstallVersion] = build
+                }
+                user[.needsRebuildDatabase] = false
+                user[.localVersion] = AppGroupUserDefaults.User.currentVersion
+                self?.sessionEnvironmentChecker?.check(pin: nil)
+            } catch {
+                session.client.logs.login.error(category: "DatabaseUpgrade", message: "Upgrade failed: \(error)")
+                self?.isUpgrading = false
+                if sessionHost.signedInSession === session, UIApplication.shared.applicationState == .active {
+                    self?.sessionEnvironmentChecker?.reportFailure(error)
                 }
             }
-            
-            AppGroupUserDefaults.User.needsRebuildDatabase = false
-            AppGroupUserDefaults.User.localVersion = AppGroupUserDefaults.User.version
-            
-            let delay = max(0, 2 + startTime.timeIntervalSinceNow)
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                self.checkSessionEnvironmentAgain()
-            }
         }
-    }
-    
-    @objc private func applicationDidBecomeActive(_ notification: Notification) {
-        upgrade()
     }
     
 }

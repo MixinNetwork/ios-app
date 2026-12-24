@@ -1,5 +1,5 @@
+import MixinClient
 import UIKit
-import MixinServices
 
 final class AllMembershipOrdersViewController: UIViewController {
     
@@ -7,7 +7,10 @@ final class AllMembershipOrdersViewController: UIViewController {
     
     private var orders: [MembershipOrder] = []
     
-    init(orders: [MembershipOrder]) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, orders: [MembershipOrder]) {
+        self.session = session
         self.orders = orders
         super.init(nibName: nil, bundle: nil)
     }
@@ -36,12 +39,8 @@ final class AllMembershipOrdersViewController: UIViewController {
         tableView.snp.makeEdgesEqualToSuperview()
         tableView.dataSource = self
         tableView.delegate = self
-        DispatchQueue.global().async { [weak self, weak tableView] in
-            let orders = MembershipOrderDAO.shared.orders(limit: nil)
-            DispatchQueue.main.async {
-                guard let self, let tableView else {
-                    return
-                }
+        Task {
+            if let orders = try? await session.client.membershipOrders(limit: nil) {
                 self.orders = orders
                 tableView.reloadData()
             }
@@ -73,7 +72,7 @@ extension AllMembershipOrdersViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let order = orders[indexPath.row]
-        let viewController = MembershipOrderViewController(order: order)
+        let viewController = MembershipOrderViewController(session: session, order: order)
         navigationController?.pushViewController(viewController, animated: true)
     }
     

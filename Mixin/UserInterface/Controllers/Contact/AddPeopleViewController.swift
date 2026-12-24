@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class AddPeopleViewController: KeyboardBasedLayoutViewController {
     
@@ -9,7 +9,12 @@ class AddPeopleViewController: KeyboardBasedLayoutViewController {
     
     @IBOutlet weak var keyboardPlaceholderHeightConstraint: NSLayoutConstraint!
     
+    private let session: SignedInSession
     private let legalKeywordCharactersSet = Set("+0123456789")
+    
+    private var client: MixinClient {
+        session.client
+    }
     
     private var keywordTextField: UITextField {
         return searchBoxView.textField
@@ -19,12 +24,21 @@ class AddPeopleViewController: KeyboardBasedLayoutViewController {
         return keywordTextField.text ?? ""
     }
     
+    init(session: SignedInSession) {
+        self.session = session
+        let nib = R.nib.addPeopleView
+        super.init(nibName: nib.name, bundle: nib.bundle)
+        extendedLayoutIncludesOpaqueBars = true
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Use init(session:)")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.search_contacts()
-        if let id = LoginManager.shared.account?.identityNumber {
-            myIdLabel.text = R.string.localizable.my_mixin_id(id)
-        }
+        myIdLabel.text = R.string.localizable.my_mixin_id(client.identityNumber)
         searchButton.isEnabled = false
         keywordTextField.keyboardType = .phonePad
         keywordTextField.placeholder = R.string.localizable.mixin_id_or_phone()
@@ -52,21 +66,24 @@ class AddPeopleViewController: KeyboardBasedLayoutViewController {
     
     @IBAction func searchAction(_ sender: Any) {
         searchButton.isBusy = true
-        UserAPI.search(keyword: keyword) { [weak self] (result) in
-            guard let weakSelf = self else {
-                return
+        Task { [weak self, session, keyword] in
+            let client = session.client
+            defer {
+                self?.searchButton.isBusy = false
             }
-            weakSelf.searchButton.isBusy = false
-            switch result {
-            case let .success(user):
-                UserDAO.shared.updateUsers(users: [user])
-                let userItem = UserItem.createUser(from: user)
-                let vc = UserProfileViewController(user: userItem)
+            do {
+                let user = try await client.http.searchUser(keyword: keyword)
+                try await client.users.upsertProfiles([user])
+                guard let userItem = try await client.users.fetchItem(id: user.userID), let self else {
+                    return
+                }
+                let vc = UserProfileViewController(session: session, user: userItem)
                 vc.updateUserFromRemoteAfterReloaded = false
-                weakSelf.present(vc, animated: true, completion: nil)
-            case let .failure(error):
-                let text = error.localizedDescription(overridingNotFoundDescriptionWith: R.string.localizable.user_not_found())
-                showAutoHiddenHud(style: .error, text: text)
+                self.present(vc, animated: true, completion: nil)
+            } catch HTTPClient.HTTPClientError.response(.notFound) {
+                showAutoHiddenHud(style: .error, text: R.string.localizable.user_not_found())
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }

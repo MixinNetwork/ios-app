@@ -1,129 +1,110 @@
+import MixinClient
+import MixinReporting
 import UserNotifications
-import MixinServices
+import os
 
 final class NotificationService: UNNotificationServiceExtension {
     
-    private var contentHandler: ((UNNotificationContent) -> Void)?
-    private var rawContent: UNNotificationContent?
-    private var isExpired = false
-    private var conversationId: String?
-    private var messageId = ""
-    private static var isInitiatedReporter = false
-
-    override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
-        self.contentHandler = contentHandler
-        self.rawContent = request.content
-        self.messageId = request.content.userInfo["message_id"] as? String ?? ""
-        self.conversationId = request.content.userInfo["conversation_id"] as? String
-
-        guard !messageId.isEmpty else {
-            deliverRawContent(from: "notification data broken")
+    @MainActor private static let reporter = ErrorReporting.start(process: .notificationService)
+    @MainActor private static var sharedClient: NotificationExtensionClient?
+    
+    private let activeTasks = OSAllocatedUnfairLock<[UUID: Task<Void, Never>]>(initialState: [:])
+    
+    override func didReceive(
+        _ request: UNNotificationRequest,
+        withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void,
+    ) {
+        let raw = request.content
+        let userInfo = NotificationContentUserInfo(dictionary: raw.userInfo)
+        guard let messageID = userInfo.remoteMessageID, !messageID.isEmpty else {
+            contentHandler(raw)
             return
         }
-        guard canProcessMessages else {
-            deliverRawContent(from: "can't process messages")
-            return
-        }
-        guard !AppGroupUserDefaults.isRunningInMainApp else {
-            deliverRawContent(from: "main app is running")
-            return
-        }
-
-        initReporter()
-        _ = DarwinNotificationManager.shared
-        _ = ReachabilityManger.shared
-        MixinService.callMessageCoordinator = CallMessageSaver.shared
+        let conversationID = userInfo.conversationID
+        let operationID = UUID()
         
-        ReceiveMessageService.shared.processReceiveMessage(messageId: messageId, conversationId: conversationId, extensionTimeWillExpire: { [weak self]() -> Bool in
-            return self?.isExpired ?? true
-        }) { [weak self](messageItem) in
-            guard let weakSelf = self else {
-                return
-            }
-            if let message = messageItem {
-                weakSelf.deliverNotification(with: message)
-            } else {
-                weakSelf.deliverRawContent(from: "no message")
+        activeTasks.withLock { tasks in
+            tasks[operationID] = Task { @MainActor in
+                defer {
+                    self.activeTasks.withLock { tasks in
+                        _ = tasks.removeValue(forKey: operationID)
+                    }
+                }
+                guard !Task.isCancelled else {
+                    contentHandler(raw)
+                    return
+                }
+                let reporter = Self.reporter
+                let client: NotificationExtensionClient
+                if let cached = Self.sharedClient {
+                    client = cached
+                } else {
+                    do {
+                        let created = try NotificationExtensionClient(reporter: reporter)
+                        Self.sharedClient = created
+                        client = created
+                    } catch MixinClientError.protectedDataUnavailable {
+                        contentHandler(raw)
+                        return
+                    } catch {
+                        if !MixinClientError.isLifecycleInterruption(error) {
+                            reporter.report(error: error)
+                        }
+                        contentHandler(raw)
+                        return
+                    }
+                }
+                
+                let outcome = await withTaskCancellationHandler {
+                    await client.processNotification(
+                        operationID: operationID,
+                        messageID: messageID,
+                        conversationID: conversationID,
+                        timeout: .seconds(24),
+                    )
+                } onCancel: {
+                    client.cancelForExpiration(operationID: operationID)
+                }
+                
+                // Only this task delivers, after the client has released the process lock
+                // when this was the last active push.
+                guard !Task.isCancelled else {
+                    contentHandler(raw)
+                    return
+                }
+                let unreadCount: Int
+                switch outcome {
+                case let .contentReady(payload):
+                    if let content = UNMutableNotificationContent(payload: payload, raw: raw) {
+                        contentHandler(content)
+                        return
+                    }
+                    unreadCount = payload.unreadCount
+                case let .noNewMessage(count):
+                    unreadCount = count
+                case let .degraded(reason):
+                    if case let .failed(error) = reason {
+                        reporter.report(error: error)
+                    }
+                    contentHandler(raw)
+                    return
+                }
+                let content = raw.mutableCopy() as? UNMutableNotificationContent
+                content?.badge = NSNumber(value: unreadCount)
+                contentHandler(content ?? raw)
             }
         }
     }
-
+    
     override func serviceExtensionTimeWillExpire() {
-        isExpired = true
-        deliverRawContent(from: "serviceExtensionTimeWillExpire")
-    }
-
-    private func initReporter() {
-        guard !Self.isInitiatedReporter else {
-            return
+        let tasks = activeTasks.withLock { tasks -> [Task<Void, Never>] in
+            let current = Array(tasks.values)
+            tasks.removeAll()
+            return current
         }
-        Self.isInitiatedReporter = true
-        reporter.configure()
-        if let account = LoginManager.shared.account {
-            reporter.registerUserInformation(account: account)
+        for task in tasks {
+            task.cancel()
         }
-    }
-    
-    private func deliverNotification(with message: MessageItem) {
-        guard message.status != MessageStatus.FAILED.rawValue else {
-            deliverRawContent(from: "message status failed")
-            return
-        }
-        guard let conversation = ConversationDAO.shared.getConversation(conversationId: message.conversationId) else {
-            deliverRawContent(from: "no conversation")
-            return
-        }
-        let ownerUser: UserItem?
-        if conversation.category == ConversationCategory.CONTACT.rawValue {
-            ownerUser = UserDAO.shared.getUser(userId: message.userId)
-        } else {
-            ownerUser = nil
-        }
-        let content = UNMutableNotificationContent(message: message, ownerUser: ownerUser, conversation: conversation, silent: rawContent?.sound == nil)
-        deliverContent(content: content)
-    }
-    
-    private func deliverRawContent(from: String) {
-        guard let rawContent = rawContent else {
-            return
-        }
-        deliverContent(content: rawContent)
-
-        if let conversationId = self.conversationId {
-            let info: Logger.UserInfo = [
-                "messageId": messageId,
-                "reason:": from,
-                "isExpired": isExpired,
-                "isLoggedIn": LoginManager.shared.isLoggedIn,
-                "isDocumentsMigrated": AppGroupUserDefaults.isDocumentsMigrated,
-                "needsUpgradeInMainApp": AppGroupUserDefaults.User.needsUpgradeInMainApp,
-                "isProcessingMessagesInAppExtension": AppGroupUserDefaults.isProcessingMessagesInAppExtension,
-                "isRunningInMainApp": AppGroupUserDefaults.isRunningInMainApp,
-            ]
-            Logger.conversation(id: conversationId).error(category: "NotifcationService", message: "Delivered raw message", userInfo: info)
-        }
-    }
-    
-    private func deliverContent(content: UNNotificationContent?) {
-        guard let content = content else {
-            return
-        }
-        guard canProcessMessages else {
-            contentHandler?(content)
-            return
-        }
-        let notificationContent = UNMutableNotificationContent()
-        notificationContent.title = content.title
-        notificationContent.subtitle = content.subtitle
-        notificationContent.body = content.body
-        notificationContent.userInfo = content.userInfo
-        notificationContent.sound = content.sound
-        notificationContent.categoryIdentifier = content.categoryIdentifier
-        notificationContent.threadIdentifier = content.threadIdentifier
-        notificationContent.attachments = content.attachments
-        notificationContent.badge = NSNumber(value: ConversationDAO.shared.getUnreadMessageCountWithoutMuted())
-        
-        contentHandler?(notificationContent)
     }
     
 }

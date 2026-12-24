@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class SearchConversationViewController: UIViewController, HomeSearchViewController {
     
@@ -23,27 +23,35 @@ class SearchConversationViewController: UIViewController, HomeSearchViewControll
         return searchBoxView.textField
     }
     
-    private let queue = OperationQueue()
+    private var searchTask: Task<Void, Never>?
     private let titleLabel = UILabel()
     private let messageCountPerPage = 50
     private let loadMoreMessageThreshold = 5 // Distance to bottom
-    private let loadConversationOp = BlockOperation()
+    private var conversationTask: Task<Void, Never>?
     
     private var user: UserItem?
     private var messages = [[MessageSearchResult]]()
     private var didLoadAllMessages = false
     
-    convenience init() {
-        self.init(nib: R.nib.searchConversationView)
+    let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        let nib = R.nib.searchConversationView
+        super.init(nibName: nib.name, bundle: nib.bundle)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     deinit {
-        queue.cancelAllOperations()
+        searchTask?.cancel()
+        conversationTask?.cancel()
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        queue.maxConcurrentOperationCount = 1
         titleLabel.setFont(scaledFor: .systemFont(ofSize: 18, weight: .semibold), adjustForContentSize: true)
         titleLabel.textColor = R.color.text()!
         titleLabel.text = title
@@ -69,24 +77,22 @@ class SearchConversationViewController: UIViewController, HomeSearchViewControll
         tableView.delegate = self
         if conversation == nil {
             let conversationId = self.conversationId
-            loadConversationOp.addExecutionBlock { [weak self] in
-                let conversation = ConversationDAO.shared.getConversation(conversationId: conversationId)
-                var user: UserItem?
-                if let id = conversation?.ownerId, !id.isEmpty {
-                    user = UserDAO.shared.getUser(userId: id)
-                }
-                DispatchQueue.main.sync {
-                    guard let weakSelf = self else {
-                        return
+            conversationTask = Task { [weak self, client = session.client] in
+                do {
+                    let item = try await client.conversations.fetchItem(id: conversationId)
+                    self?.conversation = item
+                    if let id = item?.ownerId, !id.isEmpty {
+                        self?.user = try await client.users.fetchItem(id: id)
                     }
-                    weakSelf.conversation = conversation
-                    weakSelf.user = user
+                } catch {
+                    if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                        showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                    }
                 }
             }
-            queue.addOperation(loadConversationOp)
         }
         if let keyword = inheritedKeyword {
-            reloadMessages(keyword: keyword)
+            reloadMessages(keyword: keyword, before: nil)
         }
     }
     
@@ -123,9 +129,9 @@ class SearchConversationViewController: UIViewController, HomeSearchViewControll
     }
     
     @objc func searchAction(_ sender: Any) {
-        queue.operations
-            .filter({ $0 != loadConversationOp })
-            .forEach({ $0.cancel() })
+        searchTask?.cancel()
+        searchTask = nil
+        searchBoxView.isBusy = false
         guard let keyword = trimmedKeyword else {
             messages = []
             tableView.reloadData()
@@ -136,43 +142,73 @@ class SearchConversationViewController: UIViewController, HomeSearchViewControll
         guard keyword != lastKeyword else {
             return
         }
-        reloadMessages(keyword: keyword)
+        reloadMessages(keyword: keyword, before: nil)
     }
     
     @objc func profileAction() {
         guard let user = user else {
             return
         }
-        let vc = UserProfileViewController(user: user)
+        let vc = UserProfileViewController(session: session, user: user)
         present(vc, animated: true, completion: nil)
     }
     
-    private func reloadMessages(keyword: String) {
-        let conversationId = self.conversationId
-        let limit = self.messageCountPerPage
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op, weak self] in
-            let messages = MessageDAO.shared.getMessages(conversationId: conversationId,
-                                                         contentLike: keyword,
-                                                         belowMessageId: nil,
-                                                         limit: limit)
-            guard !op.isCancelled else {
-                return
+    private func reloadMessages(keyword: String, before location: String?) {
+        let limit = messageCountPerPage
+        searchBoxView.isBusy = location == nil
+        searchTask = Task { [weak self, client = session.client, conversationId] in
+            defer {
+                if !Task.isCancelled {
+                    self?.searchTask = nil
+                    self?.searchBoxView.isBusy = false
+                }
             }
-            DispatchQueue.main.sync {
-                guard !op.isCancelled, let weakSelf = self else {
+            do {
+                let matches = try await client.userStore { store in
+                    try await store.messages.search(
+                        conversationID: conversationId,
+                        keyword: keyword,
+                        before: location,
+                        limit: limit,
+                    )
+                }
+                guard let self, !Task.isCancelled else {
                     return
                 }
-                weakSelf.messages = [messages]
-                weakSelf.didLoadAllMessages = messages.count < limit
-                weakSelf.tableView.reloadData()
-                weakSelf.tableView.setContentOffset(.zero, animated: false)
-                weakSelf.lastKeyword = keyword
-                weakSelf.searchBoxView.isBusy = false
+                let results = matches.map { match in
+                    MessageSearchResult(
+                        conversationId: conversationId,
+                        messageId: match.messageID,
+                        category: match.category,
+                        content: match.content ?? "",
+                        caption: match.caption,
+                        createdAt: match.createdAt,
+                        userId: match.userID ?? "",
+                        fullname: match.fullName ?? "",
+                        avatarUrl: match.avatarURL ?? "",
+                        isVerified: match.isVerified,
+                        identityNumber: match.identityNumber,
+                        membership: match.membership,
+                        keyword: keyword,
+                    )
+                }
+                didLoadAllMessages = results.count < limit
+                if location == nil {
+                    messages = [results]
+                    tableView.reloadData()
+                    tableView.setContentOffset(.zero, animated: false)
+                    lastKeyword = keyword
+                } else if !results.isEmpty {
+                    let section = IndexSet(integer: messages.count)
+                    messages.append(results)
+                    tableView.insertSections(section, with: .automatic)
+                }
+            } catch {
+                if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
             }
         }
-        searchBoxView.isBusy = true
-        queue.addOperation(op)
     }
     
 }
@@ -207,7 +243,7 @@ extension SearchConversationViewController: UITableViewDataSource {
 extension SearchConversationViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        guard !didLoadAllMessages && queue.operationCount == 0 else {
+        guard !didLoadAllMessages, searchTask == nil, indexPath.section == messages.count - 1 else {
             return
         }
         guard indexPath.row >= messageCountPerPage - loadMoreMessageThreshold else {
@@ -219,28 +255,7 @@ extension SearchConversationViewController: UITableViewDelegate {
         guard let keyword = trimmedKeyword else {
             return
         }
-        let conversationId = self.conversationId
-        let limit = self.messageCountPerPage
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op, weak self] in
-            let messages = MessageDAO.shared.getMessages(conversationId: conversationId,
-                                                         contentLike: keyword,
-                                                         belowMessageId: location,
-                                                         limit: limit)
-            guard !op.isCancelled else {
-                return
-            }
-            DispatchQueue.main.sync {
-                guard !op.isCancelled, let weakSelf = self else {
-                    return
-                }
-                let section = IndexSet(integer: weakSelf.messages.count)
-                weakSelf.messages.append(messages)
-                weakSelf.didLoadAllMessages = messages.count < limit
-                weakSelf.tableView.insertSections(section, with: .automatic)
-            }
-        }
-        queue.addOperation(op)
+        reloadMessages(keyword: keyword, before: location)
     }
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -253,7 +268,7 @@ extension SearchConversationViewController: UITableViewDelegate {
         }
         let messageId = messages[indexPath.section][indexPath.row].messageId
         let highlight = ConversationDataSource.Highlight(keyword: keyword, messageId: messageId)
-        let vc = ConversationViewController.instance(conversation: conversation, highlight: highlight)
+        let vc = ConversationViewController.instance(session: session, conversation: conversation, highlight: highlight)
         pushConversation(viewController: vc)
     }
     

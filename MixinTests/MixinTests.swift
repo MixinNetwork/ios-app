@@ -7,14 +7,68 @@
 //
 
 import Testing
+import MixinFoundation
+import MixinClient
+import MixinTransport
 import UIKit
 import CommonCrypto
 import CryptoKit
 import TIP
 @testable import Mixin
-@testable import MixinServices
+@testable import MixinClient
 
 struct MixinTests {
+    
+    @MainActor
+    @Test func verificationCodeErrorMatchesStatusAndCode() {
+        final class Controller: VerificationCodeViewController {
+            
+            override func present(
+                _ viewControllerToPresent: UIViewController,
+                animated flag: Bool,
+                completion: (() -> Void)?,
+            ) {
+                completion?()
+            }
+            
+        }
+        
+        let controller = Controller()
+        let field = VerificationCodeField(frame: .zero)
+        controller.verificationCodeField = field
+        field.text = "1234"
+        let invalid = APIResponseError.invalidPhoneVerificationCode
+        controller.handleVerificationCodeError(.response(.init(
+            status: 500,
+            code: invalid.code,
+            description: "Server error",
+            extra: nil,
+        )))
+        #expect(field.text == "1234")
+        controller.handleVerificationCodeError(.response(.init(
+            status: invalid.status,
+            code: invalid.code,
+            description: "Incorrect verification code",
+            extra: nil,
+        )))
+        #expect(field.text.isEmpty)
+        #expect(field.indicators.allSatisfy { $0.backgroundColor == field.indicatorErrorColor })
+    }
+    
+    @Test func coldStartTIPCheckRequiresAllResourcesAndRetriesUntilResolved() throws {
+        let task = CheckTIPCounterTask()
+        #expect(task.requirements == [.network, .database, .keychain])
+        #expect(task.retryPolicy.maxAttempts == nil)
+        let shouldRetry = try #require(task.retryPolicy.shouldRetry)
+        #expect(shouldRetry(MixinClientError.http(.transportFailed(
+            code: URLError.notConnectedToInternet.rawValue,
+            description: "Offline",
+        ))))
+        #expect(shouldRetry(MixinClientError.lifecycleInterrupted))
+        #expect(shouldRetry(Mixin.TIP.Error.invalidCounterGroups))
+        #expect(!shouldRetry(MixinClientError.clientInvalidated))
+        #expect(!shouldRetry(MixinClientError.notSignedIn))
+    }
     
     @Test func testP2PKHDerivation() throws {
         let seed = Data(hexEncodedString: "67f93560761e20617de26e0cb84f7234aaf373ed2e66295c3d7397e6d7ebe882ea396d5d293808b0defd7edd2babd4c091ad942e6a9351e6d075a29d4df872af")!
@@ -170,6 +224,24 @@ struct MixinTests {
         #expect(conversationID == "5dac944e-2037-31b4-bbd9-e5fd3ffe571e")
     }
     
+    @Test func testReportingAssetLevels() {
+        #expect(EventReporting.assetLevel(decimalUSDPrice: 0, decimalAmount: 100) == "N/A")
+        #expect(EventReporting.assetLevel(decimalUSDPrice: 2, decimalAmount: 50) == "v100")
+        let levels: [(Decimal, String)] = [
+            (0, "v0"),
+            (99.99, "v1"),
+            (100, "v100"),
+            (1_000, "v1,000"),
+            (10_000, "v10,000"),
+            (100_000, "v100,000"),
+            (1_000_000, "v1,000,000"),
+            (10_000_000, "v10,000,000"),
+        ]
+        for (balance, expected) in levels {
+            #expect(EventReporting.assetLevel(for: balance) == expected)
+        }
+    }
+    
     @Test func testUserIDHash() {
         let userIDs = [
             "550e8400-e29b-41d4-a716-446655440000",
@@ -182,7 +254,7 @@ struct MixinTests {
             "986c0dc956dc822b5d8f698661b9eb1ef880786ff9043c16744d2a420e99e9bb",
         ]
         let hashes = userIDs.map { userID in
-            Reporter.userIDHash(userID: userID)
+            AppSessionHost.reportingUserID(for: userID)
         }
         #expect(hashes == expectedHashes)
     }

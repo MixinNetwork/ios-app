@@ -1,7 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class InputBIP39MnemonicsViewController: TitledMnemonicsViewController {
+    
+    let session: SignedInSession
     
     let encryptionKey: Data
     
@@ -12,7 +14,8 @@ class InputBIP39MnemonicsViewController: TitledMnemonicsViewController {
     private var phraseCountSwitchButtons: [UIButton] = []
     private var eliminateLayoutAnimations = true
     
-    init(encryptionKey: Data) {
+    init(session: SignedInSession, encryptionKey: Data) {
+        self.session = session
         self.encryptionKey = encryptionKey
         super.init()
     }
@@ -117,7 +120,7 @@ class InputBIP39MnemonicsViewController: TitledMnemonicsViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: nil)
+        CustomerServiceViewController.invoke(session: session, reportingTags: nil)
     }
     
     @objc private func switchWordCount(_ button: UIButton) {
@@ -210,10 +213,9 @@ class InputBIP39MnemonicsViewController: TitledMnemonicsViewController {
 
 extension InputBIP39MnemonicsViewController: QRCodeScannerViewControllerDelegate {
     
-    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, shouldRecognizeString string: String) -> Bool {
+    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, didScan string: String) {
         let phrases = string.split(whereSeparator: \.isWhitespace).map(String.init)
         input(phrases: phrases)
-        return false
     }
     
 }

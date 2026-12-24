@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ExploreContactCell: UICollectionViewCell {
     
@@ -64,7 +64,22 @@ final class ExploreContactCell: UICollectionViewCell {
     }
     
     func load(user: User, externalIndicator: Bool) {
-        peerInfoView.render(user: user, description: .identityNumber)
+        peerInfoView.avatarImageView.setImage(with: user)
+        peerInfoView.titleLabel.text = user.fullName
+        if let badge = user.membership?.unexpiredPlan?.contactBadge {
+            peerInfoView.badgeImageView.image = badge
+        } else if user.isVerified {
+            peerInfoView.badgeImageView.image = R.image.badge_user_verified_small()
+        } else if user.isBot {
+            peerInfoView.badgeImageView.image = R.image.badge_app_small()
+        } else {
+            peerInfoView.badgeImageView.image = nil
+        }
+        peerInfoView.badgeImageView.isHidden = peerInfoView.badgeImageView.image == nil
+        peerInfoView.superscriptLabel.text = nil
+        peerInfoView.prefixIconImageView.isHidden = true
+        peerInfoView.descriptionLabel.isHidden = false
+        peerInfoView.descriptionLabel.text = user.identityNumber
         externalIndicatorImageView.isHidden = !externalIndicator
         accessibilityLabel = "\(user.fullName ?? ""), \(user.identityNumber)"
     }
@@ -73,6 +88,18 @@ final class ExploreContactCell: UICollectionViewCell {
         peerInfoView.render(user: user)
         externalIndicatorImageView.isHidden = true
         accessibilityLabel = "\(user.fullName), \(user.identityNumber)"
+    }
+    
+    func load(user: User, description: PeerInfoView.Description) {
+        peerInfoView.render(user: user, description: description)
+        externalIndicatorImageView.isHidden = true
+        accessibilityLabel = "\(user.fullName ?? ""), \(user.identityNumber)"
+    }
+    
+    func load(result: ContactSearchResult) {
+        peerInfoView.render(result: result)
+        externalIndicatorImageView.isHidden = true
+        accessibilityLabel = "\(result.user.fullName), \(result.user.identityNumber)"
     }
     
     func load(result: UserSearchResult) {

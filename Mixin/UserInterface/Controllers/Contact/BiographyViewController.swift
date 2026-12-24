@@ -1,16 +1,18 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class BiographyViewController: AnnouncementViewController {
     
-    private let user: UserItem
+    private let client: MixinClient
+    private let biography: String
     
     override var announcement: String {
-        return user.biography
+        biography
     }
     
-    init(user: UserItem) {
-        self.user = user
+    init(client: MixinClient, biography: String) {
+        self.client = client
+        self.biography = biography
         super.init()
     }
     
@@ -28,12 +30,16 @@ class BiographyViewController: AnnouncementViewController {
             return
         }
         saveButton.isBusy = true
-        AccountAPI.update(biography: newAnnouncement) { [weak self] (result) in
-            switch result {
-            case let .success(account):
-                LoginManager.shared.setAccount(account)
+        Task { [weak self, client, biography = newAnnouncement] in
+            do {
+                let account = try await client.http.me(
+                    fullName: nil,
+                    biography: biography,
+                    avatarBase64: nil,
+                )
+                try await client.updateAccount(account)
                 self?.saveSuccessAction()
-            case let .failure(error):
+            } catch {
                 self?.saveFailedAction(error: error)
             }
         }

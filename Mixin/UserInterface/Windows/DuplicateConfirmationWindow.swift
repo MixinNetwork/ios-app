@@ -12,8 +12,24 @@ class DuplicateConfirmationWindow: AssetConfirmationWindow {
         return Bundle.main.loadNibNamed("DuplicateConfirmationWindow", owner: nil, options: nil)?.first as! DuplicateConfirmationWindow
     }
     
-    func render(traceCreatedAt: String, asset: AssetItem, action: PayWindow.PinAction, amount: String, memo: String, fiatMoneyAmount: String? = nil, completion: @escaping CompletionHandler) -> BottomSheetView {
-        let result = super.render(asset: asset, amount: amount, memo: memo, fiatMoneyAmount: fiatMoneyAmount, completion: completion)
+    func render(
+        traceCreatedAt: String,
+        asset: AssetItem,
+        action: PayWindow.PinAction,
+        amount: String,
+        memo: String,
+        fiatMoneyAmount: String?,
+        currency: FiatCurrency,
+        completion: @escaping CompletionHandler,
+    ) -> BottomSheetView {
+        let result = super.render(
+            asset: asset,
+            amount: amount,
+            memo: memo,
+            fiatMoneyAmount: fiatMoneyAmount,
+            currency: currency,
+            completion: completion,
+        )
         switch action {
         case let .transfer(_, user, _, _):
             titleLabel.text = R.string.localizable.duplicate_transfer_confirmation()
@@ -29,11 +45,19 @@ class DuplicateConfirmationWindow: AssetConfirmationWindow {
         operation: Operation,
         amount: Decimal,
         fiatMoneyAmount: Decimal,
+        currency: FiatCurrency,
         memo: String,
         traceCreatedAt: Date,
-        completion: @escaping CompletionHandler
+        completion: @escaping CompletionHandler,
     ) -> BottomSheetView {
-        super.render(token: token, tokenAmount: amount, fiatMoneyAmount: fiatMoneyAmount, memo: memo, completion: completion)
+        super.render(
+            token: token,
+            tokenAmount: amount,
+            fiatMoneyAmount: fiatMoneyAmount,
+            currency: currency,
+            memo: memo,
+            completion: completion,
+        )
         switch operation {
         case let .transfer(opponent):
             titleLabel.text = R.string.localizable.duplicate_transfer_confirmation()

@@ -1,5 +1,6 @@
-import Foundation
-import MixinServices
+import UIKit
+import MixinClient
+import MixinStorage
 
 struct Payment: PaymentPreconditionChecker {
     
@@ -30,12 +31,13 @@ struct Payment: PaymentPreconditionChecker {
     }
     
     static func inscription(
+        currency: FiatCurrency,
         traceID: String,
         token: MixinTokenItem,
         memo: String,
         context: InscriptionContext
     ) -> Payment {
-        let fiatMoneyAmount = context.transferAmount * token.decimalUSDPrice * Currency.current.decimalRate
+        let fiatMoneyAmount = context.transferAmount * token.decimalUSDPrice * currency.decimalRate
         return Payment(traceID: traceID,
                        token: token,
                        tokenAmount: context.transferAmount,
@@ -221,6 +223,7 @@ extension Payment {
     }
     
     func checkPreconditions(
+        session: SignedInSession,
         transferTo destination: TransferDestination,
         reference: String?,
         on parent: UIViewController,
@@ -274,7 +277,7 @@ extension Payment {
                 ]
             }
             
-            switch await check(preconditions: preconditions) {
+            switch await check(session: session, preconditions: preconditions) {
             case .failed(let reason):
                 await MainActor.run {
                     onFailure(reason)
@@ -288,7 +291,7 @@ extension Payment {
                         .failure(.description("Invalid Amount"))
                     }
                 case .trade, .perps, .cash, .none:
-                    await collectOutputs(token: token, amount: tokenAmount, on: parent)
+                    await collectOutputs(session: session, token: token, amount: tokenAmount, on: parent)
                 }
                 
                 switch outputCollectionResult {
@@ -296,6 +299,7 @@ extension Payment {
                     let operation = switch context {
                     case let .inscription(context):
                         TransferPaymentOperation.inscription(
+                            session: session,
                             traceID: traceID,
                             spendingOutputs: collection,
                             destination: destination,
@@ -306,6 +310,7 @@ extension Payment {
                         )
                     case .trade, .perps, .cash:
                         TransferPaymentOperation.trade(
+                            session: session,
                             traceID: traceID,
                             spendingOutputs: collection,
                             destination: destination,
@@ -316,6 +321,7 @@ extension Payment {
                         )
                     case .none:
                         TransferPaymentOperation.transfer(
+                            session: session,
                             traceID: traceID,
                             spendingOutputs: collection,
                             destination: destination,
@@ -395,6 +401,7 @@ extension Payment {
     }
     
     func checkPreconditions(
+        session: SignedInSession,
         withdrawTo destination: WithdrawalDestination,
         fee: WithdrawFeeItem,
         on parent: UIViewController,
@@ -428,7 +435,7 @@ extension Payment {
                 ]
             }
             
-            switch await check(preconditions: preconditions) {
+            switch await check(session: session, preconditions: preconditions) {
             case .failed(let reason):
                 await MainActor.run {
                     onFailure(reason)
@@ -440,7 +447,7 @@ extension Payment {
                 } else {
                     amount = tokenAmount
                 }
-                let result = await collectOutputs(token: token, amount: amount, on: parent)
+                let result = await collectOutputs(session: session, token: token, amount: amount, on: parent)
                 switch result {
                 case .success(let collection):
                     let addressLabel: AddressLabel?
@@ -453,19 +460,25 @@ extension Payment {
                         addressLabel = nil
                         addressID = nil
                     case let .commonWallet(wallet, _):
-                        addressLabel = .wallet(.common(wallet))
+                        do {
+                            addressLabel = try await .receivingWallet(wallet, client: session.client)
+                        } catch {
+                            await onFailure(.description(error.localizedDescription))
+                            return
+                        }
                         addressID = nil
                     case let .safeWallet(wallet):
                         addressLabel = .wallet(.safe(wallet))
                         addressID = nil
                     }
                     let operation = WithdrawPaymentOperation(
+                        session: session,
                         traceID: traceID,
                         withdrawalToken: token,
                         withdrawalTokenAmount: tokenAmount,
                         withdrawalFiatMoneyAmount: fiatMoneyAmount,
                         withdrawalOutputs: collection,
-                        feeToken: fee.token,
+                        feeToken: fee.token.token,
                         feeAmount: fee.amount,
                         address: destination.withdrawable,
                         addressLabel: addressLabel,

@@ -1,36 +1,36 @@
-import Foundation
+import UIKit
 import AudioToolbox
-import MixinServices
 
-class Vibrator {
+@MainActor
+final class Vibrator {
     
     private var isVibrating = false
     private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
     
     private weak var timer: Timer?
     
-    @inlinable static func vibrateOnce() {
+    @inlinable nonisolated static func vibrateOnce() {
         AudioServicesPlaySystemSoundWithCompletion(kSystemSoundID_Vibrate, nil)
     }
     
     func start() {
-        Queue.main.autoAsync(execute: performStart)
+        performStart()
     }
     
     func stop() {
-        Queue.main.autoAsync(execute: performStop)
+        performStop()
     }
     
-}
-
-extension Vibrator {
-    
-    func performStart() {
+    private func performStart() {
         guard !isVibrating else {
             return
         }
         isVibrating = true
-        backgroundTaskIdentifier = UIApplication.shared.beginBackgroundTask(withName: "Vibrator", expirationHandler: performStop)
+        backgroundTaskIdentifier = UIApplication.shared.beginBackgroundTask(withName: "Vibrator") { [weak self] in
+            Task { @MainActor in
+                self?.performStop()
+            }
+        }
         let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
             Self.vibrateOnce()
         }
@@ -38,7 +38,7 @@ extension Vibrator {
         self.timer = timer
     }
     
-    func performStop() {
+    private func performStop() {
         guard isVibrating else {
             return
         }

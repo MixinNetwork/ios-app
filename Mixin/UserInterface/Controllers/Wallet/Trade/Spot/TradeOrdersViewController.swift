@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TradeOrdersViewController: UIViewController {
     
@@ -12,12 +12,14 @@ final class TradeOrdersViewController: UIViewController {
     @IBOutlet weak var filtersStackView: UIStackView!
     @IBOutlet weak var collectionView: UICollectionView!
     
+    let session: SignedInSession
+    
     private let walletFilterView = WalletFilterView()
     private let typeFilterView = TypeFilterView()
     private let statusFilterView = StatusFilterView()
     private let assetFilterView = TransactionHistoryAssetFilterView()
     private let dateFilterView = TransactionHistoryDateFilterView()
-    private let queue = OperationQueue()
+    private let historyLoader = TransactionHistoryLoader()
     
     private var filter: TradeOrder.Filter
     private var sorting: TradeOrder.Sorting = .newest
@@ -33,10 +35,12 @@ final class TradeOrdersViewController: UIViewController {
     private var pendingOrdersLoader: PendingTradeOrderLoader?
     
     init(
+        session: SignedInSession,
         wallet: Wallet,
         type: TradeOrder.OrderType?,
         status: TradeOrder.Status?
     ) {
+        self.session = session
         self.filter = TradeOrder.Filter(
             wallets: [wallet],
             type: type,
@@ -44,7 +48,6 @@ final class TradeOrdersViewController: UIViewController {
         )
         let nib = R.nib.tradeOrdersView
         super.init(nibName: nib.name, bundle: nib.bundle)
-        self.queue.maxConcurrentOperationCount = 1
     }
     
     required init?(coder: NSCoder) {
@@ -110,11 +113,11 @@ final class TradeOrdersViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(ordersDidSave(_:)),
-            name: Web3OrderDAO.didSaveNotification,
+            name: Web3Store.Orders.didSaveNotification,
             object: nil
         )
         syncOrders(wallets: filter.wallets)
-        reporter.report(event: .tradeSpotOrders)
+        EventReporting.report(event: .tradeSpotOrders)
     }
     
     override func viewIsAppearing(_ animated: Bool) {
@@ -138,6 +141,7 @@ final class TradeOrdersViewController: UIViewController {
     
     @objc private func pickWallets(_ sender: Any) {
         let selector = WalletSelectorViewController(
+            session: session,
             intent: .pickSwapOrderFilter(selectedWallets: filter.wallets),
             excluding: nil,
             supportingChainWith: nil
@@ -148,6 +152,7 @@ final class TradeOrdersViewController: UIViewController {
     
     @objc private func pickTokens(_ sender: Any) {
         let picker = TradeOrderTokenFilterPickerViewController(
+            session: session,
             wallets: filter.wallets,
             selectedTokens: filter.tokens
         )
@@ -162,16 +167,16 @@ final class TradeOrdersViewController: UIViewController {
     }
     
     @objc private func ordersDidSave(_ notification: Notification) {
-        if let orders = notification.userInfo?[Web3OrderDAO.ordersUserInfoKey] as? [TradeOrder], orders.count == 1 {
+        if let orders = notification.userInfo?[Web3Store.Orders.ordersUserInfoKey] as? [TradeOrder], orders.count == 1 {
             // If there's only 1 item is saved, reduce db access by reloading it in place
             let order = orders[0]
-            if !filter.isIncluded(order: order) {
+            if !filter.isIncluded(order: order, userID: session.client.userID) {
                 // The order will never show in this view, no need to load
                 return
             }
             if viewModels[order.orderID] != nil {
                 let operation = ReloadSingleItemOperation(viewController: self, orderID: order.orderID)
-                queue.addOperation(operation)
+                historyLoader.enqueue(operation)
                 return
             }
         }
@@ -184,9 +189,9 @@ final class TradeOrdersViewController: UIViewController {
         } else {
             behavior = .reload
         }
-        Logger.general.debug(category: "TradeOrders", message: "Previous canary cleared")
+        session.client.logs.general.debug(category: "TradeOrders", message: "Previous canary cleared")
         loadPreviousPageIndexPath = nil
-        Logger.general.debug(category: "TradeOrders", message: "Next canary cleared")
+        session.client.logs.general.debug(category: "TradeOrders", message: "Next canary cleared")
         loadNextPageIndexPath = nil
         let operation = LoadLocalDataOperation(
             viewController: self,
@@ -194,7 +199,7 @@ final class TradeOrdersViewController: UIViewController {
             filter: filter,
             sorting: sorting
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
     private func reloadRightBarButtonItem(sorting: TradeOrder.Sorting) {
@@ -234,10 +239,10 @@ final class TradeOrdersViewController: UIViewController {
         let wasAtBottom = abs(collectionView.contentOffset.y - tableBottomContentOffsetY) < 1
         block()
         if wasAtTop {
-            Logger.general.debug(category: "TradeOrders", message: "Going to table top")
+            session.client.logs.general.debug(category: "TradeOrders", message: "Going to table top")
             collectionView.setContentOffset(.zero, animated: false)
         } else if wasAtBottom {
-            Logger.general.debug(category: "TradeOrders", message: "Going to table bottom")
+            session.client.logs.general.debug(category: "TradeOrders", message: "Going to table bottom")
             let contentOffset = CGPoint(x: 0, y: tableBottomContentOffsetY)
             collectionView.setContentOffset(contentOffset, animated: false)
         } else if let firstItem, let indexPath = dataSource.indexPath(for: firstItem.orderID) {
@@ -246,7 +251,7 @@ final class TradeOrdersViewController: UIViewController {
                     x: collectionView.contentOffset.x,
                     y: attributes.frame.origin.y + firstItem.offset
                 )
-                Logger.general.debug(category: "TradeOrders", message: "Going to managed offset: \(firstItem.offset)")
+                session.client.logs.general.debug(category: "TradeOrders", message: "Going to managed offset: \(firstItem.offset)")
                 collectionView.setContentOffset(contentOffset, animated: false)
             }
         }
@@ -275,7 +280,7 @@ final class TradeOrdersViewController: UIViewController {
     }
     
     private func reloadData() {
-        queue.cancelAllOperations()
+        historyLoader.cancelRequests()
         loadPreviousPageIndexPath = nil
         loadNextPageIndexPath = nil
         let operation = LoadLocalDataOperation(
@@ -284,49 +289,44 @@ final class TradeOrdersViewController: UIViewController {
             filter: filter,
             sorting: sorting
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
     private func syncOrders(wallets: [Wallet]) {
-        let jobs = wallets.map { wallet in
-            SyncWeb3OrdersJob(
-                walletID: wallet.tradingWalletID,
-                reloadOpeningOrdersOnFinished: false
-            )
-        }
-        for job in jobs {
-            ConcurrentJobQueue.shared.addJob(job: job)
+        for wallet in wallets {
+            let id = wallet.tradingWalletID(userID: session.client.userID)
+            session.managedTasks.submit(SyncWeb3OrdersTask(walletID: id, refreshOpen: false))
         }
     }
     
     private func loadPreviousPage() {
         guard let firstItem else {
-            Logger.general.debug(category: "TradeOrders", message: "No firstItem, abort loading")
+            session.client.logs.general.debug(category: "TradeOrders", message: "No firstItem, abort loading")
             return
         }
-        Logger.general.debug(category: "TradeOrders", message: "Will load before \(firstItem.createdAt)")
+        session.client.logs.general.debug(category: "TradeOrders", message: "Will load before \(firstItem.createdAt)")
         let operation = LoadLocalDataOperation(
             viewController: self,
             behavior: .prepend(offset: firstItem),
             filter: filter,
             sorting: sorting
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
     private func loadNextPage() {
         guard let lastItem else {
-            Logger.general.debug(category: "TradeOrders", message: "No lastItem, abort loading")
+            session.client.logs.general.debug(category: "TradeOrders", message: "No lastItem, abort loading")
             return
         }
-        Logger.general.debug(category: "TradeOrders", message: "Will load after \(lastItem.createdAt)")
+        session.client.logs.general.debug(category: "TradeOrders", message: "Will load after \(lastItem.createdAt)")
         let operation = LoadLocalDataOperation(
             viewController: self,
             behavior: .append(offset: lastItem),
             filter: filter,
             sorting: sorting
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
 }
@@ -338,18 +338,18 @@ extension TradeOrdersViewController: UICollectionViewDelegate {
         guard let id = dataSource.itemIdentifier(for: indexPath), let viewModel = viewModels[id] else {
             return
         }
-        let viewController = TradeOrderViewController(viewModel: viewModel)
+        let viewController = TradeOrderViewController(session: session, viewModel: viewModel)
         navigationController?.pushViewController(viewController, animated: true)
     }
     
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         switch indexPath {
         case loadPreviousPageIndexPath:
-            Logger.general.debug(category: "TradeOrders", message: "Previous canary consumed")
+            session.client.logs.general.debug(category: "TradeOrders", message: "Previous canary consumed")
             loadPreviousPageIndexPath = nil
             loadPreviousPage()
         case loadNextPageIndexPath:
-            Logger.general.debug(category: "TradeOrders", message: "Next canary consumed")
+            session.client.logs.general.debug(category: "TradeOrders", message: "Next canary consumed")
             loadNextPageIndexPath = nil
             loadNextPage()
         default:
@@ -517,49 +517,54 @@ extension TradeOrdersViewController {
 
 extension TradeOrdersViewController {
     
-    private class ReloadSingleItemOperation: Operation {
+    private class ReloadSingleItemOperation: TransactionHistoryLoader.Request {
+        
+        private let session: SignedInSession
         
         private let orderID: String
         
         private weak var viewController: TradeOrdersViewController?
         
-        init(viewController: TradeOrdersViewController?, orderID: String) {
+        init(viewController: TradeOrdersViewController, orderID: String) {
+            self.session = viewController.session
             self.viewController = viewController
             self.orderID = orderID
         }
         
-        override func main() {
-            guard let order = Web3OrderDAO.shared.order(id: orderID) else {
+        func load() async throws {
+            guard let order = try await session.web3Store.orders.order(id: orderID) else {
                 return
             }
             let wallet: Wallet
-            if order.walletID == myUserId {
+            if order.walletID == session.client.userID {
                 wallet = .privacy
-            } else if let commonWallet = Web3WalletDAO.shared.wallet(id: order.walletID) {
+            } else if let commonWallet = try await session.web3Store.wallets.wallet(id: order.walletID) {
                 wallet = .common(commonWallet)
             } else {
                 return
             }
-            let payToken = TokenDAO.shared.tradeOrderToken(id: order.payAssetID)
-            ?? Web3TokenDAO.shared.tradeOrderToken(id: order.payAssetID)
-            let receiveToken = TokenDAO.shared.tradeOrderToken(id: order.receiveAssetID)
-            ?? Web3TokenDAO.shared.tradeOrderToken(id: order.receiveAssetID)
+            let tokens = try await TradeOrderTokenLoader(session: session).tradeOrderTokens(orders: [order])
+            let payToken = tokens[order.payAssetID]
+            let receiveToken = tokens[order.receiveAssetID]
             let viewModel = TradeOrderViewModel(order: order, wallet: wallet, payToken: payToken, receiveToken: receiveToken)
-            Logger.general.debug(category: "TradeOrders", message: "Reload item: \(viewModel.createdAt)")
-            DispatchQueue.main.sync {
-                guard let viewController, !isCancelled else {
-                    return
-                }
-                viewController.viewModels[viewModel.orderID] = viewModel
-                var dataSnapshot = viewController.dataSource.snapshot()
-                dataSnapshot.reloadItems([viewModel.orderID])
-                viewController.dataSource.apply(dataSnapshot, animatingDifferences: false)
+            session.client.logs.general.debug(category: "TradeOrders", message: "Reload item: \(viewModel.createdAt)")
+            guard let viewController, !Task.isCancelled else {
+                return
             }
+            viewController.viewModels[viewModel.orderID] = viewModel
+            var dataSnapshot = viewController.dataSource.snapshot()
+            guard dataSnapshot.indexOfItem(viewModel.orderID) != nil else {
+                return
+            }
+            dataSnapshot.reloadItems([viewModel.orderID])
+            await viewController.dataSource.apply(dataSnapshot, animatingDifferences: false)
         }
         
     }
     
-    private class LoadLocalDataOperation: Operation {
+    private class LoadLocalDataOperation: TransactionHistoryLoader.Request {
+        
+        private let session: SignedInSession
         
         enum Behavior: CustomDebugStringConvertible {
             
@@ -600,11 +605,12 @@ extension TradeOrdersViewController {
         private weak var viewController: TradeOrdersViewController?
         
         init(
-            viewController: TradeOrdersViewController?,
+            viewController: TradeOrdersViewController,
             behavior: Behavior,
             filter: TradeOrder.Filter,
             sorting: TradeOrder.Sorting
         ) {
+            self.session = viewController.session
             self.viewController = viewController
             self.behavior = behavior
             self.filter = filter
@@ -612,9 +618,9 @@ extension TradeOrdersViewController {
             assert(limit > loadMoreThreshold)
         }
         
-        override func main() {
-            Logger.general.debug(category: "TradeOrders", message: "Load with behavior: \(behavior), filter: \(filter.description), order: \(sorting)")
-            let offset: Web3OrderDAO.Offset? = switch behavior {
+        func load() async throws {
+            session.client.logs.general.debug(category: "TradeOrders", message: "Load with behavior: \(behavior), filter: \(filter.description), order: \(sorting)")
+            let offset: Web3Store.Orders.Offset? = switch behavior {
             case .reload:
                     .none
             case .reloadVisibleItems(let offset):
@@ -625,8 +631,9 @@ extension TradeOrdersViewController {
                     .after(offset: offset, includesOffset: false)
             }
             
-            let orders = Web3OrderDAO.shared.orders(
+            let orders = try await session.web3Store.orders.orders(
                 offset: offset,
+                userID: session.client.userID,
                 filter: filter,
                 sorting: sorting,
                 limit: limit
@@ -634,18 +641,18 @@ extension TradeOrdersViewController {
             
             let wallets: [String: Wallet]
             if filter.wallets.isEmpty {
-                var allWallets: [String: Wallet] = [myUserId: .privacy]
-                for wallet in Web3WalletDAO.shared.wallets() {
+                var allWallets: [String: Wallet] = [session.client.userID: .privacy]
+                for wallet in try await session.web3Store.wallets.wallets() {
                     allWallets[wallet.walletID] = .common(wallet)
                 }
                 wallets = allWallets
             } else {
                 wallets = filter.wallets.reduce(into: [:]) { results, wallet in
-                    results[wallet.tradingWalletID] = wallet
+                    results[wallet.tradingWalletID(userID: session.client.userID)] = wallet
                 }
             }
             
-            let tokens = Web3OrderDAO.shared.tradeOrderTokens(orders: orders)
+            let tokens = try await TradeOrderTokenLoader(session: session).tradeOrderTokens(orders: orders)
             
             let viewModels: [TradeOrderViewModel] = orders.compactMap { order in
                 guard let wallet = wallets[order.walletID] else {
@@ -659,16 +666,14 @@ extension TradeOrdersViewController {
                 )
             }
             
-            Logger.general.debug(category: "TradeOrders", message: "Loaded \(viewModels.count) items:\n\(viewModels.map(\.createdAt))")
+            session.client.logs.general.debug(category: "TradeOrders", message: "Loaded \(viewModels.count) items:\n\(viewModels.map(\.createdAt))")
             
             var dataSnapshot: DataSourceSnapshot
             switch behavior {
             case .reload, .reloadVisibleItems:
                 dataSnapshot = DataSourceSnapshot()
             case .prepend, .append:
-                let snapshot = DispatchQueue.main.sync {
-                    viewController?.dataSource.snapshot()
-                }
+                let snapshot = viewController?.dataSource.snapshot()
                 if let snapshot {
                     dataSnapshot = snapshot
                 } else {
@@ -716,94 +721,93 @@ extension TradeOrdersViewController {
                 }
             }
             
-            DispatchQueue.main.sync {
-                guard let controller = viewController, !isCancelled else {
-                    return
+            guard let controller = viewController, !Task.isCancelled else {
+                return
+            }
+            controller.sorting = sorting
+            switch behavior {
+            case .reload, .reloadVisibleItems:
+                controller.viewModels = viewModels.reduce(into: [:]) { results, item in
+                    results[item.orderID] = item
                 }
-                controller.sorting = sorting
-                switch behavior {
-                case .reload, .reloadVisibleItems:
-                    controller.viewModels = viewModels.reduce(into: [:]) { results, item in
-                        results[item.orderID] = item
-                    }
-                case .prepend, .append:
-                    for viewModel in viewModels {
-                        controller.viewModels[viewModel.orderID] = viewModel
-                    }
+            case .prepend, .append:
+                for viewModel in viewModels {
+                    controller.viewModels[viewModel.orderID] = viewModel
                 }
-                switch behavior {
-                case .reload:
-                    controller.loadPreviousPageIndexPath = nil
-                    controller.firstItem = nil
-                    Logger.general.debug(category: "TradeOrders", message: "Going to table top by reloading")
-                    controller.collectionView.setContentOffset(.zero, animated: false)
+            }
+            switch behavior {
+            case .reload:
+                controller.loadPreviousPageIndexPath = nil
+                controller.firstItem = nil
+                session.client.logs.general.debug(category: "TradeOrders", message: "Going to table top by reloading")
+                controller.collectionView.setContentOffset(.zero, animated: false)
+                await controller.dataSource.applySnapshotUsingReloadData(dataSnapshot)
+            case .reloadVisibleItems:
+                controller.withCollectionViewContentOffsetManaged {
+                    if let item = viewModels.first {
+                        controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
+                        controller.firstItem = item
+                        session.client.logs.general.debug(category: "TradeOrders", message: "Set previous canary \(item.createdAt)")
+                    } else {
+                        controller.loadPreviousPageIndexPath = nil
+                        controller.firstItem = nil
+                        session.client.logs.general.debug(category: "TradeOrders", message: "Previous canary cleared")
+                    }
                     controller.dataSource.applySnapshotUsingReloadData(dataSnapshot)
-                case .reloadVisibleItems:
-                    controller.withCollectionViewContentOffsetManaged {
-                        if let item = viewModels.first {
-                            controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
-                            controller.firstItem = item
-                            Logger.general.debug(category: "TradeOrders", message: "Set previous canary \(item.createdAt)")
-                        } else {
-                            controller.loadPreviousPageIndexPath = nil
-                            controller.firstItem = nil
-                            Logger.general.debug(category: "TradeOrders", message: "Previous canary cleared")
-                        }
-                        controller.dataSource.applySnapshotUsingReloadData(dataSnapshot)
+                }
+            case .prepend:
+                controller.withCollectionViewContentOffsetManaged {
+                    if let item = viewModels.first {
+                        controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
+                        controller.firstItem = item
+                        session.client.logs.general.debug(category: "TradeOrders", message: "Set previous canary \(item.createdAt)")
+                    } else {
+                        controller.loadPreviousPageIndexPath = nil
+                        controller.firstItem = nil
+                        session.client.logs.general.debug(category: "TradeOrders", message: "Previous canary cleared")
                     }
-                case .prepend:
-                    controller.withCollectionViewContentOffsetManaged {
-                        if let item = viewModels.first {
-                            controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
-                            controller.firstItem = item
-                            Logger.general.debug(category: "TradeOrders", message: "Set previous canary \(item.createdAt)")
-                        } else {
-                            controller.loadPreviousPageIndexPath = nil
-                            controller.firstItem = nil
-                            Logger.general.debug(category: "TradeOrders", message: "Previous canary cleared")
-                        }
-                        controller.dataSource.apply(dataSnapshot, animatingDifferences: false)
-                    }
-                case .append:
                     controller.dataSource.apply(dataSnapshot, animatingDifferences: false)
                 }
-                controller.updateEmptyIndicator(numberOfItems: dataSnapshot.numberOfItems)
-                switch behavior {
-                case .prepend:
-                    // Index path changes after prepending
-                    if let lastItem = controller.lastItem {
-                        controller.loadNextPageIndexPath = controller.dataSource.indexPath(for: lastItem.orderID)
-                    }
-                case .reload, .reloadVisibleItems, .append:
-                    if viewModels.count >= limit,
-                       let canary = viewModels.last,
-                       let indexPath = controller.dataSource.indexPath(for: canary.orderID)
-                    {
-                        Logger.general.debug(category: "TradeOrders", message: "Set next canary \(canary.createdAt)")
-                        controller.loadNextPageIndexPath = indexPath
-                        controller.lastItem = canary
-                    } else {
-                        Logger.general.debug(category: "TradeOrders", message: "Next canary cleared")
-                        controller.loadNextPageIndexPath = nil
-                        controller.lastItem = nil
-                    }
+            case .append:
+                await controller.dataSource.apply(dataSnapshot, animatingDifferences: false)
+            }
+            controller.updateEmptyIndicator(numberOfItems: dataSnapshot.numberOfItems)
+            switch behavior {
+            case .prepend:
+                // Index path changes after prepending
+                if let lastItem = controller.lastItem {
+                    controller.loadNextPageIndexPath = controller.dataSource.indexPath(for: lastItem.orderID)
                 }
-                controller.pendingOrdersLoader?.pause()
-                let pendingOrderIDs = controller.viewModels.values.compactMap { viewModel in
-                    switch viewModel.state.knownCase {
-                    case .created, .pending, .cancelling:
-                        viewModel.orderID
-                    default:
-                        nil
-                    }
+            case .reload, .reloadVisibleItems, .append:
+                if viewModels.count >= limit,
+                   let canary = viewModels.last,
+                   let indexPath = controller.dataSource.indexPath(for: canary.orderID)
+                {
+                    session.client.logs.general.debug(category: "TradeOrders", message: "Set next canary \(canary.createdAt)")
+                    controller.loadNextPageIndexPath = indexPath
+                    controller.lastItem = canary
+                } else {
+                    session.client.logs.general.debug(category: "TradeOrders", message: "Next canary cleared")
+                    controller.loadNextPageIndexPath = nil
+                    controller.lastItem = nil
                 }
-                if !pendingOrderIDs.isEmpty {
-                    let pendingOrdersLoader = PendingTradeOrderLoader(
-                        behavior: .watchOrders(orderIDs: pendingOrderIDs)
-                    )
-                    controller.pendingOrdersLoader = pendingOrdersLoader
-                    pendingOrdersLoader.start(after: pendingOrdersLoader.refreshInterval)
+            }
+            controller.pendingOrdersLoader?.pause()
+            let pendingOrderIDs = controller.viewModels.values.compactMap { viewModel in
+                switch viewModel.state.knownCase {
+                case .created, .pending, .cancelling:
+                    viewModel.orderID
+                default:
+                    nil
                 }
+            }
+            if !pendingOrderIDs.isEmpty {
+                let pendingOrdersLoader = PendingTradeOrderLoader(
+                    session: session,
+                    behavior: .watchOrders(orderIDs: pendingOrderIDs)
+                )
+                controller.pendingOrdersLoader = pendingOrdersLoader
+                pendingOrdersLoader.start(after: pendingOrdersLoader.refreshInterval)
             }
         }
     }

@@ -31,13 +31,20 @@ class AssetConfirmationWindow: BottomSheetView {
         super.dismissPopupController(animated: animated)
     }
 
-    func render(asset: AssetItem, amount: String, memo: String, fiatMoneyAmount: String? = nil, completion: @escaping CompletionHandler) -> BottomSheetView {
+    func render(
+        asset: AssetItem,
+        amount: String,
+        memo: String,
+        fiatMoneyAmount: String?,
+        currency: FiatCurrency,
+        completion: @escaping CompletionHandler,
+    ) -> BottomSheetView {
         self.completion = completion
 
         let amountToken = CurrencyFormatter.localizedString(from: amount, locale: .current, format: .precision, sign: .whenNegative, symbol: .custom(asset.symbol)) ?? amount
-        let amountExchange = FiatCurrency.current.localizedPrice(amount: amount, priceUSD: asset.priceUsd)
+        let amountExchange = currency.localizedPrice(amount: amount, priceUSD: asset.priceUsd)
         if let fiatMoneyAmount = fiatMoneyAmount {
-            amountLabel.text = fiatMoneyAmount + " " + FiatCurrency.current.code
+            amountLabel.text = fiatMoneyAmount + " " + currency.code
             amountExchangeLabel.text = amountToken
         } else {
             amountLabel.text = amountToken
@@ -53,11 +60,18 @@ class AssetConfirmationWindow: BottomSheetView {
         return self
     }
     
-    func render(token: MixinTokenItem, tokenAmount: Decimal, fiatMoneyAmount: Decimal, memo: String, completion: @escaping CompletionHandler) {
+    func render(
+        token: MixinTokenItem,
+        tokenAmount: Decimal,
+        fiatMoneyAmount: Decimal,
+        currency: FiatCurrency,
+        memo: String,
+        completion: @escaping CompletionHandler,
+    ) {
         self.completion = completion
         
         amountLabel.text = CurrencyFormatter.localizedString(from: tokenAmount, format: .precision, sign: .whenNegative, symbol: .custom(token.symbol))
-        amountExchangeLabel.text = "≈ " + FiatCurrency.current.symbol + CurrencyFormatter.localizedString(from: fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never)
+        amountExchangeLabel.text = "≈ " + currency.symbol + CurrencyFormatter.localizedString(from: fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never)
         
         assetIconView.setIcon(token: token)
         memoLabel.isHidden = memo.isEmpty

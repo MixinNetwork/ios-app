@@ -1,5 +1,8 @@
+import MixinClient
+import MessagingEngine
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinStorage
 
 class StaticMessagesViewController: UIViewController {
     
@@ -10,17 +13,27 @@ class StaticMessagesViewController: UIViewController {
     
     let conversationId: String
     let queue = DispatchQueue(label: "one.mixin.messenger.StaticMessagesViewController")
-    let factory = ViewModelFactory()
+    let session: SignedInSession
+    let client: MixinClient
+    let factory: ViewModelFactory
     
     var dates: [String] = []
     var viewModels: [String: [MessageViewModel]] = [:]
     
     private let audioManager: StaticAudioMessagePlayingManager
     
+    private var eventTask: Task<Void, Never>?
     private var didPlayAudioMessage = false
     private var indexPathToFlashAfterAnimationFinished: IndexPath?
     
-    init(conversationId: String, audioManager: StaticAudioMessagePlayingManager) {
+    init(
+        session: SignedInSession,
+        conversationId: String,
+        audioManager: StaticAudioMessagePlayingManager,
+    ) {
+        self.session = session
+        self.client = session.client
+        self.factory = ViewModelFactory(client: session.client, messageFonts: session.messageFonts)
         self.conversationId = conversationId
         self.audioManager = audioManager
         let nib = R.nib.staticMessagesView
@@ -31,13 +44,17 @@ class StaticMessagesViewController: UIViewController {
         fatalError("init(coder:) has not been implemented")
     }
     
+    deinit {
+        eventTask?.cancel()
+    }
+    
     override var canBecomeFirstResponder: Bool {
         true
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        wallpaperImageView.wallpaper = Wallpaper.wallpaper(for: .conversation(conversationId))
+        wallpaperImageView.wallpaper = Wallpaper.wallpaper(for: .conversation(conversationId), client: client)
         audioManager.delegate = self
         
         tableView.backgroundColor = .clear
@@ -49,19 +66,14 @@ class StaticMessagesViewController: UIViewController {
         tapRecognizer.delegate = self
         tableView.addGestureRecognizer(tapRecognizer)
         
-        let center = NotificationCenter.default
-        center.addObserver(self,
-                           selector: #selector(updateAttachmentProgress(_:)),
-                           name: AttachmentLoadingJob.progressNotification,
-                           object: nil)
-        center.addObserver(self,
-                           selector: #selector(updateMessageMediaStatus(_:)),
-                           name: MessageDAO.messageMediaStatusDidUpdateNotification,
-                           object: nil)
-        center.addObserver(self,
-                           selector: #selector(conversationDidChange(_:)),
-                           name: MixinServices.conversationDidChangeNotification,
-                           object: nil)
+        eventTask = Task { @MainActor [weak self, client] in
+            for await event in await client.events() {
+                guard !Task.isCancelled else {
+                    return
+                }
+                self?.conversationDidChange(event)
+            }
+        }
     }
     
     override func viewDidDisappear(_ animated: Bool) {
@@ -99,7 +111,7 @@ class StaticMessagesViewController: UIViewController {
     func categorizedViewModels(with items: [MessageItem], fits layoutWidth: CGFloat) -> (dates: [String], viewModels: [String: [MessageViewModel]]) {
         for item in items where item.category.hasSuffix("_STICKER") {
             if item.stickerId == nil {
-                item.category = MessageCategory.SIGNAL_TEXT.rawValue
+                item.category = MessageCategory.signalText.rawValue
                 item.content = R.string.localizable.content_sticker()
             }
         }
@@ -145,6 +157,26 @@ class StaticMessagesViewController: UIViewController {
         }
         presenter.dismiss(animated: true) {
             completion(presenter)
+        }
+    }
+    
+    func conversationDidChange(_ event: MessagingEvent) {
+        switch event {
+        case let .messageMediaStatusUpdated(messageId, id, _, _) where id == conversationId,
+             let .messageRecalled(messageId, id, _) where id == conversationId:
+            Task { [weak self, client] in
+                guard let message = try? await client.messages.fetchItem(id: messageId),
+                      let self, let indexPath = self.indexPath(where: { $0.messageId == messageId }) else {
+                    return
+                }
+                let date = DateFormatter.yyyymmdd.string(from: message.createdAt.toUTCDate())
+                if let style = viewModel(at: indexPath)?.style {
+                    viewModels[date]?[indexPath.row] = factory.viewModel(withMessage: message, style: style, fits: view.bounds.width)
+                    tableView.reloadData()
+                }
+            }
+        default:
+            break
         }
     }
     
@@ -222,7 +254,7 @@ extension StaticMessagesViewController {
         {
             let message = viewModel.message
             let isImageOrVideo = message.category.hasSuffix("_IMAGE") || message.category.hasSuffix("_VIDEO")
-            let mediaStatusIsReady = message.mediaStatus == MediaStatus.DONE.rawValue || message.mediaStatus == MediaStatus.READ.rawValue
+            let mediaStatusIsReady = message.mediaStatus == MediaStatus.done.rawValue || message.mediaStatus == MediaStatus.read.rawValue
             
             if let quoteMessageId = viewModel.message.quoteMessageId,
                !quoteMessageId.isEmpty,
@@ -236,10 +268,10 @@ extension StaticMessagesViewController {
                 } else {
                     indexPathToFlashAfterAnimationFinished = indexPath
                 }
-            } else if message.category.hasSuffix("_AUDIO"), message.mediaStatus == MediaStatus.DONE.rawValue || message.mediaStatus == MediaStatus.READ.rawValue {
+            } else if message.isAudioReadyForPlayback {
                 if audioManager.playingMessage?.messageId == message.messageId, audioManager.player?.status == .playing {
                     audioManager.pause()
-                } else if CallService.shared.hasCall {
+                } else if session.calls.hasCall {
                     alert(R.string.localizable.call_on_another_call_hint())
                 } else {
                     (cell as? AudioMessageCell)?.updateUnreadStyle()
@@ -249,7 +281,7 @@ extension StaticMessagesViewController {
             } else if (isImageOrVideo && mediaStatusIsReady) || message.category.hasSuffix("_LIVE"),
                       let cell = cell as? PhotoRepresentableMessageCell,
                       let sceneDelegate = cell.window?.windowScene?.delegate as? SceneDelegate,
-                      let galleryViewController = sceneDelegate.prepareGalleryWindow()?.galleryViewController,
+                      let galleryViewController = sceneDelegate.prepareGalleryWindow(session: session)?.galleryViewController,
                       !galleryViewController.isPresented
             {
                 var items: [GalleryItem] = []
@@ -266,7 +298,7 @@ extension StaticMessagesViewController {
                     galleryViewController.show(items: items, index: index, from: cell)
                 }
             } else if message.category.hasSuffix("_DATA"), let viewModel = viewModel as? DataMessageViewModel, let cell = cell as? DataMessageCell {
-                if viewModel.mediaStatus == MediaStatus.DONE.rawValue || viewModel.mediaStatus == MediaStatus.READ.rawValue {
+                if viewModel.mediaStatus == MediaStatus.done.rawValue || viewModel.mediaStatus == MediaStatus.read.rawValue {
                     if let filename = message.mediaUrl {
                         let openDocument = { (url: URL) in
                             let controller = UIDocumentInteractionController(url: url)
@@ -278,34 +310,19 @@ extension StaticMessagesViewController {
                         if let url = attachmentURL(withFilename: filename), FileManager.default.fileExists(atPath: url.path) {
                             openDocument(url)
                         } else {
-                            let url = AttachmentContainer.url(for: .files, filename: filename)
-                            if FileManager.default.fileExists(atPath: url.path) {
+                            if let url = client.attachments.fileURL(for: .files, filename: filename), FileManager.default.fileExists(atPath: url.path) {
                                 openDocument(url)
                             }
                         }
                     }
                 } else {
-                    attachmentLoadingCellDidSelectNetworkOperation(cell)
+                    cell.toggleAttachmentTransfer()
                 }
             } else if message.category.hasSuffix("_CONTACT"), let shareUserId = message.sharedUserId {
-                if shareUserId == myUserId {
-                    guard let account = LoginManager.shared.account else {
-                        return
-                    }
-                    let user = UserItem.createUser(from: account)
-                    let vc = UserProfileViewController(user: user)
-                    dismissForInteraction { presenter in
-                        presenter.present(vc, animated: true, completion: nil)
-                    }
-                } else if let user = UserDAO.shared.getUser(userId: shareUserId) {
-                    let vc = UserProfileViewController(user: user)
-                    dismissForInteraction { presenter in
-                        presenter.present(vc, animated: true, completion: nil)
-                    }
-                }
+                showUser(id: shareUserId)
             } else if message.category.hasSuffix("_POST") {
-                let message = Message.createMessage(message: message)
-                let post = PostWebViewController(message: message)
+                let message = Message(item: message)
+                let post = PostWebViewController(session: session, message: message)
                 dismissForInteraction { _ in
                     UIApplication.shared.homeNavigationController?.pushViewController(post, animated: true)
                 }
@@ -314,26 +331,18 @@ extension StaticMessagesViewController {
                 dismissForInteraction { _ in
                     UIApplication.shared.homeNavigationController?.pushViewController(vc, animated: true)
                 }
-            } else if message.category == MessageCategory.APP_CARD.rawValue, let appCard = message.appCard {
+            } else if message.category == MessageCategory.appCard.rawValue, let appCard = message.appCard {
                 guard let appId = appCard.appID, !appId.isEmpty, case let .v0(content) = appCard else {
                     return
                 }
-                DispatchQueue.global().async {
-                    var app = AppDAO.shared.getApp(appId: appId)
-                    var verified = UserDAO.shared.isVerified(userID: appId)
-                    if app == nil {
-                        if case let .success(response) = UserAPI.showUser(userId: appId) {
-                            UserDAO.shared.updateUsers(users: [response])
-                            app = response.app
-                            verified = response.isVerified
-                        }
-                    }
+                Task {
+                    let (app, verified) = await client.appEnvironment(userID: appId)
                     guard let app else {
                         return
                     }
                     DispatchQueue.main.async {
                         self.dismissForInteraction { _ in
-                            guard !UrlWindow.checkUrl(url: content.action) else {
+                            guard !self.session.urlRouter.open(content.action, from: .other) else {
                                 return
                             }
                             guard let navigationController = UIApplication.shared.homeNavigationController else {
@@ -350,10 +359,10 @@ extension StaticMessagesViewController {
                     }
                 }
             } else if message.category.hasSuffix("_TRANSCRIPT") {
-                let vc = TranscriptPreviewViewController(transcriptMessage: message)
+                let vc = TranscriptPreviewViewController(session: session, transcriptMessage: message)
                 present(vc, animated: true, completion: nil)
             } else if message.category.hasSuffix("_STICKER") {
-                let vc = StickerPreviewViewController(message: message)
+                let vc = StickerPreviewViewController(stickerStore: session.stickers, message: message)
                 vc.presentAsChild(of: self)
             }
         }
@@ -373,8 +382,8 @@ extension StaticMessagesViewController: UITableViewDataSource {
             return self.tableView.dequeueReusableCell(withReuseId: .unknown, for: indexPath)
         }
         let cell = self.tableView.dequeueReusableCell(withMessage: viewModel.message, for: indexPath)
-        if let cell = cell as? AttachmentLoadingMessageCell {
-            cell.attachmentLoadingDelegate = self
+        if let cell = cell as? UnreadHintMessageCell {
+            cell.label.font = viewModel.fonts.systemMessage
         }
         if let cell = cell as? DetailInfoMessageCell {
             cell.delegate = self
@@ -426,15 +435,14 @@ extension StaticMessagesViewController: UIScrollViewDelegate {
 extension StaticMessagesViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        if let viewModel = viewModel(at: indexPath) as? AttachmentLoadingViewModel, viewModel.automaticallyLoadsAttachment {
-            viewModel.beginAttachmentLoading(isTriggeredByUser: false)
-        }
         if let cell = cell as? AttachmentLoadingMessageCell {
+            cell.observeAttachment()
             cell.updateOperationButtonStyle()
         }
     }
     
     func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? AttachmentLoadingMessageCell)?.transferObservation = nil
         (cell as? PhotoRepresentableMessageCell)?.setGalleryContentHidden(false)
     }
     
@@ -455,6 +463,7 @@ extension StaticMessagesViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         let header = tableView.dequeueReusableHeaderFooterView(withIdentifier: ConversationTableView.ReuseId.header.rawValue) as! ConversationDateHeaderView
+        header.label.font = session.messageFonts.current.systemMessage
         let date = dates[section]
         header.label.text = DateFormatter.yyyymmdd.date(from: date)?.chatTimeAgo()
         return header
@@ -512,16 +521,11 @@ extension StaticMessagesViewController: AppButtonDelegate {
         guard let url = URL(string: action), url.scheme?.lowercased() != "input" else {
             return
         }
-        DispatchQueue.global().async { [weak self] in
-            var app = AppDAO.shared.getApp(appId: appID)
-            var verified = UserDAO.shared.isVerified(userID: appID)
-            if app == nil, !appID.isEmpty {
-                if case let .success(response) = UserAPI.showUser(userId: appID) {
-                    UserDAO.shared.updateUsers(users: [response])
-                    app = response.app
-                    verified = response.isVerified
-                }
+        Task { [weak self] in
+            guard let client = self?.client else {
+                return
             }
+            let (app, verified) = await client.appEnvironment(userID: appID)
             DispatchQueue.main.async {
                 self?.open(
                     url: url,
@@ -557,28 +561,6 @@ extension StaticMessagesViewController: AppButtonDelegate {
     
 }
 
-// MARK: - AttachmentLoadingMessageCellDelegate
-extension StaticMessagesViewController: AttachmentLoadingMessageCellDelegate {
-    
-    func attachmentLoadingCellDidSelectNetworkOperation(_ cell: UITableViewCell & AttachmentLoadingMessageCell) {
-        guard let indexPath = tableView.indexPath(for: cell), let viewModel = viewModel(at: indexPath) as? MessageViewModel & AttachmentLoadingViewModel else {
-            return
-        }
-        switch viewModel.operationButtonStyle {
-        case .download, .upload:
-            viewModel.beginAttachmentLoading(isTriggeredByUser: true)
-            viewModel.operationButtonStyle = .busy(progress: 0)
-        case .busy:
-            viewModel.cancelAttachmentLoading(isTriggeredByUser: true)
-            viewModel.operationButtonStyle = .download
-        case .expired, .finished:
-            break
-        }
-        cell.updateOperationButtonStyle()
-    }
-    
-}
-
 // MARK: - UIDocumentInteractionControllerDelegate
 extension StaticMessagesViewController: UIDocumentInteractionControllerDelegate {
     
@@ -594,14 +576,24 @@ extension StaticMessagesViewController: DetailInfoMessageCellDelegate {
     func detailInfoMessageCellDidSelectFullname(_ cell: DetailInfoMessageCell) {
         guard
             let indexPath = tableView.indexPath(for: cell),
-            let message = viewModel(at: indexPath)?.message,
-            let user = UserDAO.shared.getUser(userId: message.userId)
+            let message = viewModel(at: indexPath)?.message
         else {
             return
         }
-        let vc = UserProfileViewController(user: user)
-        dismissForInteraction { presenter in
-            presenter.present(vc, animated: true, completion: nil)
+        showUser(id: message.userId)
+    }
+    
+    private func showUser(id: String) {
+        Task { [weak self, client] in
+            guard let user = try? await client.users.fetchItem(id: id) else {
+                return
+            }
+            guard let self else {
+                return
+            }
+            dismissForInteraction { [session] presenter in
+                presenter.present(UserProfileViewController(session: session, user: user), animated: true)
+            }
         }
     }
     
@@ -669,85 +661,6 @@ extension StaticMessagesViewController: StaticAudioMessagePlayingManagerDelegate
     
 }
 
-// MARK: - Callbacks
-extension StaticMessagesViewController {
-    
-    @objc func conversationDidChange(_ sender: Notification) {
-        guard let change = sender.object as? ConversationChange, change.conversationId == conversationId else {
-            return
-        }
-        switch change.action {
-        case .updateMessage(let messageId), .recallMessage(let messageId):
-            queue.async { [weak self] in
-                guard let self = self else {
-                    return
-                }
-                guard let indexPath = self.indexPath(where: { $0.messageId == messageId }) else {
-                    return
-                }
-                guard let message = MessageDAO.shared.getFullMessage(messageId: messageId) else {
-                    return
-                }
-                DispatchQueue.main.sync {
-                    let layoutWidth = self.view.bounds.width
-                    let date = DateFormatter.yyyymmdd.string(from: message.createdAt.toUTCDate())
-                    if let style = self.viewModels[date]?[indexPath.row].style {
-                        let viewModel = self.factory.viewModel(withMessage: message, style: style, fits: layoutWidth)
-                        self.viewModels[date]?[indexPath.row] = viewModel
-                        self.tableView.reloadData()
-                    }
-                }
-            }
-        default:
-            return
-        }
-    }
-    
-    @objc private func updateAttachmentProgress(_ notification: Notification) {
-        guard
-            let userInfo = notification.userInfo,
-            let messageId = userInfo[AttachmentLoadingJob.UserInfoKey.messageId] as? String,
-            let progress = userInfo[AttachmentLoadingJob.UserInfoKey.progress] as? Double,
-            let indexPath = indexPath(where: { $0.messageId == messageId })
-        else {
-            return
-        }
-        if let viewModel = viewModel(at: indexPath) as? MessageViewModel & AttachmentLoadingViewModel {
-            viewModel.progress = progress
-        }
-        if let cell = tableView.cellForRow(at: indexPath) as? AttachmentLoadingMessageCell {
-            cell.updateProgress()
-        }
-    }
-    
-    @objc private func updateMessageMediaStatus(_ notification: Notification) {
-        guard
-            let userInfo = notification.userInfo,
-            let messageId = userInfo[MessageDAO.UserInfoKey.messageId] as? String,
-            let mediaStatus = userInfo[MessageDAO.UserInfoKey.mediaStatus] as? MediaStatus,
-            let indexPath = indexPath(where: { $0.messageId == messageId })
-        else {
-            return
-        }
-        let viewModel = viewModel(at: indexPath)
-        let cell = tableView?.cellForRow(at: indexPath)
-        if let viewModel = viewModel as? AttachmentLoadingViewModel {
-            viewModel.mediaStatus = mediaStatus.rawValue
-            if let cell = cell as? (PhotoRepresentableMessageCell & AttachmentExpirationHintingMessageCell) {
-                cell.updateOperationButtonAndExpiredHintLabel()
-            } else if let cell = cell as? AttachmentLoadingMessageCell {
-                cell.updateOperationButtonStyle()
-            }
-        } else {
-            viewModel?.message.mediaStatus = mediaStatus.rawValue
-        }
-        if let cell = cell as? AudioMessageCell {
-            cell.updateUnreadStyle()
-        }
-    }
-    
-}
-
 // MARK: - Private works
 extension StaticMessagesViewController {
     
@@ -783,7 +696,7 @@ extension StaticMessagesViewController {
         shareable: Bool?,
     ) {
         dismissForInteraction { _ in
-            guard !self.openUrlOutsideApplication(url), !UrlWindow.checkUrl(url: url) else {
+            guard !self.openUrlOutsideApplication(url), !self.session.urlRouter.open(url, from: .other) else {
                 return
             }
             guard let navigationController = UIApplication.shared.homeNavigationController else {

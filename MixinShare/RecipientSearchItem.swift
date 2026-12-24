@@ -1,76 +1,80 @@
 import Foundation
-import MixinServices
+import MixinClient
 
-class RecipientSearchItem {
-
-    let conversationId: String
+struct RecipientSearchItem: Sendable {
+    
+    let conversationID: String
     let name: String
-    let userId: String
-    let avatarUrl: String
-    let iconUrl: String
-    let category: String
-    let isBot : Bool
-    let isVerified : Bool
-    let membership: User.Membership?
-    let identityNumber: String
-    let phoneNumber: String
-
-    init?(conversation: ConversationItem) {
-        if conversation.category == ConversationCategory.CONTACT.rawValue {
-            name = conversation.ownerFullName
-            identityNumber = conversation.ownerIdentityNumber
-        } else if conversation.category == ConversationCategory.GROUP.rawValue {
-            name = conversation.name
-            identityNumber = ""
+    let avatarURL: URL?
+    let user: User?
+    
+    init(conversationID: String, user: User) {
+        self.conversationID = conversationID
+        self.name = user.fullName ?? user.identityNumber
+        self.avatarURL = user.avatarURL.flatMap(URL.init(string:))
+        self.user = user
+    }
+    
+    init(group: Conversation, iconsURL: URL) {
+        conversationID = group.conversationID
+        name = group.name ?? ""
+        user = nil
+        if let icon = group.iconURL, AttachmentStorageLocation.isSafePathComponent(icon) {
+            avatarURL = iconsURL.appendingPathComponent(icon)
+        } else if let icon = group.iconURL, let url = URL(string: icon),
+                  url.scheme == "https" || url.scheme == "http" {
+            avatarURL = url
         } else {
-            return nil
+            avatarURL = nil
         }
-        category = conversation.category ?? ""
-        iconUrl = conversation.iconUrl
-        userId = conversation.ownerId
-        avatarUrl = conversation.ownerAvatarUrl
-        conversationId = conversation.conversationId
-        isBot = conversation.ownerIsBot
-        isVerified = conversation.ownerIsVerified
-        membership = conversation.ownerMembership
-        phoneNumber = ""
     }
-
-    init(user: UserItem) {
-        conversationId = ConversationDAO.shared.makeConversationId(userId: myUserId, ownerUserId: user.userId)
-        name = user.fullName
-        category = ConversationCategory.CONTACT.rawValue
-        iconUrl = ""
-        userId = user.userId
-        avatarUrl = user.avatarUrl
-        isBot = user.isBot
-        isVerified = user.isVerified
-        membership = user.membership
-        identityNumber = user.identityNumber
-        phoneNumber = user.phone ?? ""
+    
+    static func load(
+        account: Account,
+        container: AppGroupContainer,
+        userStore: UserStore,
+    ) async throws -> (chats: [Self], contacts: [Self]) {
+        let iconsURL = container.groupIconsURL(identityNumber: account.identityNumber)
+        let conversations = try await userStore.conversations.fetchAll()
+        let contacts = try await userStore.users.fetchContacts()
+        // Chats can also belong to users outside the address book.
+        let owners = try await userStore.read { db in
+            try User.fetchAll(
+                db,
+                sql: """
+                SELECT * FROM users WHERE user_id IN (
+                    SELECT owner_id FROM conversations WHERE category = 'CONTACT'
+                )
+                """,
+            )
+        }
+        let users = Dictionary(uniqueKeysWithValues: owners.map { ($0.userID, $0) })
+        let chats = conversations.compactMap { conversation -> Self? in
+            guard conversation.status != ConversationStatus.quit.rawValue else {
+                return nil
+            }
+            switch ConversationCategory(rawValue: conversation.category ?? "") {
+            case .contact:
+                guard let ownerID = conversation.ownerID, let owner = users[ownerID] else {
+                    return nil
+                }
+                return Self(conversationID: conversation.conversationID, user: owner)
+            case .group:
+                return Self(group: conversation, iconsURL: iconsURL)
+            case nil:
+                return nil
+            }
+        }
+        return (chats, contacts.map { user in
+            let id = UUID.uniqueObjectIDString(sorting: [account.userID, user.userID])
+            return Self(conversationID: id, user: user)
+        })
     }
-
+    
     func matches(lowercasedKeyword keyword: String) -> Bool {
-        return name.lowercased().contains(keyword) || phoneNumber.contains(keyword) || identityNumber.contains(keyword)
+        name.lowercased().contains(keyword)
+            || user?.phone?.contains(keyword) == true
+            || user?.identityNumber.contains(keyword) == true
     }
-
-    var isSignalConversation: Bool {
-        category == ConversationCategory.GROUP.rawValue || (category == ConversationCategory.CONTACT.rawValue && !isBot)
-    }
-}
-
-extension RecipientSearchItem: Equatable {
-
-    static func == (lhs: RecipientSearchItem, rhs: RecipientSearchItem) -> Bool {
-        return lhs.conversationId == rhs.conversationId
-    }
-
-}
-
-extension RecipientSearchItem: Hashable {
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(conversationId)
-    }
-
+    
 }

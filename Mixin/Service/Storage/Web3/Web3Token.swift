@@ -42,13 +42,13 @@ class Web3Token: Codable, Token, ValuableToken, ChangeReportingToken, @unchecked
     let usdChange: String
     let level: Int
     
-    private(set) lazy var decimalBalance = Decimal(string: amount, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var decimalUSDBalance = decimalBalance * decimalUSDPrice
-    private(set) lazy var decimalUSDPrice = Decimal(string: usdPrice, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var decimalUSDChange = (Decimal(string: usdChange, locale: .enUSPOSIX) ?? 0) / 100
+    var decimalBalance: Decimal { Decimal(string: amount, locale: .enUSPOSIX) ?? 0 }
+    var decimalUSDBalance: Decimal { decimalBalance * decimalUSDPrice }
+    var decimalUSDPrice: Decimal { Decimal(string: usdPrice, locale: .enUSPOSIX) ?? 0 }
+    var decimalUSDChange: Decimal { (Decimal(string: usdChange, locale: .enUSPOSIX) ?? 0) / 100 }
     
-    private(set) lazy var localizedUSDChange = localizeUSDChange()
-    private(set) lazy var localizedBalanceWithSymbol = localizeBalanceWithSymbol()
+    var localizedUSDChange: String { localizeUSDChange() }
+    var localizedBalanceWithSymbol: String { localizeBalanceWithSymbol() }
     
     var isPrecisionReady: Bool {
         true

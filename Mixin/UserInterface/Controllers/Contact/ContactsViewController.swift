@@ -1,17 +1,24 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ContactsViewController: UIViewController {
     
+    private let session: SignedInSession
     private let showAddContactButton: Bool
     private let searchBoxView = SearchBoxView()
     private let queue = OperationQueue()
     private let headerReuseIdentifier = "contact_header"
     
+    private var client: MixinClient {
+        session.client
+    }
+    
     private var collectionView: UICollectionView!
+    private var updatesTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
     private var sectionTitles: [String] = []
-    private var contacts: [[UserItem]] = []
-    private var searchResults: [UserSearchResult] = []
+    private var contacts: [[User]] = []
+    private var searchResults: [ContactSearchResult] = []
     private var searchingKeyword: String?
     private var searchOperation: BlockOperation?
     
@@ -19,7 +26,8 @@ final class ContactsViewController: UIViewController {
         searchingKeyword != nil
     }
     
-    init(showAddContactButton: Bool) {
+    init(session: SignedInSession, showAddContactButton: Bool) {
+        self.session = session
         self.showAddContactButton = showAddContactButton
         super.init(nibName: nil, bundle: nil)
         self.title = showAddContactButton ? R.string.localizable.contacts() : R.string.localizable.new_chat()
@@ -31,7 +39,8 @@ final class ContactsViewController: UIViewController {
     
     deinit {
         queue.cancelAllOperations()
-        NotificationCenter.default.removeObserver(self)
+        updatesTask?.cancel()
+        loadTask?.cancel()
     }
     
     override func viewDidLoad() {
@@ -139,15 +148,31 @@ final class ContactsViewController: UIViewController {
         }
         collectionView.contentInset.top = 6
         
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(reloadContacts),
-            name: UserDAO.usersDidChangeNotification,
-            object: nil,
-        )
         queue.maxConcurrentOperationCount = 1
+        updatesTask = Task { [weak self, client] in
+            for await event in await client.events() {
+                switch event {
+                case .usersUpdated:
+                    self?.reloadContacts()
+                default:
+                    break
+                }
+            }
+        }
+        Task { [weak self, client] in
+            do {
+                let users = try await client.http.friends()
+                try await client.users.upsertProfiles(users)
+                self?.reloadContacts()
+            } catch {
+                MixinLogger.debug(category: "Contacts", message: "\(error)")
+            }
+        }
+    }
+    
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
         reloadContacts()
-        ContactAPI.syncContacts()
     }
     
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -164,7 +189,7 @@ final class ContactsViewController: UIViewController {
     }
     
     @objc private func addContact(_ sender: Any) {
-        let controller = AddContactViewController()
+        let controller = AddContactViewController(session: session)
         navigationController?.pushViewController(controller, animated: true)
     }
     
@@ -186,28 +211,29 @@ final class ContactsViewController: UIViewController {
         }
     }
     
-    @objc private func reloadContacts() {
+    private func reloadContacts() {
         class ObjcAccessibleUser: NSObject {
             @objc let fullName: String
-            let user: UserItem
+            let user: User
             
-            init(user: UserItem) {
-                self.fullName = user.fullName
+            init(user: User) {
+                self.fullName = user.fullName ?? ""
                 self.user = user
                 super.init()
             }
         }
-        queue.addOperation { [weak self] in
-            let objcAccessibleUsers = UserDAO.shared
-                .contactsWithoutApp(limit: nil)
-                .map(ObjcAccessibleUser.init)
-            let (titles, objcUsers) = UILocalizedIndexedCollation.current()
-                .catalog(objcAccessibleUsers, usingSelector: #selector(getter: ObjcAccessibleUser.fullName))
-            let users = objcUsers.map({ $0.map({ $0.user }) })
-            DispatchQueue.main.sync {
-                guard let self else {
+        loadTask?.cancel()
+        loadTask = Task { [weak self, client] in
+            do {
+                let contacts = try await client.users.fetchContacts().filter { $0.appID == nil && !$0.isBot }
+                guard let self, !Task.isCancelled else {
                     return
                 }
+                let (titles, groups) = UILocalizedIndexedCollation.current().catalog(
+                    contacts.map(ObjcAccessibleUser.init),
+                    usingSelector: #selector(getter: ObjcAccessibleUser.fullName),
+                )
+                let users = groups.map { $0.map(\.user) }
                 self.sectionTitles = titles
                 self.contacts = users
                 if let keyword = self.searchingKeyword {
@@ -215,6 +241,11 @@ final class ContactsViewController: UIViewController {
                 } else {
                     self.reloadData()
                 }
+            } catch {
+                guard !Task.isCancelled else {
+                    return
+                }
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }
@@ -232,7 +263,7 @@ final class ContactsViewController: UIViewController {
             }
             let results = users
                 .filter({ $0.matches(lowercasedKeyword: keyword) })
-                .map({ UserSearchResult(user: $0, keyword: keyword) })
+                .map({ ContactSearchResult(user: $0, keyword: keyword) })
             DispatchQueue.main.sync {
                 guard let self, !operation.isCancelled, self.searchingKeyword == keyword else {
                     return
@@ -291,7 +322,10 @@ extension ContactsViewController: UICollectionViewDataSource, UICollectionViewDe
         if isSearching {
             cell.load(result: searchResults[indexPath.item])
         } else {
-            cell.load(user: contacts[indexPath.section][indexPath.item])
+            cell.load(
+                user: contacts[indexPath.section][indexPath.item],
+                description: .identityNumber,
+            )
         }
         return cell
     }
@@ -338,13 +372,14 @@ extension ContactsViewController: UICollectionViewDataSource, UICollectionViewDe
         didSelectItemAt indexPath: IndexPath,
     ) {
         collectionView.deselectItem(at: indexPath, animated: true)
-        let user: UserItem
+        let user: User
         if isSearching {
             user = searchResults[indexPath.item].user
         } else {
             user = contacts[indexPath.section][indexPath.item]
         }
-        let profile = UserProfileViewController(user: user)
+        let item = UserItem.createUser(from: user)
+        let profile = UserProfileViewController(session: session, user: item)
         present(profile, animated: true, completion: nil)
     }
     

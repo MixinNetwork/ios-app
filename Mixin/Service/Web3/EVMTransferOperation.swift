@@ -1,6 +1,7 @@
 import Foundation
+import MixinFoundation
 import WalletConnectSign
-import MixinServices
+import MixinClient
 
 class EVMTransferOperation: Web3TransferOperation {
     
@@ -64,6 +65,7 @@ class EVMTransferOperation: Web3TransferOperation {
     @MainActor private var broadcastTransactionHash: String?
     
     fileprivate init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         toAddress: String,
@@ -71,7 +73,7 @@ class EVMTransferOperation: Web3TransferOperation {
         chain: Web3Chain,
         simulationDisplay: SimulationDisplay,
         isFeeWaived: Bool,
-    ) throws {
+    ) async throws {
         switch chain.specification {
         case .evm:
             break
@@ -79,13 +81,14 @@ class EVMTransferOperation: Web3TransferOperation {
             throw InitError.notEVMChain(chain.name)
         }
         
-        guard let feeToken = try chain.feeToken(walletID: wallet.walletID) else {
+        guard let feeToken = try await chain.feeToken(walletID: wallet.walletID, web3Store: signedInSession.web3Store) else {
             throw InitError.noFeeToken(chain.feeTokenAssetID)
         }
         self.transaction = transaction
         self.mixinChainID = chain.chainID
         
         super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: toAddress,
@@ -97,13 +100,14 @@ class EVMTransferOperation: Web3TransferOperation {
     }
     
     fileprivate init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         transaction: ExternalEVMTransaction,
         chain: Web3Chain,
         simulationDisplay: SimulationDisplay,
         isFeeWaived: Bool,
-    ) throws {
+    ) async throws {
         guard transaction.from == (try EVM.Address(fromAddress.destination)) else {
             throw InitError.mismatchedFromAddress
         }
@@ -114,7 +118,7 @@ class EVMTransferOperation: Web3TransferOperation {
         default:
             throw InitError.notEVMChain(chain.name)
         }
-        guard let feeToken = try chain.feeToken(walletID: wallet.walletID) else {
+        guard let feeToken = try await chain.feeToken(walletID: wallet.walletID, web3Store: signedInSession.web3Store) else {
             throw InitError.noFeeToken(chain.feeTokenAssetID)
         }
         
@@ -131,6 +135,7 @@ class EVMTransferOperation: Web3TransferOperation {
         self.mixinChainID = chain.chainID
         
         super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: transaction.to?.checksumString,
@@ -143,14 +148,14 @@ class EVMTransferOperation: Web3TransferOperation {
     
     override func reloadFee() async throws -> Fee {
         let parameters = try await transaction.feeEstimationParameters()
-        let rawFee = try await RouteAPI.estimatedEthereumFee(
+        let rawFee = try await signedInSession.route.rpc.estimatedEthereumFee(
             mixinChainID: mixinChainID,
             from: fromAddress.destination,
             to: parameters.to,
             value: parameters.value,
             data: parameters.data,
         )
-        Logger.web3.info(category: "EVMTransfer", message: "Using limit: \(rawFee.gasLimit), mfpg: \(rawFee.maxFeePerGas), mpfpg: \(rawFee.maxPriorityFeePerGas)")
+        signedInSession.client.logs.web3.info(category: "EVMTransfer", message: "Using limit: \(rawFee.gasLimit), mfpg: \(rawFee.maxFeePerGas), mpfpg: \(rawFee.maxPriorityFeePerGas)")
         guard
             let gasLimit = UInt64(rawFee.gasLimit),
             let maxFeePerGas = EVMQuantity(rawFee.maxFeePerGas),
@@ -170,7 +175,7 @@ class EVMTransferOperation: Web3TransferOperation {
             evmFee = EVMFee(
                 gasLimit: gasLimit / 3,
                 maxFeePerGas: try maxFeePerGas.divided(by: 3),
-                maxPriorityFeePerGas: try maxPriorityFeePerGas.divided(by: 3)
+                maxPriorityFeePerGas: try maxPriorityFeePerGas.divided(by: 3),
             )
             feePerGas = maxFeePerGasNumber * .gwei / 3
             tokenAmount = weiCount * .wei / 3
@@ -178,7 +183,7 @@ class EVMTransferOperation: Web3TransferOperation {
             evmFee = EVMFee(
                 gasLimit: gasLimit,
                 maxFeePerGas: maxFeePerGas,
-                maxPriorityFeePerGas: maxPriorityFeePerGas
+                maxPriorityFeePerGas: maxPriorityFeePerGas,
             )
             feePerGas = maxFeePerGasNumber * .gwei
             tokenAmount = weiCount * .wei
@@ -212,10 +217,10 @@ class EVMTransferOperation: Web3TransferOperation {
             gasLimit: evmFee.gasLimit,
         )
         let rawTransaction = try pseudoTransaction.encoded().hexEncodedString()
-        return try await RouteAPI.simulateEthereumTransaction(
+        return try await signedInSession.route.web3.simulateEthereumTransaction(
             chainID: mixinChainID,
             from: fromAddress.destination,
-            rawTransaction: "0x" + rawTransaction
+            rawTransaction: "0x" + rawTransaction,
         )
     }
     
@@ -230,7 +235,7 @@ class EVMTransferOperation: Web3TransferOperation {
             broadcastTransactionHash = nil
             updateState(.signing)
         }
-        Logger.web3.info(category: "EVMTransfer", message: "Will sign")
+        signedInSession.client.logs.web3.info(category: "EVMTransfer", message: "Will sign")
         let updatedTransaction: EVM.Transaction
         let raw: Data
         do {
@@ -241,20 +246,20 @@ class EVMTransferOperation: Web3TransferOperation {
                 maxFeePerGas: evmFee.maxFeePerGas,
                 gasLimit: evmFee.gasLimit,
             )
-            let privateKey = try await wallet.evmPrivateKey(pin: pin, address: fromAddress)
+            let privateKey = try await wallet.evmPrivateKey(session: signedInSession, pin: pin, address: fromAddress)
             guard try EVM.address(privateKey: privateKey) == EVM.Address(fromAddress.destination) else {
                 throw RequestError.mismatchedAddress
             }
             raw = try updatedTransaction.sign(privateKey: privateKey)
         } catch {
-            Logger.web3.error(category: "EVMTransfer", message: "Failed to sign: \(error)")
+            signedInSession.client.logs.web3.error(category: "EVMTransfer", message: "Failed to sign: \(error)")
             await MainActor.run {
                 self.updateState(.signingFailed(error))
             }
             throw error
         }
         
-        Logger.web3.info(category: "EVMTransfer", message: "Will send")
+        signedInSession.client.logs.web3.info(category: "EVMTransfer", message: "Will send")
         await MainActor.run {
             self.transaction = updatedTransaction
             self.signedTransaction = (raw: raw, fee: fee)
@@ -268,7 +273,7 @@ class EVMTransferOperation: Web3TransferOperation {
             return
         }
         updateState(.sending)
-        Logger.web3.info(category: "EVMTransfer", message: "Will resend")
+        signedInSession.client.logs.web3.info(category: "EVMTransfer", message: "Will resend")
         Task.detached {
             try? await self.send(signedTransaction: signedTransaction.raw, fee: signedTransaction.fee)
         }
@@ -280,9 +285,9 @@ class EVMTransferOperation: Web3TransferOperation {
     
     fileprivate func loadNonce() async throws -> Int {
         let latestTransactionCount = try await {
-            let count = try await RouteAPI.ethereumLatestTransactionCount(
+            let count = try await signedInSession.route.rpc.ethereumLatestTransactionCount(
                 chainID: mixinChainID,
-                address: fromAddress.destination
+                address: fromAddress.destination,
             )
             if let count = Int(count, radix: 16) {
                 return count
@@ -292,16 +297,16 @@ class EVMTransferOperation: Web3TransferOperation {
         }()
         
         let nonce: Int
-        let maxNonce = Web3RawTransactionDAO.shared.maxEVMNativeNonce(
+        let maxNonce = try await signedInSession.web3Store.rawTransactions.maxEVMNativeNonce(
             walletID: wallet.walletID,
-            chainID: mixinChainID
+            chainID: mixinChainID,
         )
         if let maxNonce, let n = Int(maxNonce, radix: 10), n >= latestTransactionCount {
             nonce = n + 1
-            Logger.general.debug(category: "EVMTransfer", message: "Using local value \(nonce) as nonce")
+            MixinLogger.debug(category: "EVMTransfer", message: "Using local value \(nonce) as nonce")
         } else {
             nonce = latestTransactionCount
-            Logger.general.debug(category: "EVMTransfer", message: "Using remote value \(nonce) as nonce")
+            MixinLogger.debug(category: "EVMTransfer", message: "Using remote value \(nonce) as nonce")
         }
         
         return nonce
@@ -316,36 +321,36 @@ class EVMTransferOperation: Web3TransferOperation {
             if let broadcastTransactionHash = await broadcastTransactionHash {
                 hash = broadcastTransactionHash
             } else {
-                Logger.web3.info(category: "EVMTransfer", message: "Will send tx")
-                let rawTransaction = try await RouteAPI.postTransaction(
+                signedInSession.client.logs.web3.info(category: "EVMTransfer", message: "Will send tx")
+                let rawTransaction = try await signedInSession.route.web3.postTransaction(
                     chainID: mixinChainID,
                     from: fromAddress.destination,
                     rawTransaction: "0x" + signedTransaction.hexEncodedString(),
                     feeType: isFeeWaived ? .free : nil,
                 )
+                hash = rawTransaction.hash
+                await MainActor.run {
+                    self.broadcastTransactionHash = hash
+                }
                 let pendingTransaction = Web3Transaction(
                     rawTransaction: rawTransaction,
                     fee: fee,
                     myAddress: fromAddress.destination,
                 )
-                Web3TransactionDAO.shared.save(transactions: [pendingTransaction]) { db in
+                await signedInSession.web3Store.transactions.savePending(pendingTransaction) { db in
                     try rawTransaction.save(db)
                 }
-                hash = rawTransaction.hash
-                await MainActor.run {
-                    self.broadcastTransactionHash = hash
-                }
             }
-            Logger.web3.info(category: "EVMTransfer", message: "Will respond hash: \(hash)")
+            signedInSession.client.logs.web3.info(category: "EVMTransfer", message: "Will respond hash: \(hash)")
             try await respond(hash: hash)
-            Logger.web3.info(category: "EVMTransfer", message: "Txn sent")
+            signedInSession.client.logs.web3.info(category: "EVMTransfer", message: "Txn sent")
             await MainActor.run {
                 self.signedTransaction = nil
                 self.updateState(.success)
                 Web3Diagnostic.usesLowEVMFeeOnce = false
             }
         } catch {
-            Logger.web3.error(category: "EVMTransfer", message: "Send: \(error)")
+            signedInSession.client.logs.web3.error(category: "EVMTransfer", message: "Send: \(error)")
             await MainActor.run {
                 self.updateState(.sendingFailed(error))
             }
@@ -362,16 +367,18 @@ final class Web3TransferWithWalletConnectOperation: EVMTransferOperation {
     let request: WalletConnectSign.Request
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         transaction: ExternalEVMTransaction,
         chain: Web3Chain,
         session: WalletConnectSession,
-        request: WalletConnectSign.Request
-    ) throws {
+        request: WalletConnectSign.Request,
+    ) async throws {
         self.session = session
         self.request = request
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             transaction: transaction,
@@ -409,16 +416,18 @@ final class EVMTransferWithBrowserWalletOperation: EVMTransferOperation {
     private let rejectImpl: (() -> Void)?
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         transaction: ExternalEVMTransaction,
         chain: Web3Chain,
         respondWith respondImpl: @escaping ((String) async throws -> Void),
-        rejectWith rejectImpl: @escaping (() -> Void)
-    ) throws {
+        rejectWith rejectImpl: @escaping (() -> Void),
+    ) async throws {
         self.respondImpl = respondImpl
         self.rejectImpl = rejectImpl
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             transaction: transaction,
@@ -457,11 +466,12 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
     private let feePolicy: FeePolicy
     
     init(
+        signedInSession: SignedInSession,
         evmChainID: Int,
         payment: Web3SendingTokenToAddressPayment,
         decimalAmount: Decimal,
         feePolicy: FeePolicy,
-    ) throws {
+    ) async throws {
         guard let amount = payment.token.nativeAmount(decimalAmount: decimalAmount) else {
             throw InitError.invalidAmount(decimalAmount)
         }
@@ -517,7 +527,8 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
         self.decimalAmount = decimalAmount
         self.simulation = simulation
         self.feePolicy = feePolicy
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: payment.wallet,
             fromAddress: payment.fromAddress,
             toAddress: payment.toAddress,
@@ -532,15 +543,16 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
         switch feePolicy {
         case .prefersGasless:
             do {
-                let fees = try await RouteAPI.gaslessFees(
+                let fees = try await signedInSession.route.web3.gaslessFees(
                     from: payment.fromAddress.destination,
                     to: payment.toAddress,
                     assetID: payment.token.assetID,
-                    chainID: payment.token.chainID
+                    chainID: payment.token.chainID,
                 )
                 let tokens = try await Self.tokens(
                     walletID: payment.wallet.walletID,
-                    assetIDs: fees.map(\.assetID)
+                    assetIDs: fees.map(\.assetID),
+                    session: signedInSession,
                 )
                 let options = fees.compactMap { fee in
                     if let token = tokens[fee.assetID] {
@@ -559,26 +571,26 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
                 }
                 return fee
             } catch {
-                Logger.web3.error(category: "EVMTransfer", message: "Gasless unavailable: \(error)")
+                signedInSession.client.logs.web3.error(category: "EVMTransfer", message: "Gasless unavailable: \(error)")
                 return try await super.reloadFee()
             }
         case .prefersGaslessTrade:
             do {
                 let amount = decimalAmount.formatted(
-                    payment.token.canonicalFormatStyle
+                    payment.token.canonicalFormatStyle,
                 )
-                let proposal = try await RouteAPI.gaslessPrepare(
+                let proposal = try await signedInSession.route.web3.gaslessPrepare(
                     from: payment.fromAddress.destination,
                     to: payment.toAddress,
                     assetID: payment.token.assetID,
                     amount: amount,
                     feeAssetID: payment.token.assetID,
                     feeAmount: nil,
-                    chainID: payment.token.chainID
+                    chainID: payment.token.chainID,
                 )
                 let option = Web3GaslessTradingFee(
                     token: payment.token,
-                    proposal: proposal
+                    proposal: proposal,
                 )
                 let fee = Fee(options: [option], selectedIndex: 0)
                 await MainActor.run {
@@ -587,7 +599,7 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
                 }
                 return fee
             } catch {
-                Logger.web3.error(category: "EVMTransfer", message: "Gasless unavailable: \(error)")
+                signedInSession.client.logs.web3.error(category: "EVMTransfer", message: "Gasless unavailable: \(error)")
                 return try await super.reloadFee()
             }
         case .alwaysNative:
@@ -604,7 +616,7 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
             try await super.start(pin: pin)
             return
         }
-        Logger.web3.info(category: "EVMTransfer(Gasless)", message: "Start")
+        signedInSession.client.logs.web3.info(category: "EVMTransfer(Gasless)", message: "Start")
         let chainID = payment.chain.chainID
         await MainActor.run {
             self.signedTransaction = nil
@@ -618,19 +630,19 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
                 proposal = fee.proposal
             } else {
                 let amount = decimalAmount.formatted(
-                    payment.token.canonicalFormatStyle
+                    payment.token.canonicalFormatStyle,
                 )
                 let feeAmount = fee.amount.formatted(
-                    fee.token.canonicalFormatStyle
+                    fee.token.canonicalFormatStyle,
                 )
-                proposal = try await RouteAPI.gaslessPrepare(
+                proposal = try await signedInSession.route.web3.gaslessPrepare(
                     from: fromAddress.destination,
                     to: payment.toAddress,
                     assetID: payment.token.assetID,
                     amount: amount,
                     feeAssetID: fee.token.assetID,
                     feeAmount: feeAmount,
-                    chainID: chainID
+                    chainID: chainID,
                 )
             }
             guard proposal.chainID == chainID else {
@@ -639,11 +651,11 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
             guard case let .evm(payload) = proposal.payload else {
                 throw SigningError.gaslessPayloadMismatch
             }
-            let privateKey = try await wallet.evmPrivateKey(pin: pin, address: fromAddress)
+            let privateKey = try await wallet.evmPrivateKey(session: signedInSession, pin: pin, address: fromAddress)
             guard try EVM.address(privateKey: privateKey) == EVM.Address(fromAddress.destination) else {
                 throw RequestError.mismatchedAddress
             }
-            Logger.web3.info(category: "EVMTransfer(Gasless)", message: "Will sign")
+            signedInSession.client.logs.web3.info(category: "EVMTransfer(Gasless)", message: "Will sign")
             let digests: (userOperation: Data, authorization: Data?)
             do {
                 guard case let .evm(evmChainID) = payment.chain.specification,
@@ -685,17 +697,17 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
             )
             nonce = payload.userOperation.nonce
         } catch {
-            Logger.web3.error(category: "EVMTransfer(Gasless)", message: "Failed to sign: \(error)")
+            signedInSession.client.logs.web3.error(category: "EVMTransfer(Gasless)", message: "Failed to sign: \(error)")
             await MainActor.run {
                 self.updateState(.signingFailed(error))
             }
             throw error
         }
         do {
-            Logger.web3.info(category: "EVMTransfer(Gasless)", message: "Will send tx")
-            let sponsorTxID = try await RouteAPI.gaslessSubmit(transaction: signedTransaction)
-            Logger.web3.info(category: "EVMTransfer(Gasless)", message: "Sponsor txid: \(sponsorTxID)")
-            payment.markAddressUsed()
+            signedInSession.client.logs.web3.info(category: "EVMTransfer(Gasless)", message: "Will send tx")
+            let sponsorTxID = try await signedInSession.route.web3.gaslessSubmit(transaction: signedTransaction)
+            signedInSession.client.logs.web3.info(category: "EVMTransfer(Gasless)", message: "Sponsor txid: \(sponsorTxID)")
+            await payment.markAddressUsed(client: signedInSession.client)
             let now = Date().toUTCString()
             let rawTransaction: Web3RawTransaction = .gaslessSponsorTransaction(
                 sponsorTxID: sponsorTxID,
@@ -704,7 +716,7 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
                 nonce: nonce,
                 state: .pending,
                 createdAt: now,
-                updatedAt: now
+                updatedAt: now,
             )
             let pendingTransaction = Web3Transaction(
                 rawTransaction: rawTransaction,
@@ -712,15 +724,15 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
                 fee: fee,
                 myAddress: fromAddress.destination,
             )
-            Web3TransactionDAO.shared.save(transactions: [pendingTransaction]) { db in
+            await signedInSession.web3Store.transactions.savePending(pendingTransaction) { db in
                 try rawTransaction.save(db)
             }
-            Logger.web3.info(category: "EVMTransfer(Gasless)", message: "Txn sent")
+            signedInSession.client.logs.web3.info(category: "EVMTransfer(Gasless)", message: "Txn sent")
             await MainActor.run {
                 self.updateState(.success)
             }
         } catch {
-            Logger.web3.error(category: "EVMTransfer(Gasless)", message: "Send: \(error)")
+            signedInSession.client.logs.web3.error(category: "EVMTransfer(Gasless)", message: "Send: \(error)")
             await MainActor.run {
                 self.updateState(.sendingFailed(error))
             }
@@ -729,7 +741,7 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
     }
     
     override func respond(hash: String) async throws {
-        payment.markAddressUsed()
+        await payment.markAddressUsed(client: signedInSession.client)
     }
     
     override func reject() {
@@ -753,18 +765,20 @@ class EVMOverrideOperation: EVMTransferOperation {
     private let nonce: Int
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         toAddress: String,
         transaction: EVM.Transaction,
         chain: Web3Chain,
         simulationDisplay: SimulationDisplay,
-    ) throws {
+    ) async throws {
         guard let nonce = Int(exactly: try transaction.nonce()) else {
             throw RequestError.invalidTransactionCount
         }
         self.nonce = nonce
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: toAddress,
@@ -792,18 +806,20 @@ class EVMOverrideOperation: EVMTransferOperation {
 final class EVMSpeedUpOperation: EVMOverrideOperation {
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         transaction: EVM.Transaction,
         chain: Web3Chain,
-    ) throws {
-        try super.init(
+    ) async throws {
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: "",
             transaction: transaction,
             chain: chain,
-            simulationDisplay: .byRemote
+            simulationDisplay: .byRemote,
         )
     }
     
@@ -812,21 +828,23 @@ final class EVMSpeedUpOperation: EVMOverrideOperation {
 final class EVMCancelOperation: EVMOverrideOperation {
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         transaction: EVM.Transaction,
-        chain: Web3Chain
-    ) throws {
+        chain: Web3Chain,
+    ) async throws {
         let emptyTransaction = try transaction.cancelling(
             to: try EVM.Address(fromAddress.destination),
         )
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: "",
             transaction: emptyTransaction,
             chain: chain,
-            simulationDisplay: .hidden
+            simulationDisplay: .hidden,
         )
     }
     

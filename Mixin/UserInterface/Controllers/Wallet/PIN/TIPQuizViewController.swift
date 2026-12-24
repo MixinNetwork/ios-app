@@ -1,6 +1,5 @@
 import UIKit
 import SafariServices
-import MixinServices
 
 final class TIPQuizViewController: UIViewController {
     
@@ -13,9 +12,11 @@ final class TIPQuizViewController: UIViewController {
     @IBOutlet weak var checkAnswerButton: UIButton!
     @IBOutlet weak var explainPINButton: UIButton!
     
+    private let session: SignedInSession
     private let pin: String
     
-    init(pin: String) {
+    init(session: SignedInSession, pin: String) {
+        self.session = session
         self.pin = pin
         let nib = R.nib.tipQuizView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -99,7 +100,7 @@ final class TIPQuizViewController: UIViewController {
         explainPINButton.titleLabel?.adjustsFontForContentSizeCategory = true
         
         selectedAnswer = nil
-        reporter.report(event: .signUpPINQuiz)
+        EventReporting.report(event: .signUpPINQuiz)
     }
     
     @IBAction func checkAnswer(_ sender: Any) {
@@ -128,11 +129,11 @@ final class TIPQuizViewController: UIViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: nil)
+        CustomerServiceViewController.invoke(session: session, reportingTags: nil)
     }
     
     private func continueCreatePIN() {
-        let action = TIPActionViewController(action: .create(pin: pin))
+        let action = TIPActionViewController(session: session, action: .create(pin: pin))
         navigationController?.setViewControllers([action], animated: true)
     }
     

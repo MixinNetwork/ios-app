@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class PinSettingsViewController: SettingsTableViewController {
     
@@ -12,11 +12,22 @@ final class PinSettingsViewController: SettingsTableViewController {
     ])
     
     private lazy var biometricSwitchRow = SettingsRow(title: R.string.localizable.pay_with_biometry_type(BiometryType.payment.localizedName),
-                                                      accessory: .switch(isOn: AppGroupUserDefaults.Wallet.payWithBiometricAuthentication))
+                                                      accessory: .switch(isOn: session.client.userDefaults.wallet[.payWithBiometricAuthentication]))
     private lazy var pinIntervalRow = SettingsRow(title: R.string.localizable.pay_with_pin_interval(),
                                                   accessory: .disclosure)
     
     private var isBiometricPaymentChangingInProgress = false
+    
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -24,7 +35,7 @@ final class PinSettingsViewController: SettingsTableViewController {
         if BiometryType.payment != .none {
             let biometricFooter = R.string.localizable.wallet_enable_biometric_pay(BiometryType.payment.localizedName)
             var rows = [biometricSwitchRow]
-            if AppGroupUserDefaults.Wallet.payWithBiometricAuthentication {
+            if session.client.userDefaults.wallet[.payWithBiometricAuthentication] {
                 rows.append(pinIntervalRow)
             }
             let section = SettingsSection(footer: biometricFooter, rows: rows)
@@ -60,10 +71,10 @@ final class PinSettingsViewController: SettingsTableViewController {
     
     @objc func biometricPaymentDidChange(_ notification: Notification) {
         guard !isBiometricPaymentChangingInProgress else {
-            let needsInsertIntervalRow = AppGroupUserDefaults.Wallet.payWithBiometricAuthentication
+            let needsInsertIntervalRow = session.client.userDefaults.wallet[.payWithBiometricAuthentication]
                 && dataSource.sections.count == 2
                 && dataSource.sections[0].rows.count == 1
-            let needsRemoveIntervalRow = !AppGroupUserDefaults.Wallet.payWithBiometricAuthentication
+            let needsRemoveIntervalRow = !session.client.userDefaults.wallet[.payWithBiometricAuthentication]
                 && dataSource.sections.count == 2
                 && dataSource.sections[0].rows.count == 2
             if needsInsertIntervalRow {
@@ -75,17 +86,17 @@ final class PinSettingsViewController: SettingsTableViewController {
             isBiometricPaymentChangingInProgress = false
             return
         }
-        if AppGroupUserDefaults.Wallet.payWithBiometricAuthentication {
+        if session.client.userDefaults.wallet[.payWithBiometricAuthentication] {
             let type = BiometryType.payment == .touchID ? R.string.localizable.touch_id() : R.string.localizable.face_id()
             let title = R.string.localizable.disable_biometric_pay_confirmation(type)
             let alc = UIAlertController(title: title, message: nil, preferredStyle: .alert)
             alc.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: { (_) in
                 self.isBiometricPaymentChangingInProgress = true
-                self.biometricSwitchRow.accessory = .switch(isOn: AppGroupUserDefaults.Wallet.payWithBiometricAuthentication)
+                self.biometricSwitchRow.accessory = .switch(isOn: self.session.client.userDefaults.wallet[.payWithBiometricAuthentication])
             }))
             alc.addAction(UIAlertAction(title: R.string.localizable.disable(), style: .default, handler: { (_) in
                 Keychain.shared.clearPIN()
-                AppGroupUserDefaults.Wallet.payWithBiometricAuthentication = false
+                self.session.client.userDefaults.wallet[.payWithBiometricAuthentication] = false
                 self.isBiometricPaymentChangingInProgress = true
                 self.biometricSwitchRow.accessory = .switch(isOn: false)
             }))
@@ -99,13 +110,13 @@ final class PinSettingsViewController: SettingsTableViewController {
                 tips = R.string.localizable.enable_face_pay_hint()
                 prompt = R.string.localizable.enable_pay_confirmation(R.string.localizable.face_id())
             }
-            let validator = PINValidationViewController(tips: tips, onSuccess: { (pin) in
+            let validator = PINValidationViewController(session: session, tips: tips, onSuccess: { (pin) in
                 guard Keychain.shared.storePIN(pin: pin, prompt: prompt) else {
                     self.isBiometricPaymentChangingInProgress = true
                     self.biometricSwitchRow.accessory = .switch(isOn: false)
                     return
                 }
-                AppGroupUserDefaults.Wallet.payWithBiometricAuthentication = true
+                self.session.client.userDefaults.wallet[.payWithBiometricAuthentication] = true
                 self.isBiometricPaymentChangingInProgress = true
                 self.biometricSwitchRow.accessory = .switch(isOn: true)
             }, onFailed: {
@@ -132,7 +143,7 @@ extension PinSettingsViewController: UITableViewDelegate {
             alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
             present(alert, animated: true, completion: nil)
         } else if (indexPath.section == 1 && BiometryType.payment != .none) || (indexPath.section == 0 && BiometryType.payment == .none) {
-            let change = TIPNavigationController(intent: .change)
+            let change = TIPNavigationController(session: session, intent: .change)
             present(change, animated: true)
         }
     }
@@ -149,10 +160,10 @@ extension PinSettingsViewController {
     }
     
     private func setNewPinInterval(interval: Double) {
-        let validator = PINValidationViewController(tips: R.string.localizable.change_pin_interval_hint(), onSuccess: { (_) in
-            AppGroupUserDefaults.Wallet.biometricPaymentExpirationInterval = interval
+        let validator = PINValidationViewController(session: session, tips: R.string.localizable.change_pin_interval_hint(), onSuccess: { (_) in
+            self.session.client.userDefaults.wallet[.biometricPaymentExpirationInterval] = interval
             self.updatePinIntervalRow()
-        })
+        }, onFailed: nil)
         present(validator, animated: true, completion: nil)
     }
     
@@ -160,7 +171,7 @@ extension PinSettingsViewController {
         guard BiometryType.payment != .none else {
             return
         }
-        let expirationInterval = AppGroupUserDefaults.Wallet.biometricPaymentExpirationInterval
+        let expirationInterval = session.client.userDefaults.wallet[.biometricPaymentExpirationInterval]
         pinIntervalRow.subtitle = .text(title(for: expirationInterval))
     }
     

@@ -1,5 +1,7 @@
+import MixinFoundation
 import Foundation
-import MixinServices
+import MessagingEngine
+import MixinClient
 
 class SharedMediaAudio {
     
@@ -13,9 +15,9 @@ class SharedMediaAudio {
     var mediaStatus: MediaStatus {
         get {
             if let status = message.mediaStatus {
-                return MediaStatus(rawValue: status) ?? .PENDING
+                return MediaStatus(rawValue: status) ?? .pending
             } else {
-                return .PENDING
+                return .pending
             }
         }
         set {
@@ -23,12 +25,12 @@ class SharedMediaAudio {
         }
     }
     
-    init(message: MessageItem) {
+    init(message: MessageItem, userID: String) {
         self.message = message
         duration = Int(round(Double(message.mediaDuration ?? 0) / millisecondsPerSecond))
         self.mediaWaveform = Waveform(data: message.mediaWaveform, durationInSeconds: duration)
         self.length = mediaDurationFormatter.string(from: TimeInterval(duration)) ?? ""
-        self.isSentByMe = message.userId == myUserId
+        self.isSentByMe = message.userId == userID
     }
     
 }

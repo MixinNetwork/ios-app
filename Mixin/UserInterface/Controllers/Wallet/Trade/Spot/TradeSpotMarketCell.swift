@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TradeSpotMarketCell: UICollectionViewCell {
     
@@ -22,12 +22,16 @@ final class TradeSpotMarketCell: UICollectionViewCell {
         iconView.prepareForReuse()
     }
     
-    func load(market: FavorableMarket) {
+    func load(
+        market: FavorableMarket,
+        period: MarketChangePeriod,
+        currency: FiatCurrency,
+    ) {
         iconView.setIcon(market: market)
         symbolLabel.text = market.symbol
-        volumeLabel.text = R.string.localizable.volume_label(market.prettyVolume)
-        priceLabel.text = market.localizedPrice
-        switch AppGroupUserDefaults.User.cryptoMarketChangePeriod {
+        volumeLabel.text = R.string.localizable.volume_label(market.prettyVolume(currency: currency))
+        priceLabel.text = market.localizedPrice(currency: currency)
+        switch period {
         case .twentyFourHours:
             changeLabel.text = market.localizedPriceChangePercentage24H
             changeLabel.marketColor = .byValue(market.decimalPriceChangePercentage24H)

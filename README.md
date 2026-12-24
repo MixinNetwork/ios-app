@@ -2,7 +2,7 @@
 Mixin iOS messenger, wallet and light node to the Mixin Network
 
 ## Requirements
-- Xcode 26.6
+- Xcode 27.0
 
 ### Deployment target
-- iOS 15.0
+- iOS 16.0

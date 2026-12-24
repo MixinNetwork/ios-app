@@ -1,7 +1,10 @@
 
 "action_cancel" = "Cancel";
+"done" = "Done";
 
 "chat_forward_chats" = "CHATS";
 "chat_forward_contacts" = "CONTACTS";
 
 "search_placeholder_contact" = "Mixin ID, Name, Phone number";
+
+"open_main_app_to_finish_sharing" = "Open Mixin to finish sharing.";

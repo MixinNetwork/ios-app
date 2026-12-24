@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AdvertisementBannerController: NSObject {
     
@@ -33,6 +33,7 @@ final class AdvertisementBannerController: NSObject {
     private(set) var placement: AppBanner.Placement?
     private(set) var banners: [AdvertisementBanner] = []
     
+    private let session: SignedInSession
     private let outlineInBannerCell: Bool
     private let containerHorizontalMargin: CGFloat = 20
     private let interitemSpacing: CGFloat = 6
@@ -66,7 +67,8 @@ final class AdvertisementBannerController: NSObject {
         }
     }
     
-    init(outlineInBannerCell: Bool, sectionBottomInset: CGFloat) {
+    init(session: SignedInSession, outlineInBannerCell: Bool, sectionBottomInset: CGFloat) {
+        self.session = session
         self.outlineInBannerCell = outlineInBannerCell
         self.bottomContentInset = sectionBottomInset
         super.init()
@@ -265,6 +267,7 @@ final class AdvertisementBannerController: NSObject {
         }
     }
     
+    @MainActor
     func reloadBannersIfAllowed(
         chainIDs: Set<String>?,
         completion: @escaping ([AppBanner]) -> Void
@@ -278,40 +281,29 @@ final class AdvertisementBannerController: NSObject {
         allowsReloadingBanners = false
         let requestID = UUID()
         self.requestID = requestID
-        RewardAPI.appBanners(queue: .global()) { [weak self] result in
-            switch result {
-            case .failure(let error):
-                Logger.general.debug(category: "Banner", message: "\(error)")
-            case .success(let remoteBanners):
-                AppBanner.saveToCache(remoteBanners: remoteBanners)
-                if remoteBanners.isEmpty {
-                    AppGroupUserDefaults.Wallet.closedBannerIDs = []
+        Task { [weak self, session] in
+            do {
+                let banners = try await session.reward.appBanners()
+                try Task.checkCancellation()
+                try await session.client.properties.set(jsonObject: banners, forKey: .walletBanners)
+                if banners.isEmpty {
+                    session.client.userDefaults.wallet[.closedBannerIDs] = []
                 }
-                let closedBannerIDs = Set(AppGroupUserDefaults.Wallet.closedBannerIDs)
-                let availableBanners = remoteBanners.filter { banner in
-                    guard banner.placement.knownCase == placement else {
-                        return false
-                    }
-                    if closedBannerIDs.contains(banner.bannerID) {
-                        return false
-                    }
-                    if let endAt = DateFormatter.iso8601Full.date(from: banner.endAt),
-                       endAt.timeIntervalSinceNow < 0
-                    {
-                        return false
-                    }
-                    if let chainIDs, !banner.available(to: chainIDs) {
-                        return false
-                    }
-                    return true
+                guard let self, self.requestID == requestID, self.placement == placement else {
+                    return
                 }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.requestID == requestID, self.placement == placement else {
-                        return
+                let closed = Set(session.client.userDefaults.wallet[.closedBannerIDs])
+                completion(banners.filter { banner in
+                    guard banner.placement.knownCase == placement, !closed.contains(banner.bannerID) else {
+                        return false
                     }
-                    let closedBannerIDs = Set(AppGroupUserDefaults.Wallet.closedBannerIDs)
-                    completion(availableBanners.filter { !closedBannerIDs.contains($0.bannerID) })
-                }
+                    if let end = DateFormatter.iso8601Full.date(from: banner.endAt), end.timeIntervalSinceNow < 0 {
+                        return false
+                    }
+                    return chainIDs.map { banner.available(to: $0) } ?? true
+                })
+            } catch {
+                session.client.logs.general.debug(category: "Banner", message: "\(error)")
             }
         }
     }

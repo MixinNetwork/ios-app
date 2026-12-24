@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class UnlockCommonWalletChainsInputPINViewController: FullscreenPINValidationViewController {
     
@@ -16,32 +16,26 @@ final class UnlockCommonWalletChainsInputPINViewController: FullscreenPINValidat
         let pin = pinField.text
         Task {
             do {
-                try await TIP.registerDefaultCommonWalletIfNeeded(pin: pin)
-                await MainActor.run {
-                    AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
-                    Logger.web3.info(category: "UnlockChainsInputPIN", message: "Finished")
-                    (navigationController as? UnlockCommonWalletChainsNavigationController)?.onSuccess?()
-                    navigationController?.presentingViewController?.dismiss(animated: true)
-                }
+                try await session.tip.registerDefaultCommonWalletIfNeeded(
+                    pin: pin,
+                    session: session,
+                )
+                session.client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
+                session.client.logs.web3.info(category: "UnlockChainsInputPIN", message: "Finished")
+                (navigationController as? UnlockCommonWalletChainsNavigationController)?.onSuccess?()
+                navigationController?.presentingViewController?.dismiss(animated: true)
             } catch {
-                Logger.web3.error(category: "UnlockChainsInputPIN", message: "Failed: \(error)")
-                await MainActor.run {
-                    self.pinField.clear()
-                    self.isBusy = false
-                    if let error = error as? MixinAPIError {
-                        PINVerificationFailureHandler.handle(error: error) { (description) in
-                            self.alert(description)
-                        }
-                    } else {
-                        self.alert(error.localizedDescription)
-                    }
-                }
+                session.client.logs.web3.error(category: "UnlockChainsInputPIN", message: "Failed: \(error)")
+                pinField.clear()
+                isBusy = false
+                alert(await PINVerificationFailureHandler.handle(error: error, client: session.client))
             }
         }
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
         CustomerServiceViewController.invoke(
+            session: session,
             presentLoginLogsOnLongPressingTitle: true,
             reportingTags: ["source": "unlock_common_wallet_chain"],
         )

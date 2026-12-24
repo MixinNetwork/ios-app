@@ -1,6 +1,6 @@
 import UIKit
 import AVFoundation.AVFAudio
-import MixinServices
+import MixinClient
 
 class CallViewController: ResizablePopupViewController {
     
@@ -380,7 +380,7 @@ class CallViewController: ResizablePopupViewController {
                 return
             }
             self.muteSwitch.isSelected = !isMuted
-            Logger.call.error(category: "CallViewController", message: "Failed to set mute: \(error)")
+            self.service.client.logs.call.error(category: "CallViewController", message: "Failed to set mute: \(error)")
         }
     }
     
@@ -431,19 +431,18 @@ extension CallViewController: UICollectionViewDelegate {
                 return
             }
             minimize {
-                let profile = UserProfileViewController(user: user)
-                UIApplication.shared.homeContainerViewController?.present(profile, animated: true, completion: nil)
+                UIApplication.shared.homeContainerViewController?.presentUserProfile(user, refresh: true)
             }
         } else if let call = call as? GroupCall {
             if indexPath.item == 0 {
                 if call.membersDataSource.members.count < GroupCall.maxNumberOfMembers {
-                    let picker = GroupCallMemberPickerViewController(conversation: call.conversation)
+                    let picker = GroupCallMemberPickerViewController(client: service.client, conversation: call.conversation)
                     picker.appearance = .appendToExistedCall
                     picker.fixedSelections = call.membersDataSource.members.map(\.item)
                     picker.onConfirmation = { members in
-                        let inCallUserIds = call.membersDataSource.members.map(\.item.userId)
-                        let filteredMembers = members.filter { (member) -> Bool in
-                            !inCallUserIds.contains(member.userId)
+                        let inCallUserIDs = call.membersDataSource.members.map(\.item.userId)
+                        let filteredMembers = members.filter { member in
+                            !inCallUserIDs.contains(member.userId)
                         }
                         if !filteredMembers.isEmpty {
                             call.invite(members: filteredMembers)
@@ -456,8 +455,7 @@ extension CallViewController: UICollectionViewDelegate {
                 }
             } else if let member = call.membersDataSource.member(at: indexPath) {
                 minimize {
-                    let profile = UserProfileViewController(user: member.item)
-                    UIApplication.shared.homeContainerViewController?.present(profile, animated: true, completion: nil)
+                    UIApplication.shared.homeContainerViewController?.presentUserProfile(member.item, refresh: true)
                 }
             }
         }
@@ -542,11 +540,12 @@ extension CallViewController {
     }
     
     private func minimize(completion: (() -> Void)?) {
-        let needsAuthentication = !ScreenLockManager.shared.isLastAuthenticationStillValid
-            && ScreenLockManager.shared.needsBiometricAuthentication
-            && !service.isInterfaceMinimized
-        if needsAuthentication {
-            ScreenLockManager.shared.performBiometricAuthentication { success in
+        if let manager = service.screenLockManager,
+           !manager.isLastAuthenticationStillValid,
+           manager.needsBiometricAuthentication,
+           !service.isInterfaceMinimized
+        {
+            manager.performBiometricAuthentication { success in
                 if success {
                     self.service.setInterfaceMinimized(true, animated: true, completion: completion)
                 }

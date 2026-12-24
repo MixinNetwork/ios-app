@@ -1,12 +1,13 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class UserProfileViewController: ProfileViewController {
     
     var updateUserFromRemoteAfterReloaded = true
     
     override var conversationId: String {
-        return ConversationDAO.shared.makeConversationId(userId: myUserId, ownerUserId: user.userId)
+        let id = session.client.userID
+        return UUID.uniqueObjectIDString(min(id, user.userId) + max(id, user.userId))
     }
     
     override var isMuted: Bool {
@@ -23,8 +24,8 @@ final class UserProfileViewController: ProfileViewController {
     
     var user: UserItem! {
         didSet {
-            isMe = user.userId == myUserId
-            relationship = Relationship(rawValue: user.relationship) ?? .ME
+            isMe = user.userId == session.client.userID
+            relationship = User.Relationship(rawValue: user.relationship) ?? .me
             updateDeveloper()
         }
     }
@@ -43,15 +44,17 @@ final class UserProfileViewController: ProfileViewController {
     private weak var membershipButton: UIButton?
     
     private var isMe = false
-    private var relationship = Relationship.ME
+    private var relationship = User.Relationship.me
     private var developer: UserItem?
     private var favoriteAppMenuItemViewIfLoaded: MyFavoriteAppProfileMenuItemView?
     private var favoriteAppViewIfLoaded: ProfileFavoriteAppsView?
     private var sharedAppUsers: [User]?
     private var centerStackViewHeightConstraint: NSLayoutConstraint?
     
-    init(user: UserItem) {
-        super.init(nibName: R.nib.profileView.name, bundle: R.nib.profileView.bundle)
+    private var accountTask: Task<Void, Never>?
+    
+    init(session: SignedInSession, user: UserItem) {
+        super.init(session: session)
         modalPresentationStyle = .custom
         transitioningDelegate = BackgroundDismissablePopupPresentationManager.shared
         defer {
@@ -66,6 +69,7 @@ final class UserProfileViewController: ProfileViewController {
     }
     
     deinit {
+        accountTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
     
@@ -86,10 +90,25 @@ final class UserProfileViewController: ProfileViewController {
             recognizer.delegate = self
             view.addGestureRecognizer(recognizer)
             NotificationCenter.default.addObserver(self, selector: #selector(willHideMenu(_:)), name: UIMenuController.willHideMenuNotification, object: nil)
-            NotificationCenter.default.addObserver(self, selector: #selector(accountDidChange(_:)), name: LoginManager.accountDidChangeNotification, object: nil)
-            NotificationCenter.default.addObserver(self, selector: #selector(favoriteAppsDidChange), name: FavoriteAppsDAO.favoriteAppsDidChangeNotification, object: nil)
+            if isMe {
+                let client = session.client
+                accountTask = Task { [weak self] in
+                    for await _ in await client.accountUpdates() {
+                        if let item = try? await client.users.fetchItem(id: client.userID) {
+                            self?.handle(user: item)
+                        }
+                    }
+                }
+            }
         } else {
             resizeRecognizer.isEnabled = false
+        }
+    }
+    
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if isMe, sharedAppUsers != nil {
+            reloadFavoriteApps(userId: user.userId, fromRemote: false)
         }
     }
     
@@ -101,50 +120,13 @@ final class UserProfileViewController: ProfileViewController {
         UIPasteboard.general.string = user.identityNumber
     }
     
-    override func updateMuteInterval(inSeconds interval: Int64) {
-        let userId = user.userId
-        let hud = Hud()
-        hud.show(style: .busy, text: "")
-        ConversationAPI.mute(
-            conversationID: conversationId,
-            category: ConversationCategory.CONTACT.rawValue,
-            participants: [ParticipantRequest(userId: userId, role: "")],
-            duration: interval,
-        ) { [weak self] (result) in
-            switch result {
-            case let .success(response):
-                DispatchQueue.global().async {
-                    UserDAO.shared.updateUser(with: userId, muteUntil: response.muteUntil)
-                }
-                if let self = self {
-                    self.user.muteUntil = response.muteUntil
-                    self.reloadData()
-                }
-                let toastMessage: String
-                if interval == MuteInterval.none {
-                    toastMessage = R.string.localizable.unmuted()
-                } else {
-                    let dateRepresentation = DateFormatter.dateSimple.string(from: response.muteUntil.toUTCDate())
-                    toastMessage = R.string.localizable.mute_until(dateRepresentation)
-                }
-                hud.set(style: .notification, text: toastMessage)
-            case let .failure(error):
-                hud.set(style: .error, text: error.localizedDescription)
-            }
-            hud.scheduleAutoHidden()
-        }
+    override func didUpdateMuteUntil(_ muteUntil: String) {
+        user.muteUntil = muteUntil
+        reloadData()
     }
     
     @objc func willHideMenu(_ notification: Notification) {
         subtitleLabel.highlightIdentityNumber = false
-    }
-    
-    @objc func accountDidChange(_ notification: Notification) {
-        guard let account = LoginManager.shared.account, account.userID == user.userId else {
-            return
-        }
-        self.user = UserItem.createUser(from: account)
-        reloadData()
     }
     
     @objc func longPressAction(_ recognizer: UILongPressGestureRecognizer) {
@@ -180,18 +162,24 @@ extension UserProfileViewController: AvatarPickerControllerDelegate {
             alert(R.string.localizable.failed_to_compose_avatar())
             return
         }
+        updateProfile(fullName: nil, avatarBase64: avatarBase64)
+    }
+    
+    private func updateProfile(fullName: String?, avatarBase64: String?) {
+        let client = session.client
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        AccountAPI.update(fullName: nil, avatarBase64: avatarBase64, completion: { (result) in
-            switch result {
-            case let .success(account):
-                LoginManager.shared.setAccount(account)
+        Task {
+            do {
+                let account = try await client.http.updateProfile(fullName: fullName, avatarBase64: avatarBase64)
+                try Task.checkCancellation()
+                _ = try await client.updateAccount(account)
                 hud.set(style: .notification, text: R.string.localizable.changed())
-            case let .failure(error):
+            } catch {
                 hud.set(style: .error, text: error.localizedDescription)
             }
             hud.scheduleAutoHidden()
-        })
+        }
     }
     
 }
@@ -203,7 +191,7 @@ extension UserProfileViewController {
         guard let users = sharedAppUsers else {
             return
         }
-        let vc = R.storyboard.contact.shared_apps()!
+        let vc = SharedAppsViewController(session: session)
         vc.transitioningDelegate = BackgroundDismissablePopupPresentationManager.shared
         vc.modalPresentationStyle = .custom
         vc.loadViewIfNeeded()
@@ -213,7 +201,8 @@ extension UserProfileViewController {
     }
     
     @objc func editFavoriteApps() {
-        let vc = EditFavoriteAppsViewController()
+        let client = session.client
+        let vc = EditFavoriteAppsViewController(client: client)
         if parent != nil {
             navigationController?.pushViewController(vc, animated: true)
         } else {
@@ -222,16 +211,7 @@ extension UserProfileViewController {
     }
     
     @objc func addContact() {
-        relationshipView.isBusy = true
-        UserAPI.addFriend(userId: user.userId, fullName: user.fullName) { [weak self] (result) in
-            switch result {
-            case let .success(response):
-                self?.handle(userResponse: response)
-            case let .failure(error):
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
-            }
-            self?.relationshipView.isBusy = false
-        }
+        changeRelationship(.add, name: user.fullName, success: nil)
     }
     
     @objc func sendMessage() {
@@ -242,7 +222,7 @@ extension UserProfileViewController {
             checkedDismiss(animated: true)
             return
         }
-        let vc = ConversationViewController.instance(ownerUser: user)
+        let vc = ConversationViewController.instance(session: session, ownerUser: user)
         checkedDismiss(animated: true) { _ in
             UIApplication.shared.homeNavigationController?.pushViewController(afterRoot: vc)
         }
@@ -258,23 +238,13 @@ extension UserProfileViewController {
     
     @objc func editMyName() {
         presentEditNameController(title: R.string.localizable.edit_name(), text: user.fullName, placeholder: R.string.localizable.name()) { (name) in
-            let hud = Hud()
-            hud.show(style: .busy, text: "")
-            AccountAPI.update(fullName: name) { (result) in
-                switch result {
-                case let .success(account):
-                    LoginManager.shared.setAccount(account)
-                    hud.set(style: .notification, text: R.string.localizable.changed())
-                case let .failure(error):
-                    hud.set(style: .error, text: error.localizedDescription)
-                }
-                hud.scheduleAutoHidden()
-            }
+            self.updateProfile(fullName: name, avatarBase64: nil)
         }
     }
     
     @objc func editMyBiography() {
-        let vc = BiographyViewController(user: user)
+        let client = session.client
+        let vc = BiographyViewController(client: client, biography: user.biography)
         if parent != nil {
             navigationController?.pushViewController(vc, animated: true)
         } else {
@@ -283,7 +253,7 @@ extension UserProfileViewController {
     }
     
     @objc func changeNumber() {
-        let verify = VerifyMobileNumberPINValidationViewController(intent: .changeMobileNumber)
+        let verify = VerifyMobileNumberPINValidationViewController(session: session, intent: .changeMobileNumber)
         if let navigationController {
             navigationController.pushViewController(verify, animated: true)
         } else {
@@ -304,98 +274,84 @@ extension UserProfileViewController {
             } else {
                 conversationId = self.conversationId
             }
-            DispatchQueue.global().async {
-                guard let app = AppDAO.shared.getApp(ofUserId: userId) else {
+            let client = self.session.client
+            Task {
+                guard let app = try? await client.apps.fetch(userID: userId) else {
                     return
                 }
-                DispatchQueue.main.async {
-                    AppGroupUserDefaults.User.insertRecentlyUsedAppId(id: app.appId)
-                    navigationController.pushWebViewController(
-                        context: .init(conversationID: conversationId, app: app, isAppVerified: userVerified)
-                    )
+                client.userDefaults.user.modify(.recentlyUsedAppIDs) { ids in
+                    ids.removeAll { $0 == app.appId }
+                    ids.insert(app.appId, at: 0)
+                    ids = Array(ids.prefix(12))
                 }
+                navigationController.pushWebViewController(
+                    context: .init(conversationID: conversationId, app: app, isAppVerified: userVerified)
+                )
             }
         }
     }
     
     @objc func transfer() {
-        reporter.report(event: .sendStart, tags: ["wallet": "main", "source": "profile"])
+        EventReporting.report(event: .sendStart, tags: ["wallet": "main", "source": "profile"])
         let user: UserItem = self.user
-        let selector = MixinTokenSelectorViewController(intent: .send)
+        let selector = MixinTokenSelectorViewController(session: session, intent: .send)
         selector.onSelected = { (token, location) in
-            reporter.report(event: .sendTokenSelect, tags: ["method": location.asEventMethod])
-            reporter.report(event: .sendRecipient, tags: ["type": "contact"])
-            let inputAmount = TransferInputAmountViewController(tokenItem: token, receiver: .user(user))
+            EventReporting.report(event: .sendTokenSelect, tags: ["method": location.asEventMethod])
+            EventReporting.report(event: .sendRecipient, tags: ["type": "contact"])
+            let inputAmount = TransferInputAmountViewController(session: self.session, tokenItem: token, receiver: .user(user))
             UIApplication.shared.homeNavigationController?.pushViewController(inputAmount, animated: true)
         }
         dismissAndPresent(selector)
     }
     
     @objc func editAlias() {
-        let userId = user.userId
         presentEditNameController(title: R.string.localizable.edit_name(), text: user.fullName, placeholder: R.string.localizable.name()) { [weak self] (name) in
-            let hud = Hud()
-            hud.show(style: .busy, text: "")
-            UserAPI.remarkFriend(userId: userId, full_name: name) { [weak self] (result) in
-                switch result {
-                case let .success(response):
-                    self?.handle(userResponse: response)
-                    hud.set(style: .notification, text: R.string.localizable.changed())
-                case let .failure(error):
-                    hud.set(style: .error, text: error.localizedDescription)
-                }
-                hud.scheduleAutoHidden()
-            }
+            self?.changeRelationship(.update, name: name, success: R.string.localizable.changed())
         }
     }
     
     @objc func showDeveloper() {
-        guard let developer = developer else {
+        guard let developer else {
             return
         }
-        let vc = UserProfileViewController(user: user)
-        if user.appCreatorId == myUserId, let account = LoginManager.shared.account {
-            vc.user = UserItem.createUser(from: account)
-        } else {
-            vc.user = developer
-        }
+        let vc = UserProfileViewController(session: session, user: developer)
         dismissAndPresent(vc)
     }
     
     @objc func shareUser() {
-        let vc = MessageReceiverViewController.instance(content: .contact(user.userId))
+        let vc = MessageReceiverViewController(session: session, content: .contact(user.userId))
         dismissAndPush(vc)
     }
     
     @objc func searchConversation() {
-        let vc = InConversationSearchViewController()
+        let vc = InConversationSearchViewController(session: session)
         vc.load(user: user, conversationId: conversationId)
         vc.title = user.fullName
         dismissAndPush(vc)
     }
     
     @objc func showSharedMedia() {
-        let vc = R.storyboard.chat.shared_media()!
-        vc.conversationId = conversationId
+        let vc = SharedMediaViewController.instance(session: session, conversationID: conversationId)
         vc.title = R.string.localizable.shared_media()
         dismissAndPush(vc)
     }
     
     @objc func showTransactions() {
-        let history = MixinTransactionHistoryViewController(user: user)
+        let history = MixinTransactionHistoryViewController(session: session, user: user)
         dismissAndPush(history)
-        reporter.report(event: .allTransactions, tags: ["source": "profile"])
+        EventReporting.report(event: .allTransactions, tags: ["source": "profile"])
     }
     
     @objc func groupsInCommon() {
-        let vc = GroupsInCommonViewController.instance(userId: user.userId)
+        let vc = GroupsInCommonViewController(session: session, userID: user.userId)
         dismissAndPush(vc)
     }
     
     @objc func callWithMixin() {
         let user = self.user!
+        let calls = session.calls
         checkedDismiss(animated: true) { _ in
-            CallService.shared.makePeerCall(with: user)
+            calls.makePeerCall(with: user)
         }
     }
 
@@ -407,104 +363,85 @@ extension UserProfileViewController {
     }
     
     @objc func removeFriend() {
-        let userId = user.userId
         let hint = user.isBot ? R.string.localizable.remove_bot_hint() : R.string.localizable.remove_contact_hint()
         let removeTitle = user.isBot ? R.string.localizable.remove_bot() : R.string.localizable.remove_contact()
         let alert = UIAlertController(title: hint, message: nil, preferredStyle: .actionSheet)
         alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         alert.addAction(UIAlertAction(title: removeTitle, style: .destructive, handler: { (_) in
-            let hud = Hud()
-            hud.show(style: .busy, text: "")
-            UserAPI.removeFriend(userId: userId, completion: { [weak self] (result) in
-                switch result {
-                case let .success(response):
-                    self?.handle(userResponse: response)
-                    hud.set(style: .notification, text: R.string.localizable.deleted())
-                case let .failure(error):
-                    hud.set(style: .error, text: error.localizedDescription)
-                }
-                hud.scheduleAutoHidden()
-            })
+            self.changeRelationship(.remove, name: nil, success: R.string.localizable.deleted())
         }))
         present(alert, animated: true, completion: nil)
     }
     
     @objc func blockUser() {
-        let userId = user.userId
         let alert = UIAlertController(title: R.string.localizable.block_hint(), message: nil, preferredStyle: .actionSheet)
         alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         alert.addAction(UIAlertAction(title: R.string.localizable.block(), style: .destructive, handler: { (_) in
-            self.relationshipView.isBusy = true
-            let hud = Hud()
-            hud.show(style: .busy, text: "")
-            UserAPI.blockUser(userId: userId) { [weak self] (result) in
-                switch result {
-                case let .success(response):
-                    self?.handle(userResponse: response)
-                    hud.set(style: .notification, text: R.string.localizable.blocked())
-                case let .failure(error):
-                    hud.set(style: .error, text: error.localizedDescription)
-                }
-                hud.scheduleAutoHidden()
-                self?.relationshipView.isBusy = false
-            }
+            self.changeRelationship(.block, name: nil, success: R.string.localizable.blocked())
         }))
         present(alert, animated: true, completion: nil)
     }
     
     @objc func unblockUser() {
-        relationshipView.isBusy = true
-        let hud = Hud()
-        hud.show(style: .busy, text: "")
-        UserAPI.unblockUser(userId: user.userId) { [weak self] (result) in
-            switch result {
-            case let .success(response):
-                self?.handle(userResponse: response)
-                hud.set(style: .notification, text: R.string.localizable.changed())
-            case let .failure(error):
-                hud.set(style: .error, text: error.localizedDescription)
-            }
-            hud.scheduleAutoHidden()
-            self?.relationshipView.isBusy = false
-        }
+        changeRelationship(.unblock, name: nil, success: R.string.localizable.changed())
     }
     
     @objc func reportUser() {
-        let userId = user.userId
         let alert = UIAlertController(title: R.string.localizable.report_and_block(), message: nil, preferredStyle: .actionSheet)
         alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         alert.addAction(UIAlertAction(title: R.string.localizable.report(), style: .destructive, handler: { (_) in
-            let hud = Hud()
-            hud.show(style: .busy, text: "")
-            DispatchQueue.global().async {
-                switch UserAPI.reportUser(userId: userId) {
-                case let .success(user):
-                    UserDAO.shared.updateUsers(users: [user])
-                    DispatchQueue.main.async {
-                        hud.set(style: .notification, text: R.string.localizable.user_is_reported())
-                        hud.scheduleAutoHidden()
-                        self.presentingViewController?.dismiss(animated: true)
-                    }
-                case let .failure(error):
-                    DispatchQueue.main.async {
-                        hud.set(style: .error, text: error.localizedDescription)
-                        hud.scheduleAutoHidden()
-                    }
-                }
-            }
+            self.changeRelationship(.report, name: nil, success: R.string.localizable.user_is_reported())
         }))
         present(alert, animated: true, completion: nil)
     }
     
     @objc func editExpiredMessageDuration() {
-        let conversation = ConversationDAO.shared.getConversation(conversationId: conversationId)
-            ?? ConversationItem(ownerUser: user)
-        let controller = MessageExpirationDurationViewController(conversation: conversation)
-        dismissAndPush(controller)
+        let client = session.client
+        let id = conversationId
+        Task {
+            do {
+                let conversation = try await client.conversations.fetchItem(id: id)
+                    ?? ConversationItem(ownerUser: user, id: id)
+                let controller = MessageExpirationDurationViewController(client: client, conversation: conversation)
+                dismissAndPush(controller)
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
+            }
+        }
     }
     
-    @objc private func favoriteAppsDidChange() {
-        reloadFavoriteApps(userId: user.userId, fromRemote: false)
+    private func changeRelationship(
+        _ action: HTTPClient.RelationshipAction,
+        name: String?,
+        success: String?,
+    ) {
+        let client = session.client
+        let hud = success.map { _ in Hud() }
+        hud?.show(style: .busy, text: "")
+        relationshipView.isBusy = true
+        Task {
+            defer {
+                relationshipView.isBusy = false
+                hud?.scheduleAutoHidden()
+            }
+            do {
+                let updated = try await client.changeRelationship(id: user.userId, fullName: name, action: action)
+                if action == .report {
+                    presentingViewController?.dismiss(animated: true)
+                } else if let updated {
+                    handle(user: updated)
+                }
+                if let success {
+                    hud?.set(style: .notification, text: success)
+                }
+            } catch {
+                if let hud {
+                    hud.set(style: .error, text: error.localizedDescription)
+                } else {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
+            }
+        }
     }
     
     @objc private func buyMembership(_ sender: Any) {
@@ -512,7 +449,7 @@ extension UserProfileViewController {
             return
         }
         let buyingPlan = SafeMembership.Plan(userMembershipPlan: plan)
-        let plans = MembershipPlansViewController(selectedPlan: buyingPlan)
+        let plans = MembershipPlansViewController(session: session, selectedPlan: buyingPlan)
         dismissAndPresent(plans)
     }
     
@@ -577,9 +514,9 @@ extension UserProfileViewController {
             centerStackView.addArrangedSubview(deactivatedHintView)
         } else if isMessengerUser {
             switch relationship {
-            case .ME, .FRIEND:
+            case .me, .friend:
                 relationshipView.style = .none
-            case .STRANGER:
+            case .stranger:
                 if user.isBot {
                     relationshipView.style = .addBot
                 } else {
@@ -588,7 +525,7 @@ extension UserProfileViewController {
                 relationshipView.button.removeTarget(nil, action: nil, for: .allEvents)
                 relationshipView.button.addTarget(self, action: #selector(addContact), for: .touchUpInside)
                 centerStackView.addArrangedSubview(relationshipView)
-            case .BLOCKING:
+            case .blocking:
                 relationshipView.style = .unblock
                 relationshipView.button.removeTarget(nil, action: nil, for: .allEvents)
                 relationshipView.button.addTarget(self, action: #selector(unblockUser), for: .touchUpInside)
@@ -733,7 +670,7 @@ extension UserProfileViewController {
                                              style: [],
                                              action: #selector(mute))]
                 }
-                if relationship == .FRIEND {
+                if relationship == .friend {
                     group.append(ProfileMenuItem(title: R.string.localizable.edit_name(),
                                                  subtitle: nil,
                                                  style: [],
@@ -762,7 +699,7 @@ extension UserProfileViewController {
             
             let editAliasAndBotRelatedGroup: [ProfileMenuItem] = {
                 var group = [ProfileMenuItem]()
-                if user.isBot && !user.isSelfBot {
+                if user.isBot && user.appCreatorId != session.client.userID {
                     group.append(ProfileMenuItem(title: R.string.localizable.developer(),
                                                  subtitle: nil,
                                                  style: [],
@@ -789,20 +726,20 @@ extension UserProfileViewController {
             let contactRelationshipGroup: [ProfileMenuItem] = {
                 var group: [ProfileMenuItem]
                 switch relationship {
-                case .ME:
+                case .me:
                     group = []
-                case .FRIEND:
+                case .friend:
                     let removeTitle = user.isBot ? R.string.localizable.remove_bot() : R.string.localizable.remove_contact()
                     group = [ProfileMenuItem(title: removeTitle,
                                              subtitle: nil,
                                              style: [.destructive],
                                              action: #selector(removeFriend))]
-                case .STRANGER:
+                case .stranger:
                     group = [ProfileMenuItem(title: R.string.localizable.block(),
                                              subtitle: nil,
                                              style: [.destructive],
                                              action: #selector(blockUser))]
-                case .BLOCKING:
+                case .blocking:
                     group = [ProfileMenuItem(title: R.string.localizable.unblock(),
                                              subtitle: nil,
                                              style: [.destructive],
@@ -834,51 +771,48 @@ extension UserProfileViewController {
         
         if updateUserFromRemoteAfterReloaded {
             updateUserFromRemoteAfterReloaded = false
-            UserAPI.showUser(userId: user.userId) { [weak self] (result) in
-                guard case let .success(response) = result else {
+            let client = session.client
+            Task { [weak self, id = user.userId] in
+                guard let _ = try? await client.refreshUserProfile(id: id),
+                      let item = try? await client.users.fetchItem(id: id)
+                else {
                     return
                 }
-                self?.handle(userResponse: response)
+                self?.handle(user: item)
             }
         }
     }
     
     private func reloadFavoriteApps(userId: String, fromRemote: Bool) {
-        DispatchQueue.global().async { [weak self] in
-            let users = FavoriteAppsDAO.shared.favoriteAppUsersOfUser(withId: userId)
-            DispatchQueue.main.async {
-                guard let weakSelf = self else {
-                    return
-                }
-                weakSelf.sharedAppUsers = users
-                weakSelf.updateFavoriteAppView(users: users)
-                guard fromRemote else {
-                    return
-                }
-                UserAPI.getFavoriteApps(ofUserWith: userId) { (result) in
-                    guard case let .success(favApps) = result else {
-                        return
-                    }
-                    DispatchQueue.global().async {
-                        FavoriteAppsDAO.shared.updateFavoriteApps(favApps, forUserWith: userId)
-                        let appUserIds = favApps.map({ $0.appId })
-                        UserAPI.showUsers(userIds: appUserIds) { (result) in
-                            guard case let .success(users) = result else {
-                                return
-                            }
-                            UserDAO.shared.updateUsers(users: users)
-                            DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-                                self?.reloadFavoriteApps(userId: userId, fromRemote: false)
-                            }
-                        }
-                    }
+        let client = session.client
+        Task { [weak self] in
+            if let users = try? await client.users.favoriteApps(userID: userId) {
+                self?.sharedAppUsers = users
+                self?.updateFavoriteAppView(users: users)
+            }
+            guard fromRemote else {
+                return
+            }
+            do {
+                let apps = try await client.http.favoriteApps(userID: userId)
+                let profiles = apps.isEmpty ? [] : try await client.http.fetchUsers(ids: apps.map(\.appID))
+                try Task.checkCancellation()
+                try await client.users.upsertProfiles(profiles)
+                try await client.users.replaceFavoriteApps(
+                    userID: userId,
+                    apps: apps.map { ($0.appID, $0.createdAt ?? "") },
+                )
+                self?.reloadFavoriteApps(userId: userId, fromRemote: false)
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.warning(category: "UserProfile", message: "Failed to refresh favorite apps: \(error)")
                 }
             }
         }
     }
     
-    private func handle(userResponse: UserResponse) {
-        user = UserItem.createUser(from: userResponse)
+    private func handle(user: UserItem) {
+        self.user = user
         if let animator = sizeAnimator {
             animator.addCompletion { _ in
                 self.reloadData()
@@ -886,26 +820,23 @@ extension UserProfileViewController {
         } else {
             reloadData()
         }
-        UserDAO.shared.updateUsers(users: [userResponse])
     }
     
     private func updateDeveloper() {
-        guard let creatorId = user.appCreatorId else {
-            developer = nil
+        developer = nil
+        let client = session.client
+        guard let id = user.appCreatorId else {
             return
         }
-        DispatchQueue.global().async { [weak self] in
-            var developer = UserDAO.shared.getUser(userId: creatorId)
-            if developer == nil {
-                switch UserAPI.showUser(userId: creatorId) {
-                case let .success(user):
-                    UserDAO.shared.updateUsers(users: [user])
-                    developer = UserItem.createUser(from: user)
-                case let .failure(error):
-                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+        Task { [weak self] in
+            do {
+                let developer = try await client.localOrRemoteUser(id: id)
+                if self?.user.appCreatorId == id {
+                    self?.developer = developer
                 }
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
-            self?.developer = developer
         }
     }
     
@@ -936,16 +867,14 @@ extension UserProfileViewController {
     
     private func reloadMessageExpiration(conversationId: String) {
         expiredMessageItemView.button.isEnabled = false
-        DispatchQueue.global().async {
-            let conversation = ConversationDAO.shared.getConversation(conversationId: conversationId)
-            DispatchQueue.main.sync {
-                if let conversation, conversation.isExpirationResolved {
-                    self.expiredMessageItemView.subtitleLabel.text = ExpiredMessageDurationFormatter.string(from: conversation.expireIn)
-                } else {
-                    self.expiredMessageItemView.subtitleLabel.text = nil
-                }
-                self.expiredMessageItemView.button.isEnabled = true
+        Task {
+            let conversation = try? await session.client.conversations.fetchItem(id: conversationId)
+            if let conversation, conversation.isExpirationResolved {
+                expiredMessageItemView.subtitleLabel.text = ExpiredMessageDurationFormatter.string(from: conversation.expireIn)
+            } else {
+                expiredMessageItemView.subtitleLabel.text = nil
             }
+            expiredMessageItemView.button.isEnabled = true
         }
     }
     

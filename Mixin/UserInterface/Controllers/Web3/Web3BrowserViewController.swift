@@ -1,20 +1,21 @@
 import UIKit
 import OrderedCollections
 import Alamofire
-import MixinServices
 
 final class Web3BrowserViewController: UIViewController {
     
     @IBOutlet weak var searchBoxView: SearchBoxView!
     @IBOutlet weak var tableView: UITableView!
     
+    private let session: SignedInSession
     private let kind: Web3Chain.Kind
     
     private var quickAccess: QuickAccessSearchResult?
     private var searchResults: [Web3Dapp] = []
     private var lastKeyword: String?
     
-    init(kind: Web3Chain.Kind) {
+    init(session: SignedInSession, kind: Web3Chain.Kind) {
+        self.session = session
         self.kind = kind
         let nib = R.nib.web3BrowserView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -124,14 +125,13 @@ extension Web3BrowserViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        if let quickAccess, indexPath.section == 0 {
-            quickAccess.performQuickAccess() { [weak self] item in
-                guard let item else {
-                    return
+        if quickAccess != nil, indexPath.section == 0 {
+            quickAccess?.performQuickAccess(session: session) { [weak self, session] item in
+                if let item {
+                    self?.present(UserProfileViewController(session: session, user: item), animated: true)
                 }
-                let profile = UserProfileViewController(user: item)
-                self?.present(profile, animated: true)
             }
+            return
         } else {
             if let navigationController = UIApplication.shared.homeNavigationController {
                 let url = searchResults[indexPath.row].homeURL

@@ -1,5 +1,7 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MessagingEngine
+import MixinClient
 
 class TranscriptMessageViewModel: TextMessageViewModel {
     
@@ -7,7 +9,7 @@ class TranscriptMessageViewModel: TextMessageViewModel {
     static let transcriptBackgroundMargin = Margin(leading: -6, trailing: -5, top: 4, bottom: 2)
     static let transcriptInterlineSpacing: CGFloat = 4
     
-    let contents: [TranscriptMessage.LocalContent]
+    let contents: [TranscriptLocalContent]
     let digests: [String]
     
     private let transcriptInset = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
@@ -25,8 +27,8 @@ class TranscriptMessageViewModel: TextMessageViewModel {
         layoutWidth - DetailInfoMessageViewModel.bubbleMargin.horizontal
     }
     
-    override init(message: MessageItem) {
-        if let data = message.content?.data(using: .utf8), let contents = try? JSONDecoder.default.decode([TranscriptMessage.LocalContent].self, from: data) {
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
+        if let data = message.content?.data(using: .utf8), let contents = try? JSONDecoder.default.decode([TranscriptLocalContent].self, from: data) {
             self.contents = contents
         } else {
             self.contents = []
@@ -34,7 +36,7 @@ class TranscriptMessageViewModel: TextMessageViewModel {
         self.digests = self.contents
             .prefix(Self.maxNumberOfDigestLines)
             .map(Self.digest(of:))
-        super.init(message: message)
+        super.init(message: message, fonts: fonts)
     }
     
     override func linkRanges(from string: String) -> [Link.Range] {
@@ -44,7 +46,7 @@ class TranscriptMessageViewModel: TextMessageViewModel {
     override func layout(width: CGFloat, style: MessageViewModel.Style) {
         digestsHeight = Self.transcriptBackgroundMargin.vertical
             + CGFloat(digests.count - 1) * Self.transcriptInterlineSpacing
-            + CGFloat(digests.count) * MessageFontSet.transcriptDigest.scaled.lineHeight
+            + CGFloat(digests.count) * fonts.transcriptDigest.lineHeight
             + transcriptInset.vertical
         super.layout(width: width, style: style)
         transcriptBackgroundFrame = CGRect(x: contentLabelFrame.origin.x + Self.transcriptBackgroundMargin.leading,
@@ -62,7 +64,7 @@ class TranscriptMessageViewModel: TextMessageViewModel {
 
 extension TranscriptMessageViewModel  {
     
-    private static func digest(of content: TranscriptMessage.LocalContent) -> String {
+    private static func digest(of content: TranscriptLocalContent) -> String {
         var digest: String
         if let username = content.name {
             digest = username + ": "
@@ -70,27 +72,27 @@ extension TranscriptMessageViewModel  {
             digest = ""
         }
         switch MessageCategory(rawValue: content.category) {
-        case .SIGNAL_TEXT, .PLAIN_TEXT, .ENCRYPTED_TEXT:
+        case .signalText, .plainText, .encryptedText:
             digest += content.content ?? " "
-        case .SIGNAL_IMAGE, .PLAIN_IMAGE, .ENCRYPTED_IMAGE:
+        case .signalImage, .plainImage, .encryptedImage:
             digest += R.string.localizable.content_photo()
-        case .SIGNAL_VIDEO, .PLAIN_VIDEO, .ENCRYPTED_VIDEO:
+        case .signalVideo, .plainVideo, .encryptedVideo:
             digest += R.string.localizable.content_video()
-        case .SIGNAL_DATA, .PLAIN_DATA, .ENCRYPTED_DATA:
+        case .signalData, .plainData, .encryptedData:
             digest += R.string.localizable.content_file()
-        case .SIGNAL_STICKER, .PLAIN_STICKER, .ENCRYPTED_STICKER:
+        case .signalSticker, .plainSticker, .encryptedSticker:
             digest += R.string.localizable.content_sticker()
-        case .SIGNAL_CONTACT, .PLAIN_CONTACT, .ENCRYPTED_CONTACT:
+        case .signalContact, .plainContact, .encryptedContact:
             digest += R.string.localizable.content_contact()
-        case .SIGNAL_AUDIO, .PLAIN_AUDIO, .ENCRYPTED_AUDIO:
+        case .signalAudio, .plainAudio, .encryptedAudio:
             digest += R.string.localizable.content_audio()
-        case .SIGNAL_LIVE, .PLAIN_LIVE, .ENCRYPTED_LIVE:
+        case .signalLive, .plainLive, .encryptedLive:
             digest += R.string.localizable.content_live()
-        case .SIGNAL_POST, .PLAIN_POST, .ENCRYPTED_POST:
+        case .signalPost, .plainPost, .encryptedPost:
             digest += content.content ?? " "
-        case .SIGNAL_LOCATION, .PLAIN_LOCATION, .ENCRYPTED_LOCATION:
+        case .signalLocation, .plainLocation, .encryptedLocation:
             digest += R.string.localizable.content_location()
-        case .APP_CARD:
+        case .appCard:
             if let json = content.content?.data(using: .utf8), let card = try? JSONDecoder.default.decode(AppCardData.self, from: json) {
                 digest += "[\(card.digest)]"
             }

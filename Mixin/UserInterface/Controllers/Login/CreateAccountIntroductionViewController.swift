@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class CreateAccountIntroductionViewController: UIViewController {
     
@@ -10,9 +10,11 @@ final class CreateAccountIntroductionViewController: UIViewController {
     @IBOutlet weak var importWalletButton: UIButton!
     @IBOutlet weak var footerTextView: IntroTextView!
     
+    private let client: OnboardingClient
     private let signUpSource: String
     
-    init(signUpSource: String) {
+    init(client: OnboardingClient, signUpSource: String) {
+        self.client = client
         self.signUpSource = signUpSource
         let nib = R.nib.createAccountIntroductionView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -70,20 +72,15 @@ final class CreateAccountIntroductionViewController: UIViewController {
         guard let navigationController else {
             return
         }
-        presentingViewController.dismiss(animated: true) { [signUpSource] in
-            let mnemonics: MixinMnemonics? = if let entropy = AppGroupKeychain.mnemonics {
-                try? MixinMnemonics(entropy: entropy)
-            } else {
-                nil
-            }
-            let next = LoginWithMnemonicViewController(action: .signUp(mnemonics))
+        presentingViewController.dismiss(animated: true) { [client, signUpSource] in
+            let next = LoginWithMnemonicViewController(client: client, action: .signUp)
             var viewControllers = navigationController.viewControllers.filter { controller in
                 controller is OnboardingViewController
             }
             viewControllers.append(next)
             navigationController.setViewControllers(viewControllers, animated: true)
-            Logger.login.info(category: "CreateAccountIntro", message: "Sign Up")
-            reporter.report(event: .signUpStart, tags: ["source": signUpSource])
+            client.logs.login.info(category: "CreateAccountIntro", message: "Sign Up")
+            EventReporting.report(event: .signUpStart, tags: ["source": signUpSource])
         }
     }
     
@@ -96,14 +93,14 @@ final class CreateAccountIntroductionViewController: UIViewController {
         guard let navigationController else {
             return
         }
-        presentingViewController.dismiss(animated: true) {
-            let next = SignInWithBIP39MnemonicsViewController(analyticSource: "sign_up_intro_dialog")
+        presentingViewController.dismiss(animated: true) { [client] in
+            let next = SignInWithBIP39MnemonicsViewController(client: client, analyticSource: "sign_up_intro_dialog")
             var viewControllers = navigationController.viewControllers.filter { controller in
                 controller is OnboardingViewController
             }
             viewControllers.append(next)
             navigationController.setViewControllers(viewControllers, animated: true)
-            Logger.login.info(category: "CreateAccountIntro", message: "Import Wallet")
+            client.logs.login.info(category: "CreateAccountIntro", message: "Import Wallet")
         }
     }
     

@@ -1,6 +1,7 @@
 import UIKit
+import MixinClient
 import OrderedCollections
-import MixinServices
+import MixinFoundation
 
 class TradeSpotViewController: UIViewController {
     
@@ -46,6 +47,8 @@ class TradeSpotViewController: UIViewController {
     @IBOutlet weak var reviewButtonWrapperView: UIView!
     @IBOutlet weak var reviewButton: RoundedButton!
     
+    let session: SignedInSession
+    
     let mode: Mode
     let pricingModel: TradePricingModel
     
@@ -73,7 +76,8 @@ class TradeSpotViewController: UIViewController {
     private let wallet: Wallet
     private let tokenSource: RouteTokenSource
     private let maxOpenOrderCount = 10
-    private let recommendationQueue = DispatchQueue(label: "TradeSpotRecommendations")
+    private var tokenTask: Task<Void, Never>?
+    private var stockTask: Task<Void, Never>?
     
     private var arbitrarySendAssetID: String?
     private var arbitraryReceiveAssetID: String?
@@ -160,6 +164,7 @@ class TradeSpotViewController: UIViewController {
     }
     
     init(
+        session: SignedInSession,
         mode: Mode,
         wallet: Wallet,
         sendAssetID: String?,
@@ -167,6 +172,7 @@ class TradeSpotViewController: UIViewController {
         receiveAssetID: String?,
         focusOnInput: Bool,
     ) {
+        self.session = session
         let tokenSource: RouteTokenSource = switch wallet {
         case .privacy, .safe:
                 .mixin
@@ -385,7 +391,8 @@ class TradeSpotViewController: UIViewController {
             break
         case .advanced:
             let openOrderRequester = PendingTradeOrderLoader(
-                behavior: .watchOpeningLimitOrders(walletID: wallet.tradingWalletID)
+                session: session,
+                behavior: .watchOpeningLimitOrders(walletID: wallet.tradingWalletID(userID: session.client.userID))
             )
             openOrderRequester.delegate = self as? PendingTradeOrderLoader.Delegate
             self.openOrderRequester = openOrderRequester
@@ -395,9 +402,16 @@ class TradeSpotViewController: UIViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if !BadgeManager.shared.hasViewed(identifier: .spotTradingManual) {
-            BadgeManager.shared.setHasViewed(identifier: .spotTradingManual)
-            let manual = SpotTradingManualViewController()
+        Task { [session] in
+            guard !session.badges.hasViewed(.spotTradingManual) else {
+                return
+            }
+            let price = try? await session.client.usdPrice(assetID: AssetID.btc)
+            guard !session.badges.hasViewed(.spotTradingManual), viewIfLoaded?.window != nil, presentedViewController == nil else {
+                return
+            }
+            session.badges.markViewed(.spotTradingManual)
+            let manual = SpotTradingManualViewController(session: session, price: price ?? 62000)
             present(manual, animated: true)
         }
         switch mode {
@@ -464,6 +478,7 @@ class TradeSpotViewController: UIViewController {
     
     @objc private func showOrders(_ sender: Any) {
         let orders = TradeOrdersViewController(
+            session: session,
             wallet: wallet,
             type: nil,
             status: .pending
@@ -517,13 +532,13 @@ class TradeSpotViewController: UIViewController {
         updateMarkets()
     }
     
-    func balancedSwapToken(assetID: String) -> BalancedSwapToken? {
+    func balancedSwapToken(assetID: String) async throws -> BalancedSwapToken? {
         nil
     }
     
     func balancedSwapTokens(
         from swappableTokens: [SwapToken]
-    ) -> OrderedDictionary<String, BalancedSwapToken> {
+    ) async throws -> OrderedDictionary<String, BalancedSwapToken> {
         [:]
     }
     
@@ -598,14 +613,12 @@ class TradeSpotViewController: UIViewController {
         
         for category in Self.recommendationCategories {
             reloadRecommendationMarkets(in: category)
-            let requester = MarketPeriodicRequester(category: category.requestCategory)
+            let requester = MarketPeriodicRequester(session: session, category: category.requestCategory)
             requester.requestOnce { [weak self] result in
                 guard case .success = result else {
                     return
                 }
-                DispatchQueue.main.async {
-                    self?.reloadRecommendationMarkets(in: category)
-                }
+                self?.reloadRecommendationMarkets(in: category)
             }
         }
     }
@@ -667,6 +680,7 @@ class TradeSpotViewController: UIViewController {
         }
         swapPriceContent = .calculating
         let requester = SwapQuotePeriodicRequester(
+            session: session,
             sendToken: sendToken,
             sendAmount: sendAmount,
             receiveToken: receiveToken,
@@ -821,7 +835,12 @@ extension TradeSpotViewController {
             if let recommendationCategory,
                let market = recommendationMarkets[recommendationCategory]?[coinID]
             {
-                cell.load(market: market)
+                let raw = session.client.userDefaults.user[.cryptoMarketChangePeriodRawValue]
+                cell.load(
+                    market: market,
+                    period: MarketChangePeriod(rawValue: raw) ?? .twentyFourHours,
+                    currency: session.client.fiatCurrency,
+                )
             }
             return cell
         }
@@ -901,17 +920,17 @@ extension TradeSpotViewController: UICollectionViewDelegate {
         switch dataSource.itemIdentifier(for: indexPath) {
         case .openOrder(let id):
             if let viewModel = openOrders[id] {
-                let viewController = TradeOrderViewController(viewModel: viewModel)
+                let viewController = TradeOrderViewController(session: session, viewModel: viewModel)
                 navigationController?.pushViewController(viewController, animated: true)
             }
         case .recommendedMarket(let coinID):
             if let recommendationCategory,
                let market = recommendationMarkets[recommendationCategory]?[coinID]
             {
-                let viewController = MarketViewController(market: market)
+                let viewController = MarketViewController(session: session, market: market)
                 viewController.pushingViewController = self
                 navigationController?.pushViewController(viewController, animated: true)
-                reporter.report(
+                EventReporting.report(
                     event: .marketDetail,
                     tags: ["type": "spot", "source": "trade"]
                 )
@@ -938,7 +957,7 @@ extension TradeSpotViewController: UITextFieldDelegate {
         if newText.isEmpty {
             return true
         }
-        let components = newText.components(separatedBy: currentDecimalSeparator)
+        let components = newText.components(separatedBy: Locale.current.decimalSeparator ?? ".")
         return switch components.count {
         case 1:
             true
@@ -1008,7 +1027,7 @@ extension TradeSpotViewController: SwapQuotePeriodicRequesterDelegate {
         case .success(let quote):
             self.quote = quote
             self.amountRange = nil
-            Logger.general.debug(category: "Trade", message: "Got quote: \(quote)")
+            session.client.logs.general.debug(category: "Trade", message: "Got quote: \(quote)")
             pricingModel.receiveAmount = quote.receiveAmount
             amountInputCell?.updateReceiveAmountTextField(
                 amount: quote.receiveAmount,
@@ -1017,7 +1036,7 @@ extension TradeSpotViewController: SwapQuotePeriodicRequesterDelegate {
             swapPriceCell?.footerInfoProgressView.setProgress(1, animationDuration: nil)
             reviewButton.isEnabled = quote.sendAmount > 0
             && quote.sendAmount <= quote.sendToken.decimalBalance
-            reporter.report(event: .tradeSpotQuote, tags: ["type": "swap", "result": "success"])
+            EventReporting.report(event: .tradeSpotQuote, tags: ["type": "swap", "result": "success"])
         case .failure(let error):
             let description: String
             let amountRange: SwapQuotePeriodicRequester.AmountRange?
@@ -1044,27 +1063,37 @@ extension TradeSpotViewController: SwapQuotePeriodicRequesterDelegate {
                 }
                 amountRange = range
                 reason = "invalid_amount"
-            case MixinAPIResponseError.invalidQuoteAmount:
+            case BotAPIError.response(.invalidQuoteAmount):
                 description = R.string.localizable.error_invalid_quote_amount()
                 amountRange = nil
                 reason = "invalid_amount"
                 advancedTradingHint = false
-            case MixinAPIResponseError.noAvailableQuote:
+            case BotAPIError.response(.noAvailableQuote):
                 description = R.string.localizable.error_no_quote_detailed()
                 amountRange = nil
                 reason = "no_available_quote"
                 advancedTradingHint = true
-            case MixinAPIResponseError.tokenPairNotSupported:
+            case BotAPIError.response(.tokenPairNotSupported):
                 description = R.string.localizable.error_trading_pair_not_supported_detailed()
                 amountRange = nil
                 reason = "pair_not_supported"
                 advancedTradingHint = true
-            case let error as MixinAPIError:
+            case let error as BotAPIError:
+                let status: Int? = switch error {
+                case let .response(response):
+                    response.status
+                case let .unacceptableStatusCode(status):
+                    status
+                case let .client(.http(.response(response))):
+                    response.status
+                default:
+                    nil
+                }
                 description = error.localizedDescription
                 amountRange = nil
-                reason = if error.isClientErrorResponse {
+                reason = if let status, (400..<500).contains(status) {
                     "client_error"
-                } else if error.isServerErrorResponse {
+                } else if let status, status >= 500 {
                     "server_error"
                 } else {
                     "other"
@@ -1076,16 +1105,16 @@ extension TradeSpotViewController: SwapQuotePeriodicRequesterDelegate {
                 reason = "other"
                 advancedTradingHint = false
             }
-            Logger.general.debug(category: "Trade", message: description)
+            session.client.logs.general.debug(category: "Trade", message: description)
             swapPriceContent = .error(description: description, advancedTradingHint: advancedTradingHint)
             self.amountRange = amountRange
-            reporter.report(event: .tradeSpotQuote, tags: ["type": "swap", "result": "failure", "reason": reason])
+            EventReporting.report(event: .tradeSpotQuote, tags: ["type": "swap", "result": "failure", "reason": reason])
         }
     }
     
     func swapQuotePeriodicRequester(_ requester: SwapQuotePeriodicRequester, didCountDown value: Int) {
         let progress = Double(value) / Double(requester.refreshInterval)
-        Logger.general.debug(category: "Trade", message: "Progress: \(progress)")
+        session.client.logs.general.debug(category: "Trade", message: "Progress: \(progress)")
         swapPriceProgress = progress
         swapPriceCell?.footerInfoProgressView.setProgress(progress, animationDuration: 1)
     }
@@ -1112,15 +1141,6 @@ extension TradeSpotViewController {
         let receive: String
     }
     
-    static func loadTokenIDs() -> AssetIDPair? {
-        let ids = AppGroupUserDefaults.Wallet.swapTokens
-        return if ids.count == 2 {
-            AssetIDPair(send: ids[0], receive: ids[1])
-        } else {
-            nil
-        }
-    }
-    
     func saveTokenIDs() {
         guard
             let sendID = sendToken?.assetID,
@@ -1128,7 +1148,7 @@ extension TradeSpotViewController {
         else {
             return
         }
-        AppGroupUserDefaults.Wallet.swapTokens = [sendID, receiveID]
+        session.client.userDefaults.wallet[.swapTokens] = [sendID, receiveID]
     }
     
 }
@@ -1189,15 +1209,32 @@ extension TradeSpotViewController {
     }
     
     private func reloadRecommendationMarkets(in category: RecommendationCategory) {
-        recommendationQueue.async { [weak self] in
-            let markets = MarketDAO.shared.markets(
-                category: category.queryCategory,
-                order: .derived(subCategory: category)
-            )
-            let marketsByCoinID = markets.reduce(into: OrderedDictionary<String, FavorableMarket>()) { result, market in
-                result[market.coinID] = market
-            }
-            DispatchQueue.main.async {
+        let databaseCategory: Market.DatabaseCategory
+        let order: UserStore.Chat.RecommendationOrder
+        switch category {
+        case .trending:
+            databaseCategory = .trending
+            order = .listed
+        case .stock:
+            databaseCategory = .stock
+            order = .listed
+        case .topGainer, .topLoser:
+            databaseCategory = category == .topGainer ? .topGainer : .topLoser
+            let raw = session.client.userDefaults.user[.cryptoMarketChangePeriodRawValue]
+            order = MarketChangePeriod(rawValue: raw) == .sevenDays
+                ? .change7D(ascending: category == .topLoser)
+                : .change24H(ascending: category == .topLoser)
+        default:
+            return
+        }
+        Task { [weak self, session] in
+            do {
+                let markets: [FavorableMarket] = try await session.client.readChat {
+                    try $0.recommendedMarkets(category: databaseCategory.rawValue, order: order)
+                }
+                let marketsByCoinID = markets.reduce(into: OrderedDictionary<String, FavorableMarket>()) { result, market in
+                    result[market.coinID] = market
+                }
                 guard let self else {
                     return
                 }
@@ -1217,6 +1254,8 @@ extension TradeSpotViewController {
                 if displayedMarketsChanged, !self.hasInput {
                     self.reloadSections()
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradeSpotViewController")
             }
         }
     }
@@ -1248,32 +1287,33 @@ extension TradeSpotViewController {
     }
     
     private func reloadTokens() {
-        RouteAPI.swappableTokens(source: tokenSource) { [weak self] result in
-            switch result {
-            case .success(let tokens):
-                self?.reloadData(swappableTokens: tokens)
-            case .failure(.requiresUpdate):
-                self?.reportClientOutdated()
-            case .failure:
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                    self?.reloadTokens()
+        tokenTask?.cancel()
+        tokenTask = Task { [weak self, session, tokenSource] in
+            while !Task.isCancelled, self != nil {
+                do {
+                    let tokens = try await session.route.spot.swappableTokens(source: tokenSource)
+                    try Task.checkCancellation()
+                    try await self?.reloadData(swappableTokens: tokens)
+                    return
+                } catch BotAPIError.response(.requiresUpdate) {
+                    self?.reportClientOutdated()
+                    return
+                } catch {
+                    guard !MixinClientError.isLifecycleInterruption(error) else {
+                        return
+                    }
+                    try? await Task.sleep(for: .seconds(3))
                 }
             }
         }
-        RouteAPI.stockTokens(source: tokenSource, queue: .global()) { [weak self] result in
-            switch result {
-            case .success(let tokens):
-                let tokens: [BalancedSwapToken] = if let tokens = self?.balancedSwapTokens(from: tokens) {
-                    Array(tokens.values)
-                } else {
-                    []
-                }
-                DispatchQueue.main.async {
-                    self?.stockTokens = tokens
-                }
-            case .failure:
-                break
+        stockTask?.cancel()
+        stockTask = Task { [weak self, session, tokenSource] in
+            guard let stock = try? await session.route.spot.stockTokens(source: tokenSource),
+                  let self, let tokens = try? await balancedSwapTokens(from: stock), !Task.isCancelled
+            else {
+                return
             }
+            stockTokens = Array(tokens.values)
         }
     }
     
@@ -1362,72 +1402,67 @@ extension TradeSpotViewController {
         }
     }
     
-    private func reloadData(swappableTokens: [SwapToken]) {
-        DispatchQueue.global().async { [weak self, arbitrarySendAssetID, arbitraryReceiveAssetID] in
-            let lastTokenIDs = Self.loadTokenIDs()
-            let tokens = self?.balancedSwapTokens(from: swappableTokens) ?? [:]
-            
-            let sendToken: BalancedSwapToken?
-            if let id = arbitrarySendAssetID ?? lastTokenIDs?.send {
-                if let token = tokens[id] {
-                    sendToken = token
-                } else {
-                    sendToken = self?.balancedSwapToken(assetID: id)
-                }
+    private func reloadData(swappableTokens: [SwapToken]) async throws {
+        let ids = session.client.userDefaults.wallet[.swapTokens]
+        let lastTokenIDs = ids.count == 2 ? AssetIDPair(send: ids[0], receive: ids[1]) : nil
+        let tokens = try await balancedSwapTokens(from: swappableTokens)
+        
+        let sendToken: BalancedSwapToken?
+        if let id = arbitrarySendAssetID ?? lastTokenIDs?.send {
+            if let token = tokens[id] {
+                sendToken = token
             } else {
-                sendToken = tokens.values.first { token in
-                    token.assetID != arbitraryReceiveAssetID
-                }
+                sendToken = try await balancedSwapToken(assetID: id)
             }
-            
-            let receiveToken: BalancedSwapToken?
-            if let id = arbitraryReceiveAssetID ?? lastTokenIDs?.receive {
-                if id == sendToken?.assetID {
-                    receiveToken = nil
-                } else if let token = tokens[id] {
-                    receiveToken = token
-                } else {
-                    receiveToken = self?.balancedSwapToken(assetID: id)
-                }
+        } else {
+            sendToken = tokens.values.first { token in
+                token.assetID != arbitraryReceiveAssetID
+            }
+        }
+        
+        let receiveToken: BalancedSwapToken?
+        if let id = arbitraryReceiveAssetID ?? lastTokenIDs?.receive {
+            if id == sendToken?.assetID {
+                receiveToken = nil
+            } else if let token = tokens[id] {
+                receiveToken = token
             } else {
-                receiveToken = tokens.values.first { token in
-                    token.assetID != sendToken?.assetID
-                }
+                receiveToken = try await balancedSwapToken(assetID: id)
             }
-            
-            let missingAssetID: String?
-            if let id = arbitrarySendAssetID, id == arbitraryReceiveAssetID {
-                missingAssetID = nil
-            } else if let id = arbitrarySendAssetID, sendToken?.assetID != id {
-                missingAssetID = id
-            } else if let id = arbitraryReceiveAssetID, receiveToken?.assetID != id {
-                missingAssetID = id
-            } else {
-                missingAssetID = nil
+        } else {
+            receiveToken = tokens.values.first { token in
+                token.assetID != sendToken?.assetID
             }
-            let missingAssetSymbol: String? = if let missingAssetID {
-                TokenDAO.shared.symbol(assetID: missingAssetID)
-            } else {
-                nil
-            }
-            
-            DispatchQueue.main.async {
-                guard let self else {
-                    return
-                }
-                self.swappableTokens = tokens
-                self.setSendToken(sendToken)
-                self.setReceiveToken(receiveToken)
-                if let missingAssetSymbol {
-                    let description = R.string.localizable.swap_not_supported(missingAssetSymbol)
-                    self.swapPriceContent = .error(description: description, advancedTradingHint: false)
-                }
-                self.updateMarkets()
-                if self.focusOnInput {
-                    self.focusOnInput = false
-                    self.amountInputCell?.sendAmountTextField.becomeFirstResponder()
-                }
-            }
+        }
+        
+        let missingAssetID: String?
+        if let id = arbitrarySendAssetID, id == arbitraryReceiveAssetID {
+            missingAssetID = nil
+        } else if let id = arbitrarySendAssetID, sendToken?.assetID != id {
+            missingAssetID = id
+        } else if let id = arbitraryReceiveAssetID, receiveToken?.assetID != id {
+            missingAssetID = id
+        } else {
+            missingAssetID = nil
+        }
+        let missingAssetSymbol: String? = if let missingAssetID {
+            try await session.client.tokens.fetch(assetID: missingAssetID)?.symbol
+        } else {
+            nil
+        }
+        
+        try Task.checkCancellation()
+        self.swappableTokens = tokens
+        self.setSendToken(sendToken)
+        self.setReceiveToken(receiveToken)
+        if let missingAssetSymbol {
+            let description = R.string.localizable.swap_not_supported(missingAssetSymbol)
+            self.swapPriceContent = .error(description: description, advancedTradingHint: false)
+        }
+        self.updateMarkets()
+        if self.focusOnInput {
+            self.focusOnInput = false
+            self.amountInputCell?.sendAmountTextField.becomeFirstResponder()
         }
     }
     
@@ -1461,13 +1496,20 @@ extension TradeSpotViewController {
         guard !ids.isEmpty else {
             return
         }
-        RouteAPI.markets(ids: ids, queue: .global()) { result in
-            switch result {
-            case let .success(markets):
-                MarketDAO.shared.save(markets: markets, dataSource: .other)
-                Logger.general.debug(category: "MarketRequester", message: "Saved")
-            case .failure:
-                break
+        Task { [session, ids] in
+            do {
+                let markets = try await session.route.markets.markets(ids: ids)
+                let records = try markets.map {
+                    try UserStore.MarketRecord(record: $0, coinID: $0.coinID, assetIDs: $0.assetIDs ?? [])
+                }
+                try await session.client.saveMarkets(records, list: .other, createdAt: Date().toUTCString())
+                NotificationCenter.default.post(
+                    name: MarketDAO.didUpdateNotification,
+                    object: session.client,
+                    userInfo: [MarketDAO.UserInfoKey.dataSource: MarketDAO.DataSource.other],
+                )
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradeSpotViewController")
             }
         }
     }

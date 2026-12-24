@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class DeleteAccountConfirmWindow: UIViewController {
     
@@ -14,7 +15,10 @@ final class DeleteAccountConfirmWindow: UIViewController {
     private var lastViewWidth: CGFloat = 0
     private let verificationID: String?
     
-    init(verificationID: String? = nil) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, verificationID: String?) {
+        self.session = session
         self.verificationID = verificationID
         let nib = R.nib.deleteAccountConfirmWindow
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -93,21 +97,32 @@ extension DeleteAccountConfirmWindow: PinFieldDelegate {
     func inputFinished(pin: String) {
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        AccountAPI.deactiveAccount(pin: pin, verificationID: verificationID) { [weak self] (result) in
-            hud.hide()
-            guard let weakSelf = self else {
+        let client = session.client
+        Task {
+            defer { hud.hide() }
+            do {
+                let body = if let verificationID {
+                    try TIPBody.deactivateUser(verificationID: verificationID)
+                } else {
+                    try TIPBody.deactivateUser(userID: client.userID)
+                }
+                try await session.tip.encrypt(pin: pin, body: body) { [verificationID] encryptedPIN, _ in
+                    try await client.http.deactivateAccount(verificationID: verificationID, encryptedPIN: encryptedPIN)
+                }
+            } catch {
+                pinField.clear()
+                let description = await PINVerificationFailureHandler.handle(error: error, client: client)
+                alert(description, cancelHandler: { [weak self] _ in
+                    self?.pinField.becomeFirstResponder()
+                })
                 return
             }
-            switch result {
-            case .success:
-                LoginManager.shared.logout(reason: "DeleteAccount")
-            case let .failure(error):
-                weakSelf.pinField.clear()
-                PINVerificationFailureHandler.handle(error: error) { [weak self] (description) in
-                    self?.alert(description, cancelHandler: { _ in
-                        self?.pinField.becomeFirstResponder()
-                    })
-                }
+            do {
+                try await client.signOut(reason: .userInitiated)
+            } catch {
+                // The account is already deactivated, don't ask for the PIN again. If the client is still
+                // signed in, the next request signs it out because the session is revoked.
+                dismiss(animated: true)
             }
         }
     }

@@ -1,34 +1,32 @@
 import Foundation
-import MixinServices
+import MixinClient
 
+@MainActor
 final class CommonWalletPendingTransactionLoader {
     
+    private let session: SignedInSession
     private let walletID: String
     
-    private var reviewPendingTransactionJobID: String?
-    
-    init(walletID: String) {
+    init(session: SignedInSession, walletID: String) {
+        self.session = session
         self.walletID = walletID
     }
     
     func start() {
-        let jobs = [
-            ReviewPendingWeb3RawTransactionJob(walletID: walletID),
-            ReviewPendingWeb3TransactionJob(walletID: walletID),
-            SyncWeb3OutputJob(assetID: AssetID.btc, walletID: walletID),
-            SyncWeb3OutputJob(assetID: AssetID.pearl, walletID: walletID),
-        ]
-        reviewPendingTransactionJobID = jobs[1].getJobId()
-        for job in jobs {
-            ConcurrentJobQueue.shared.addJob(job: job)
+        session.managedTasks.submit(ReviewPendingWeb3RawTransactionTask(walletID: walletID))
+        Task { [session, walletID] in
+            let task = ReviewPendingWeb3TransactionTask(walletID: walletID)
+            await session.client.managedTaskQueue.enqueue(task, in: session)
         }
+        session.managedTasks.submit(SyncWeb3OutputTask(walletID: walletID, assetID: AssetID.btc))
+        session.managedTasks.submit(SyncWeb3OutputTask(walletID: walletID, assetID: AssetID.pearl))
     }
     
     func stop() {
-        if let id = reviewPendingTransactionJobID {
-            ConcurrentJobQueue.shared.cancelJob(jobId: id)
+        Task { [session, walletID] in
+            let key = ReviewPendingWeb3TransactionTask(walletID: walletID).key
+            await session.client.managedTaskQueue.cancel(key: key)
         }
-        reviewPendingTransactionJobID = nil
     }
     
 }

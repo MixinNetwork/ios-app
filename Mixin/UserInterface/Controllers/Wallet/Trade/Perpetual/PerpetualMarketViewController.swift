@@ -1,7 +1,10 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class PerpetualMarketViewController: UIViewController {
+    
+    let session: SignedInSession
     
     private let wallet: Wallet
     private let positionsLoader: PerpetualPositionLoader
@@ -18,11 +21,11 @@ final class PerpetualMarketViewController: UIViewController {
     private var statisticItems: [StatisticItem]
     private var priceDisplay: PerpetualMarketViewModel.PriceDisplay {
         didSet {
-            AppGroupUserDefaults.Wallet.perpsPriceDisplay = priceDisplay.rawValue
+            session.client.userDefaults.wallet[.perpsPriceDisplay] = priceDisplay.rawValue
         }
     }
-    private var selectedTimeFrame: PerpetualTimeFrame = {
-        if let value = AppGroupUserDefaults.Wallet.perpsChartTimeFrame,
+    private lazy var selectedTimeFrame: PerpetualTimeFrame = {
+        if let value = session.client.userDefaults.wallet[.perpsChartTimeFrame],
            let frame = PerpetualTimeFrame(rawValue: value)
         {
             return frame
@@ -46,25 +49,30 @@ final class PerpetualMarketViewController: UIViewController {
     private var editingLock: EditingLock?
     
     init(
+        session: SignedInSession,
         wallet: Wallet,
         viewModel: PerpetualMarketViewModel,
     ) {
+        self.session = session
         self.wallet = wallet
         self.positionsLoader = PerpetualPositionLoader(
-            walletID: wallet.tradingWalletID
+            session: session,
+            walletID: wallet.tradingWalletID(userID: session.client.userID)
         )
         self.marketLoader = PerpetualMarketLoader(
+            session: session,
             request: .single(marketID: viewModel.market.marketID),
             timeInterval: 3,
         )
         self.candleLoader = PerpetualCandleLoader(
+            session: session,
             marketID: viewModel.market.marketID,
             timeInterval: 5,
         )
         self.viewModel = viewModel
         self.statisticItems = StatisticItem.availableItems(in: viewModel)
         self.priceDisplay = PerpetualMarketViewModel.PriceDisplay(
-            rawValue: AppGroupUserDefaults.Wallet.perpsPriceDisplay
+            rawValue: session.client.userDefaults.wallet[.perpsPriceDisplay]
         ) ?? .lastPrice
         super.init(nibName: nil, bundle: nil)
         self.candleLoader.delegate = self
@@ -255,9 +263,9 @@ final class PerpetualMarketViewController: UIViewController {
             for: .touchUpInside
         )
         let favoriteItem = UIBarButtonItem(customView: favoriteButton)
-        DispatchQueue.global().async { [weak self] in
-            let isFavorite = PerpsMarketDAO.shared.isFavorite(marketID: marketID)
-            DispatchQueue.main.async {
+        Task { [session, weak self] in
+            do {
+                let isFavorite = try await session.perpsStore.markets.isFavorite(marketID: marketID)
                 guard let self else {
                     return
                 }
@@ -265,6 +273,8 @@ final class PerpetualMarketViewController: UIViewController {
                 self.isFavorite = isFavorite
                 self.favoriteButton = favoriteButton
                 self.navigationItem.rightBarButtonItems?.append(favoriteItem)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PerpetualMarketViewController")
             }
         }
     }
@@ -276,11 +286,11 @@ final class PerpetualMarketViewController: UIViewController {
             marketLoader.start()
         }
         candleLoader.start(timeFrame: selectedTimeFrame)
-        if !BadgeManager.shared.hasViewed(identifier: .perpsManual) {
-            BadgeManager.shared.setHasViewed(identifier: .perpsManual)
+        if !session.badges.hasViewed(.perpsManual), viewIfLoaded?.window != nil {
+            session.badges.markViewed(.perpsManual)
             let manual = PerpsManual.viewController()
             present(manual, animated: true)
-            reporter.report(event: .tradePerpsGuide, tags: ["source": "first_guide"])
+            EventReporting.report(event: .tradePerpsGuide, tags: ["source": "first_guide"])
         }
     }
     
@@ -409,14 +419,12 @@ extension PerpetualMarketViewController {
         if isFavorite {
             isFavorite = false
             favoriteButton.setFavorite(false, animated: true)
-            RouteAPI.unfavoritePerpsMarket(marketID: marketID) { [weak self] result in
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        PerpsMarketDAO.shared.unfavorite(marketIDs: [marketID])
-                    }
+            Task { [weak self, session] in
+                do {
+                    try await session.route.perps.unfavoriteMarket(marketID: marketID)
+                    try await session.perpsStore.markets.unfavorite(marketIDs: [marketID])
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.watchlist_remove_desc(symbol))
-                case .failure(let error):
+                } catch {
                     if let self {
                         showAutoHiddenHud(style: .error, text: error.localizedDescription)
                         self.isFavorite = true
@@ -424,21 +432,19 @@ extension PerpetualMarketViewController {
                     }
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistRemove,
                 tags: ["type": "perps", "source": "market_detail"]
             )
         } else {
             isFavorite = true
             favoriteButton.setFavorite(true, animated: true)
-            RouteAPI.favoritePerpsMarket(marketID: marketID) { [weak self] result in
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        PerpsMarketDAO.shared.favorite(marketIDs: [marketID])
-                    }
+            Task { [weak self, session] in
+                do {
+                    try await session.route.perps.favoriteMarket(marketID: marketID)
+                    try await session.perpsStore.markets.favorite(marketIDs: [marketID])
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.watchlist_add_desc(symbol))
-                case .failure(let error):
+                } catch {
                     if let self {
                         showAutoHiddenHud(style: .error, text: error.localizedDescription)
                         self.isFavorite = false
@@ -446,7 +452,7 @@ extension PerpetualMarketViewController {
                     }
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistAdd,
                 tags: ["type": "perps", "source": "market_detail"]
             )
@@ -470,13 +476,16 @@ extension PerpetualMarketViewController {
         let timeFrame = selectedTimeFrame
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        Referral.loadAvailableCode { [weak self] code in
+        Task { [weak self, session] in
+            let code = try? await session.reward.referral().availableRebatingCode
             hud.hide()
             guard let self, self.view.window != nil else {
                 return
             }
             let share = PopupShareViewController(
+                session: session,
                 contentViewController: ShareMarketContentViewController(
+                    client: session.client,
                     viewModel: viewModel,
                     candles: candles,
                     timeFrame: timeFrame,
@@ -490,6 +499,7 @@ extension PerpetualMarketViewController {
     
     @objc private func openLongPosition(_ sender: UIButton) {
         let open = OpenPerpsPositionViewController(
+            session: session,
             wallet: wallet,
             side: .long,
             presentMarketViewOnSuccess: true,
@@ -501,6 +511,7 @@ extension PerpetualMarketViewController {
     
     @objc private func openShortPosition(_ sender: UIButton) {
         let open = OpenPerpsPositionViewController(
+            session: session,
             wallet: wallet,
             side: .short,
             presentMarketViewOnSuccess: true,
@@ -523,6 +534,7 @@ extension PerpetualMarketViewController {
             switch adjustment {
             case .increaseMargin, .increasePosition:
                 let addPosition = AddToPerpsPositionViewController(
+                    session: session,
                     wallet: wallet,
                     adding: adjustment == .increaseMargin ? .margin : .position,
                     marketViewModel: viewModel,
@@ -534,6 +546,7 @@ extension PerpetualMarketViewController {
             case .decreaseMargin:
                 if positionViewModel.position.decimalMaxDecreaseMargin >= 1 {
                     let reduce = ReducePerpsPositionMarginViewController(
+                        session: session,
                         wallet: wallet,
                         marketViewModel: viewModel,
                         positionViewModel: positionViewModel,
@@ -556,24 +569,25 @@ extension PerpetualMarketViewController {
             return
         }
         let reduce = ClosePerpsPositionViewController(
+            session: session,
             wallet: wallet,
             marketViewModel: viewModel,
             positionViewModel: positionViewModel,
             initialPercentage: 1,
         )
         present(reduce, animated: true)
-        reporter.report(event: .tradePerpsCloseStart, tags: ["type": "single"])
+        EventReporting.report(event: .tradePerpsCloseStart, tags: ["type": "single"])
     }
     
     @objc private func reloadMarket(_ notification: Notification) {
         let marketID = viewModel.market.marketID
-        DispatchQueue.global().async { [weak self] in
-            guard let market = PerpsMarketDAO.shared.market(marketID: marketID) else {
-                return
-            }
-            let viewModel = PerpetualMarketViewModel(market: market)
-            let statisticItems = StatisticItem.availableItems(in: viewModel)
-            DispatchQueue.main.async {
+        Task { [session, weak self] in
+            do {
+                guard let market = try await session.perpsStore.markets.market(marketID: marketID) else {
+                    return
+                }
+                let viewModel = PerpetualMarketViewModel(market: market)
+                let statisticItems = StatisticItem.availableItems(in: viewModel)
                 guard let self else {
                     return
                 }
@@ -587,6 +601,8 @@ extension PerpetualMarketViewController {
                 self.reloadSections { section in
                     if case .statistics = section { true } else { false }
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PerpetualMarketViewController")
             }
         }
     }
@@ -594,26 +610,28 @@ extension PerpetualMarketViewController {
     @objc private func reloadPositions() {
         let marketID = viewModel.market.marketID
         let limit = maxItemCount + 1
-        DispatchQueue.global().async { [weak self, wallet] in
-            let openPosition = PerpsPositionDAO.shared.position(marketID: marketID)
-            let openPositionViewModel: PerpetualPositionViewModel? = if let openPosition {
-                PerpetualPositionViewModel(wallet: wallet, position: openPosition)
-            } else {
-                nil
-            }
-            let hasPositionHistory = PerpsOrderDAO.shared.hasPositionHistory()
-            let activities = PerpsOrderDAO.shared.orderItems(
-                marketID: marketID,
-                limit: limit
-            ).compactMap { order in
-                PerpetualOrderViewModel(wallet: wallet, order: order)
-            }
-            DispatchQueue.main.async {
+        Task { [session, weak self, wallet] in
+            do {
+                let openPosition = try await session.perpsStore.positions.position(marketID: marketID)
+                let openPositionViewModel: PerpetualPositionViewModel? = if let openPosition {
+                    PerpetualPositionViewModel(wallet: wallet, position: openPosition)
+                } else {
+                    nil
+                }
+                let hasPositionHistory = try await session.perpsStore.orders.hasPositionHistory()
+                let activities = try await session.perpsStore.orders.orderItems(
+                    marketID: marketID,
+                    limit: limit
+                ).compactMap { order in
+                    PerpetualOrderViewModel(wallet: wallet, order: order)
+                }
                 self?.reloadData(
                     openPosition: openPositionViewModel,
                     activities: activities,
                     hasPositionHistory: hasPositionHistory,
                 )
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PerpetualMarketViewController")
             }
         }
     }
@@ -658,7 +676,7 @@ extension PerpetualMarketViewController {
                 switch openPosition.pnlColor {
                 case .rising:
                     if openPosition.takeProfitPrice == nil,
-                       userDismissalOutdates(dismissalDate: AppGroupUserDefaults.Wallet.perpsOpenPositionTakeProfitDismissalDate)
+                       userDismissalOutdates(dismissalDate: session.client.userDefaults.wallet[.perpsOpenPositionTakeProfitDismissalDate])
                     {
                         sections.append(.autoClosingIntroduction(.takeProfit))
                         autoClosingIntroDisplay = .takeProfit
@@ -667,7 +685,7 @@ extension PerpetualMarketViewController {
                     }
                 case .falling:
                     if openPosition.stopLossPrice == nil,
-                       userDismissalOutdates(dismissalDate: AppGroupUserDefaults.Wallet.perpsOpenPositionStopLossDismissalDate)
+                       userDismissalOutdates(dismissalDate: session.client.userDefaults.wallet[.perpsOpenPositionStopLossDismissalDate])
                     {
                         sections.append(.autoClosingIntroduction(.stopLoss))
                         autoClosingIntroDisplay = .stopLoss
@@ -745,15 +763,19 @@ extension PerpetualMarketViewController {
     }
     
     private func viewActivities() {
-        let activities = PerpetualActivitiesViewController(wallet: wallet)
+        let activities = PerpetualActivitiesViewController(session: session, wallet: wallet)
         navigationController?.pushViewController(activities, animated: true)
-        reporter.report(
+        EventReporting.report(
             event: .tradePerpsActivities,
             tags: ["source": "perps_market"]
         )
     }
     
-    private func handleTPSLUpdate(result: MixinAPI.Result<PerpetualPosition>) {
+    private func updateTPSL(
+        positionID: String,
+        takeProfitPrice: RouteClient.Perps.AutoClosingPrice?,
+        stopLossPrice: RouteClient.Perps.AutoClosingPrice?,
+    ) {
         var openPositionIndexPath: IndexPath? {
             for (index, section) in sections.enumerated() {
                 switch section {
@@ -765,41 +787,50 @@ extension PerpetualMarketViewController {
             }
             return nil
         }
-        switch result {
-        case let .success(position):
-            let item = PerpsPositionDAO.shared.save(position: position)
-            if let item, openPositionIndexPath != nil {
-                openPositionViewModel = PerpetualPositionViewModel(wallet: wallet, position: item)
-                positionDetailItems = PositionDetailItem.items(viewModel: openPositionViewModel)
-                reloadSections { section in
-                    switch section {
-                    case .openPosition, .positionDetails:
-                        true
-                    default:
-                        false
+        Task {
+            do {
+                let position = try await session.route.perps.updateTPSL(
+                    positionID: positionID,
+                    takeProfitPrice: takeProfitPrice,
+                    stopLossPrice: stopLossPrice,
+                )
+                let item = try await session.perpsStore.positions.save(position: position)
+                editingLock = nil
+                if let item, openPositionIndexPath != nil {
+                    openPositionViewModel = PerpetualPositionViewModel(wallet: wallet, position: item)
+                    positionDetailItems = PositionDetailItem.items(viewModel: openPositionViewModel)
+                    reloadSections { section in
+                        switch section {
+                        case .openPosition, .positionDetails:
+                            true
+                        default:
+                            false
+                        }
+                    }
+                } else {
+                    var message = "TPSL: Item: \(item != nil), indexPath: \(openPositionIndexPath != nil)"
+                    if let item {
+                        message += ", TP: \(item.takeProfitPrice ?? "null"), SL: \(item.stopLossPrice ?? "null")"
+                    }
+                    session.client.logs.general.error(category: "PerpsMarket", message: message)
+                    reloadPositions()
+                }
+            } catch {
+                editingLock = nil
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                if let openPositionIndexPath {
+                    UIView.performWithoutAnimation {
+                        collectionView.reloadItems(at: [openPositionIndexPath])
                     }
                 }
-            } else {
-                var message = "TPSL: Item: \(item != nil), indexPath: \(openPositionIndexPath != nil)"
-                if let item {
-                    message += ", TP: \(item.takeProfitPrice ?? "null"), SL: \(item.stopLossPrice ?? "null")"
-                }
-                Logger.general.error(category: "PerpsMarket", message: message)
-                reloadPositions()
             }
-        case let .failure(error):
-            showAutoHiddenHud(style: .error, text: error.localizedDescription)
-            if let openPositionIndexPath {
-                UIView.performWithoutAnimation {
-                    collectionView.reloadItems(at: [openPositionIndexPath])
-                }
+            autoClosingIntroCell?.performSuggestionButton.isEnabled = true
+            if editingLock == nil {
+                positionsLoader.start()
+                marketLoader.start()
             }
         }
-        autoClosingIntroCell?.performSuggestionButton.isEnabled = true
-        if editingLock == nil {
-            positionsLoader.start()
-            marketLoader.start()
-        }
+
     }
     
     private func userDismissalOutdates(dismissalDate: Date) -> Bool {
@@ -818,6 +849,7 @@ extension PerpetualMarketViewController {
             return
         }
         let editor = EditPerpClosingConditionViewController(
+            session: session,
             viewModel: viewModel,
             side: positionViewModel.side,
             margin: positionViewModel.decimalMargin,
@@ -839,22 +871,16 @@ extension PerpetualMarketViewController {
                 autoClosingIntroCell?.performSuggestionButton.isEnabled = false
                 openPositionCell?.updateTakeProfit(busy: true)
             }
-            let price: RouteAPI.AutoClosingPrice = if let price {
+            let price: RouteClient.Perps.AutoClosingPrice = if let price {
                 .value(price.formatted(priceFormatStyle))
             } else {
                 .delete
             }
-            RouteAPI.updatePerpsTPSL(
+            self?.updateTPSL(
                 positionID: positionViewModel.position.positionID,
                 takeProfitPrice: price,
                 stopLossPrice: nil,
-            ) { result in
-                guard let self else {
-                    return
-                }
-                self.editingLock = nil
-                self.handleTPSLUpdate(result: result)
-            }
+            )
         }
         present(editor, animated: true)
     }
@@ -871,6 +897,7 @@ extension PerpetualMarketViewController {
             return
         }
         let editor = EditPerpClosingConditionViewController(
+            session: session,
             viewModel: viewModel,
             side: positionViewModel.side,
             margin: positionViewModel.decimalMargin,
@@ -892,22 +919,16 @@ extension PerpetualMarketViewController {
                 autoClosingIntroCell?.performSuggestionButton.isEnabled = false
                 openPositionCell?.updateStopLoss(busy: true)
             }
-            let price: RouteAPI.AutoClosingPrice = if let price {
+            let price: RouteClient.Perps.AutoClosingPrice = if let price {
                 .value(price.formatted(priceFormatStyle))
             } else {
                 .delete
             }
-            RouteAPI.updatePerpsTPSL(
+            self?.updateTPSL(
                 positionID: positionViewModel.position.positionID,
                 takeProfitPrice: nil,
                 stopLossPrice: price,
-            ) { result in
-                guard let self else {
-                    return
-                }
-                self.editingLock = nil
-                self.handleTPSLUpdate(result: result)
-            }
+            )
         }
         present(editor, animated: true)
     }
@@ -1236,16 +1257,16 @@ extension PerpetualMarketViewController: UICollectionViewDelegate {
             break
         case .activities(let viewModels):
             let viewModel = viewModels[indexPath.item]
-            let activity = PerpetualOrderViewController(wallet: wallet, viewModel: viewModel)
+            let activity = PerpetualOrderViewController(session: session, wallet: wallet, viewModel: viewModel)
             navigationController?.pushViewController(activity, animated: true)
-            reporter.report(event: .tradePerpsActivityDetail, tags: ["source": "perps_market"])
+            EventReporting.report(event: .tradePerpsActivityDetail, tags: ["source": "perps_market"])
         case .introduction(.pro):
-            _ = UrlWindow.checkUrl(url: .perpsPro)
-            reporter.report(event: .tradeProClick, tags: ["source": "perps_detail_card"])
+            self.session.urlRouter.open(.perpsPro, from: .other)
+            EventReporting.report(event: .tradeProClick, tags: ["source": "perps_detail_card"])
         case .introduction(.manual):
             let manual = PerpsManual.viewController()
             present(manual, animated: true)
-            reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_detail_card"])
+            EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_detail_card"])
         }
     }
     
@@ -1260,7 +1281,7 @@ extension PerpetualMarketViewController: PerpetualMarketPriceCell.Delegate {
         cell.chartView.scrollToLatest(in: viewportState)
         loadChart(on: cell, timeFrame: timeFrame)
         candleLoader.start(timeFrame: timeFrame)
-        AppGroupUserDefaults.Wallet.perpsChartTimeFrame = timeFrame.rawValue
+        session.client.userDefaults.wallet[.perpsChartTimeFrame] = timeFrame.rawValue
     }
     
 }
@@ -1280,7 +1301,7 @@ extension PerpetualMarketViewController: PerpetualMarketInfoCell.Delegate {
         case .liquidationPrice:
             let manual = PerpsManual.viewController(initialPage: .liquidation)
             present(manual, animated: true)
-            reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_detail_card"])
+            EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_detail_card"])
         case .fundingPayments:
             let alert: PopupAlertViewController = .perpsFundingPayments()
             present(alert, animated: true)
@@ -1294,7 +1315,7 @@ extension PerpetualMarketViewController: PerpetualMarketOpenPositionCell.Delegat
     func perpetualMarketOpenPositionCell(_ cell: PerpetualMarketOpenPositionCell, requestManual page: PerpsManual.Page) {
         let manual = PerpsManual.viewController(initialPage: page)
         present(manual, animated: true)
-        reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_detail_card"])
+        EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_detail_card"])
     }
     
     func perpetualMarketOpenPositionCellRequestMarginInfo(_ cell: PerpetualMarketOpenPositionCell) {
@@ -1311,10 +1332,13 @@ extension PerpetualMarketViewController: PerpetualMarketOpenPositionCell.Delegat
         )
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        Referral.loadAvailableCode { [weak self] code in
+        Task { [weak self, session] in
+            let code = try? await session.reward.referral().availableRebatingCode
             hud.hide()
             let share = PopupShareViewController(
+                session: session,
                 contentViewController: SharePerpsPositionViewController(
+                    appearance: session.client.userDefaults.user.marketColorAppearance,
                     dataSource: dataSource,
                     rebatingCode: code
                 ),
@@ -1340,17 +1364,11 @@ extension PerpetualMarketViewController: PerpetualMarketOpenPositionCell.Delegat
         editingLock = .takeProfit
         autoClosingIntroCell?.performSuggestionButton.isEnabled = false
         cell.updateTakeProfit(busy: true)
-        RouteAPI.updatePerpsTPSL(
+        updateTPSL(
             positionID: positionViewModel.position.positionID,
             takeProfitPrice: .delete,
             stopLossPrice: nil
-        ) { [weak self] result in
-            guard let self else {
-                return
-            }
-            self.editingLock = nil
-            self.handleTPSLUpdate(result: result)
-        }
+        )
     }
     
     func perpetualMarketOpenPositionCellRequestAddStopLoss(_ cell: PerpetualMarketOpenPositionCell) {
@@ -1369,17 +1387,11 @@ extension PerpetualMarketViewController: PerpetualMarketOpenPositionCell.Delegat
         editingLock = .stopLoss
         autoClosingIntroCell?.performSuggestionButton.isEnabled = false
         cell.updateStopLoss(busy: true)
-        RouteAPI.updatePerpsTPSL(
+        updateTPSL(
             positionID: positionViewModel.position.positionID,
             takeProfitPrice: nil,
             stopLossPrice: .delete
-        ) { [weak self] result in
-            guard let self else {
-                return
-            }
-            self.editingLock = nil
-            self.handleTPSLUpdate(result: result)
-        }
+        )
     }
     
 }
@@ -1389,7 +1401,7 @@ extension PerpetualMarketViewController: PerpMarketFundingRateCell.Delegate {
     func perpMarketFundingRateCellDidRequestInfo(_ cell: PerpMarketFundingRateCell) {
         let manual = PerpsManual.viewController(initialPage: .fundingRate)
         present(manual, animated: true)
-        reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_market_info"])
+        EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_market_info"])
     }
     
 }
@@ -1433,9 +1445,9 @@ extension PerpetualMarketViewController: PerpsAutoClosingIntroCell.Delegate {
         }
         switch suggestion {
         case .takeProfit:
-            AppGroupUserDefaults.Wallet.perpsOpenPositionTakeProfitDismissalDate = Date()
+            session.client.userDefaults.wallet[.perpsOpenPositionTakeProfitDismissalDate] = Date()
         case .stopLoss:
-            AppGroupUserDefaults.Wallet.perpsOpenPositionStopLossDismissalDate = Date()
+            session.client.userDefaults.wallet[.perpsOpenPositionStopLossDismissalDate] = Date()
         }
         if let section = autoClosingIntroSectionIndex {
             autoClosingIntroDisplay = .disabled

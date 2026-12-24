@@ -1,7 +1,10 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class ConversationSettingViewController: SettingsTableViewController {
+    
+    private let client: MixinClient
+    private var account: Account
     
     private let messageSourceSection = SettingsRadioSection(header: R.string.localizable.setting_conversation_tip(), rows: [
         SettingsRow(title: R.string.localizable.everybody(), accessory: .none),
@@ -14,26 +17,34 @@ class ConversationSettingViewController: SettingsTableViewController {
     
     private lazy var dataSource = SettingsDataSource(sections: [messageSourceSection, conversationSourceSection])
     
+    init(client: MixinClient, account: Account) {
+        self.client = client
+        self.account = account
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.conversation()
-        if let account = LoginManager.shared.account {
-            switch account.receiveMessageSource {
-            case ReceiveMessageSource.everybody.rawValue:
-                messageSourceSection.setAccessory(.checkmark, forRowAt: 0)
-            case ReceiveMessageSource.contacts.rawValue:
-                messageSourceSection.setAccessory(.checkmark, forRowAt: 1)
-            default:
-                break
-            }
-            switch account.acceptConversationSource {
-            case AcceptConversationSource.everybody.rawValue:
-                conversationSourceSection.setAccessory(.checkmark, forRowAt: 0)
-            case AcceptConversationSource.contacts.rawValue:
-                conversationSourceSection.setAccessory(.checkmark, forRowAt: 1)
-            default:
-                break
-            }
+        switch account.receiveMessageSource {
+        case ReceiveMessageSource.everybody.rawValue:
+            messageSourceSection.setAccessory(.checkmark, forRowAt: 0)
+        case ReceiveMessageSource.contacts.rawValue:
+            messageSourceSection.setAccessory(.checkmark, forRowAt: 1)
+        default:
+            break
+        }
+        switch account.acceptConversationSource {
+        case AcceptConversationSource.everybody.rawValue:
+            conversationSourceSection.setAccessory(.checkmark, forRowAt: 0)
+        case AcceptConversationSource.contacts.rawValue:
+            conversationSourceSection.setAccessory(.checkmark, forRowAt: 1)
+        default:
+            break
         }
         dataSource.tableViewDelegate = self
         dataSource.tableView = tableView
@@ -45,107 +56,31 @@ extension ConversationSettingViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        if indexPath.section == 0 {
-            let newSource: ReceiveMessageSource = indexPath.row == 0 ? .everybody : .contacts
-            if newSource.rawValue != LoginManager.shared.account?.receiveMessageSource {
-                tableView.isUserInteractionEnabled = false
-                if newSource == .everybody {
-                    setMessageSourceEverybody()
-                } else {
-                    setMessageSourceContacts()
-                }
-            }
-        } else if indexPath.section == 1 {
-            let newSource: AcceptConversationSource = indexPath.row == 0 ? .everybody : .contacts
-            if newSource.rawValue != LoginManager.shared.account?.acceptConversationSource {
-                tableView.isUserInteractionEnabled = false
-                if newSource == .everybody {
-                    setConversationSourceEverybody()
-                } else {
-                    setConversationSourceContacts()
+        let isMessage = indexPath.section == 0
+        let section = isMessage ? messageSourceSection : conversationSourceSection
+        let source = isMessage
+            ? (indexPath.row == 0 ? ReceiveMessageSource.everybody : .contacts).rawValue
+            : (indexPath.row == 0 ? AcceptConversationSource.everybody : .contacts).rawValue
+        guard source != (isMessage ? account.receiveMessageSource : account.acceptConversationSource) else {
+            return
+        }
+        tableView.isUserInteractionEnabled = false
+        section.setAccessory(.busy, forRowAt: indexPath.row)
+        Task {
+            defer { tableView.isUserInteractionEnabled = true }
+            do {
+                let updated = try await client.http.updatePreference(
+                    isMessage ? .receiveMessageSource(source) : .acceptConversationSource(source)
+                )
+                account = try await client.updateAccount(updated)
+                section.setAccessory(.checkmark, forRowAt: indexPath.row)
+            } catch {
+                section.setAccessory(.checkmark, forRowAt: 1 - indexPath.row)
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
         }
-    }
-    
-}
-
-extension ConversationSettingViewController {
-    
-    private func setMessageSourceEverybody() {
-        messageSourceSection.setAccessory(.busy, forRowAt: 0)
-        let request = UserPreferenceRequest(receive_message_source: ReceiveMessageSource.everybody.rawValue)
-        AccountAPI.preferences(preferenceRequest: request, completion: { [weak self] (result) in
-            guard let self = self else {
-                return
-            }
-            self.tableView.isUserInteractionEnabled = true
-            switch result {
-            case .success(let account):
-                self.messageSourceSection.setAccessory(.checkmark, forRowAt: 0)
-                LoginManager.shared.setAccount(account)
-            case let .failure(error):
-                self.messageSourceSection.setAccessory(.checkmark, forRowAt: 1)
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
-            }
-        })
-    }
-    
-    private func setMessageSourceContacts() {
-        messageSourceSection.setAccessory(.busy, forRowAt: 1)
-        let request = UserPreferenceRequest(receive_message_source: ReceiveMessageSource.contacts.rawValue)
-        AccountAPI.preferences(preferenceRequest: request, completion: { [weak self] (result) in
-            guard let self = self else {
-                return
-            }
-            self.tableView.isUserInteractionEnabled = true
-            switch result {
-            case .success(let account):
-                self.messageSourceSection.setAccessory(.checkmark, forRowAt: 1)
-                LoginManager.shared.setAccount(account)
-            case let .failure(error):
-                self.messageSourceSection.setAccessory(.checkmark, forRowAt: 0)
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
-            }
-        })
-    }
-    
-    private func setConversationSourceEverybody() {
-        conversationSourceSection.setAccessory(.busy, forRowAt: 0)
-        let request = UserPreferenceRequest(accept_conversation_source: AcceptConversationSource.everybody.rawValue)
-        AccountAPI.preferences(preferenceRequest: request, completion: { [weak self] (result) in
-            guard let self = self else {
-                return
-            }
-            self.tableView.isUserInteractionEnabled = true
-            switch result {
-            case .success(let account):
-                self.conversationSourceSection.setAccessory(.checkmark, forRowAt: 0)
-                LoginManager.shared.setAccount(account)
-            case let .failure(error):
-                self.conversationSourceSection.setAccessory(.checkmark, forRowAt: 1)
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
-            }
-        })
-    }
-    
-    private func setConversationSourceContacts() {
-        conversationSourceSection.setAccessory(.busy, forRowAt: 1)
-        let request = UserPreferenceRequest(accept_conversation_source: AcceptConversationSource.contacts.rawValue)
-        AccountAPI.preferences(preferenceRequest: request, completion: { [weak self] (result) in
-            guard let self = self else {
-                return
-            }
-            self.tableView.isUserInteractionEnabled = true
-            switch result {
-            case .success(let account):
-                self.conversationSourceSection.setAccessory(.checkmark, forRowAt: 1)
-                LoginManager.shared.setAccount(account)
-            case let .failure(error):
-                self.conversationSourceSection.setAccessory(.checkmark, forRowAt: 0)
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
-            }
-        })
     }
     
 }

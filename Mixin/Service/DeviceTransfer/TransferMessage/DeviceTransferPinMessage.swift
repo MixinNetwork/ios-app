@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct DeviceTransferPinMessage {
     
@@ -8,15 +8,17 @@ struct DeviceTransferPinMessage {
     let createdAt: String
     
     init(pinMessage: PinMessage) {
-        messageId = pinMessage.messageId
-        conversationId = pinMessage.conversationId
+        messageId = pinMessage.messageID
+        conversationId = pinMessage.conversationID
         createdAt = pinMessage.createdAt
     }
     
     func toPinMessage() -> PinMessage {
-        PinMessage(messageId: messageId,
-                   conversationId: conversationId,
-                   createdAt: createdAt)
+        PinMessage(
+            messageID: messageId,
+            conversationID: conversationId,
+            createdAt: createdAt,
+        )
     }
     
 }

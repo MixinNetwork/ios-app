@@ -1,9 +1,10 @@
 import UIKit
+import MixinFoundation
 import Foundation
 import LocalAuthentication
 import AudioToolbox
 import Alamofire
-import MixinServices
+import MixinClient
 
 class PayWindow: BottomSheetView {
 
@@ -68,6 +69,7 @@ class PayWindow: BottomSheetView {
     private lazy var context = LAContext()
     private weak var textfield: UITextField?
 
+    private var session: SignedInSession!
     private var pinAction: PinAction!
     private var errorContinueAction: ErrorContinueAction?
     private var asset: AssetItem?
@@ -82,10 +84,11 @@ class PayWindow: BottomSheetView {
     private var isKeyboardAppear = false
     private var isMultisigUsersAppear = false
     private var isAllowBiometricPay: Bool {
-        guard AppGroupUserDefaults.Wallet.payWithBiometricAuthentication else {
+        let userDefaults = session.client.userDefaults
+        guard userDefaults.wallet[.payWithBiometricAuthentication] else {
             return false
         }
-        guard let date = AppGroupUserDefaults.Wallet.lastPINVerifiedDate, -date.timeIntervalSinceNow < AppGroupUserDefaults.Wallet.biometricPaymentExpirationInterval else {
+        guard let date = userDefaults.wallet[.lastPINVerifiedDate], -date.timeIntervalSinceNow < userDefaults.wallet[.biometricPaymentExpirationInterval] else {
             return false
         }
         guard BiometryType.payment != .none else {
@@ -135,13 +138,14 @@ class PayWindow: BottomSheetView {
             mixinIDPlaceView.isHidden = false
             amountLabelPlaceHeightConstraint.constant = 10
             amountToken = CurrencyFormatter.localizedString(from: amount,
-                                                            locale: isAmountLocalized ? .current : .us,
+                                                            locale: isAmountLocalized ? .current : .enUSPOSIX,
                                                             format: .precision,
                                                             sign: .whenNegative,
                                                             symbol: .custom(asset.symbol)) ?? amount
-            amountExchange = CurrencyFormatter.localizedPrice(price: amount, priceUsd: asset.priceUsd)
+            let currency = session.client.fiatCurrency
+            amountExchange = currency.localizedPrice(amount: amount, priceUSD: asset.priceUsd)
             if let fiatMoneyAmount = fiatMoneyAmount {
-                amountLabel.text = fiatMoneyAmount + " " + Currency.current.code
+                amountLabel.text = fiatMoneyAmount + " " + currency.code
                 amountExchangeLabel.text = amountToken
             } else {
                 amountLabel.text = amountToken
@@ -155,14 +159,28 @@ class PayWindow: BottomSheetView {
                 mixinIDLabel.textColor = R.color.text_tertiary()!
                 pinView.isHidden = false
             case let .payment(payment, receivers):
-                guard let account = LoginManager.shared.account else {
-                    break
-                }
+                let account = session.client.account
                 multisigView.isHidden = false
                 multisigActionView.image = R.image.multisig_sign()
                 nameLabel.text = R.string.localizable.multisig_transaction()
                 mixinIDLabel.text = payment.memo
-                renderMultisigInfo(senders: [UserItem.createUser(from: account)], receivers: receivers)
+                let user = User(
+                    userID: account.userID,
+                    fullName: account.fullName,
+                    biography: account.biography,
+                    identityNumber: account.identityNumber,
+                    avatarURL: account.avatarURL,
+                    phone: account.phone,
+                    isVerified: false,
+                    muteUntil: nil,
+                    appID: nil,
+                    relationship: "ME",
+                    createdAt: account.createdAt,
+                    isScam: false,
+                    isDeactivated: false,
+                    membership: account.userMembership,
+                )
+                renderMultisigInfo(senders: [UserItem.createUser(from: user)], receivers: receivers)
             case let .multisig(multisig, senders, receivers):
                 multisigView.isHidden = false
                 switch MultisigAction(string: multisig.action) {
@@ -309,9 +327,15 @@ class PayWindow: BottomSheetView {
         super.removeFromSuperview()
 
         if case let .multisig(multisig, _, _) = pinAction! {
-            MultisigAPI.cancel(requestId: multisig.requestId) { (_) in }
+            let requestID = multisig.requestId
+            Task { [client = session.client] in
+                try? await client.http.legacyCancelMultisig(id: requestID)
+            }
         } else if case let .collectible(collectible, _, _) = pinAction! {
-            CollectibleAPI.cancel(requestId: collectible.requestId) { (_) in }
+            let requestID = collectible.requestId
+            Task { [client = session.client] in
+                try? await client.http.legacyCancelCollectible(id: requestID)
+            }
         }
     }
 
@@ -402,19 +426,22 @@ class PayWindow: BottomSheetView {
             return
         }
 
+        let manager = (window?.windowScene?.delegate as? SceneDelegate)?.screenLockManager
         let prompt = R.string.localizable.authorize_payment_via(BiometryType.payment.localizedName)
         biometricAuthQueue.async { [weak self] in
             DispatchQueue.main.sync {
-                ScreenLockManager.shared.hasOtherBiometricAuthInProgress = true
+                manager?.hasOtherBiometricAuthInProgress = true
             }
-            guard let pin = Keychain.shared.getPIN(prompt: prompt) else {
+            guard let defaults = manager?.client.userDefaults,
+                  let pin = Keychain.shared.getPIN(prompt: prompt, userDefaults: defaults)
+            else {
                 DispatchQueue.main.sync {
-                    ScreenLockManager.shared.hasOtherBiometricAuthInProgress = false
+                    manager?.hasOtherBiometricAuthInProgress = false
                 }
                 return
             }
             DispatchQueue.main.sync {
-                ScreenLockManager.shared.hasOtherBiometricAuthInProgress = false
+                manager?.hasOtherBiometricAuthInProgress = false
                 self?.isAutoFillPIN = true
                 self?.pinField.clear()
                 self?.pinField.insertText(pin)
@@ -438,13 +465,14 @@ class PayWindow: BottomSheetView {
         pinField.resignFirstResponder()
         processing = false
         dismissPopupController(animated: true)
+        let session = self.session!
         guard let navigationController = UIApplication.shared.homeNavigationController else {
             return
         }
         var viewControllers = navigationController.viewControllers.filter { (viewController) -> Bool in
             !(viewController is LegacyTransferOutViewController)
         }
-        viewControllers.append(PinSettingsViewController())
+        viewControllers.append(PinSettingsViewController(session: session))
         navigationController.setViewControllers(viewControllers, animated: true)
     }
     
@@ -459,8 +487,10 @@ class PayWindow: BottomSheetView {
         dismissWindow()
     }
     
-    static func instance() -> PayWindow {
-        return Bundle.main.loadNibNamed("PayWindow", owner: nil, options: nil)?.first as! PayWindow
+    static func instance(session: SignedInSession) -> PayWindow {
+        let window = Bundle.main.loadNibNamed("PayWindow", owner: nil, options: nil)?.first as! PayWindow
+        window.session = session
+        return window
     }
 
 }
@@ -526,24 +556,36 @@ extension PayWindow: PinFieldDelegate {
     }
 
     private func updateAmountExchangeForWithdraw(fee: String, feeAsset: AssetItem) -> String {
-        let feeToken = CurrencyFormatter.localizedString(from: fee, locale: .us, format: .precision, sign: .whenNegative, symbol: .custom(feeAsset.symbol)) ?? fee
-        let feeExchange = CurrencyFormatter.localizedPrice(price: fee, priceUsd: feeAsset.priceUsd)
+        let currency = session.client.fiatCurrency
+        let feeToken = CurrencyFormatter.localizedString(from: fee, format: .precision, sign: .whenNegative, symbol: .custom(feeAsset.symbol)) ?? fee
+        let feeExchange = currency.localizedPrice(amount: fee, priceUSD: feeAsset.priceUsd)
         if let fiatMoneyAmount = fiatMoneyAmount {
-            amountExchangeLabel.text = R.string.localizable.pay_withdrawal_memo(amountToken, "≈ " + Currency.current.symbol + fiatMoneyAmount, feeToken, feeExchange)
+            amountExchangeLabel.text = R.string.localizable.pay_withdrawal_memo(amountToken, "≈ " + currency.symbol + fiatMoneyAmount, feeToken, feeExchange)
         } else {
             amountExchangeLabel.text = R.string.localizable.pay_withdrawal_memo(amountToken, amountExchange, feeToken, feeExchange)
         }
         return feeToken
     }
     
-    private func failedHandler(error: MixinAPIError) {
-        PINVerificationFailureHandler.handle(error: error) { [weak self] (description) in
-            guard let self = self else {
+    private func failedHandler(error: any Error) {
+        Task { @MainActor [weak self] in
+            guard let client = self?.session.client else {
                 return
             }
-            let message = description
-            switch error {
-            case .malformedPin, .incorrectPin, .insufficientPool, .internalServerError:
+            let message = await PINVerificationFailureHandler.handle(error: error, client: client)
+            guard let self else {
+                return
+            }
+            let responseError: APIResponseError? = switch error {
+            case let HTTPClient.HTTPClientError.response(apiError):
+                apiError
+            case let apiError as APIResponseError:
+                apiError
+            default:
+                nil
+            }
+            switch responseError {
+            case .malformedPin, .incorrectPIN, .insufficientPool, .internalServerError:
                 self.errorContinueAction = .retryPin
                 self.failedHandler(errorMsg: message)
             case .insufficientFee:
@@ -580,7 +622,7 @@ extension PayWindow: PinFieldDelegate {
 
     private func successHandler() {
         if !isAutoFillPIN {
-            AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
+            session.client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
         }
         loadingView.stopAnimating()
         pinView.isHidden = true
@@ -642,101 +684,122 @@ extension PayWindow: PinFieldDelegate {
         loadingView.startAnimating()
         
         let assetId = asset?.assetId ?? ""
-        var trace: Trace?
-        let completion = { [weak self] (result: MixinAPI.Result<Snapshot>) in
-            guard let weakSelf = self else {
-                return
-            }
-
-            switch result {
-            case let .success(snapshot):
-                switch pinAction {
-                case .transfer, .payment:
-                    AppGroupUserDefaults.User.hasPerformedTransfer = true
-                    AppGroupUserDefaults.Wallet.defaultTransferAssetId = assetId
-                default:
-                    break
-                }
-                DispatchQueue.global().async {
-                    // When a user-initiated transfer is successful, a Snapshot message is received over WebSocket, and
-                    // a Snapshot record is inserted into the database. After the insertion is complete, the main queue
-                    // is synchronously invoked from the database queue to send a NSNotification. If that process occurs
-                    // simultaneously with this callback function, which synchronously accesses the database queue from
-                    // the main queue, a deadlock may occur. Dispatch the database access to a background queue to
-                    // avoid this issue.
-                    if let trace = trace {
-                        TraceDAO.shared.updateSnapshot(traceId: trace.traceId, snapshotId: snapshot.snapshotId)
-                    }
-                    SnapshotDAO.shared.saveSnapshots(snapshots: [snapshot])
-                }
-                weakSelf.successHandler()
-            case let .failure(error):
-                switch error {
-                case .insufficientBalance, .malformedPin, .incorrectPin, .transferAmountTooSmall, .insufficientFee, .chainNotInSync:
-                    if let trace = trace {
-                        TraceDAO.shared.deleteTrace(traceId: trace.traceId)
-                    }
-                default:
-                    break
-                }
-                weakSelf.failedHandler(error: error)
-            }
-        }
-
+        let memo = self.memo
         let generalizedAmount: String
         if let decimalSeparator = Locale.current.decimalSeparator, decimalSeparator != "." {
             generalizedAmount = amount.replacingOccurrences(of: decimalSeparator, with: ".")
         } else {
             generalizedAmount = amount
         }
-
-        switch pinAction {
-        case let .transfer(trackId, user, _, _):
-            trace = Trace(traceId: trackId, assetId: assetId, amount: generalizedAmount, opponentId: user.userId, destination: nil, tag: nil)
-            TraceDAO.shared.saveTrace(trace: trace)
-            PaymentAPI.transfer(assetId: assetId, opponentId: user.userId, amount: generalizedAmount, memo: memo, pin: pin, traceId: trackId, completion: completion)
-        case let .payment(payment, _):
-            let transactionRequest = RawTransactionRequest(assetId: payment.assetId, opponentMultisig: OpponentMultisig(receivers: payment.receivers, threshold: payment.threshold), amount: payment.amount, pin: "", traceId: payment.traceId, memo: payment.memo)
-            PaymentAPI.transactions(transactionRequest: transactionRequest, pin: pin, completion: completion)
-        case let .multisig(multisig, _, _):
-            let multisigCompletion = { [weak self] (result: MixinAPI.Result<Empty>) in
-                guard let weakSelf = self else {
-                    return
-                }
-                switch result {
-                case .success:
-                    weakSelf.successHandler()
-                case let .failure(error):
-                    weakSelf.failedHandler(error: error)
-                }
+        
+        Task { @MainActor [weak self] in
+            guard let self else {
+                return
             }
-            switch MultisigAction(string: multisig.action) {
-            case .sign:
-                MultisigAPI.sign(requestId: multisig.requestId, pin: pin, completion: multisigCompletion)
-            case .revoke:
-                MultisigAPI.unlock(requestId: multisig.requestId, pin: pin, completion: multisigCompletion)
-            default:
-                break
-            }
-        case let .collectible(collectible, _, _):
-            let completion = { [weak self] (result: MixinAPI.Result<Empty>) in
-                guard let self = self else {
-                    return
-                }
-                switch result {
-                case .success:
+            let session = self.session!
+            let client = session.client
+            let tip = session.tip
+            
+            var trace: Trace?
+            do {
+                switch pinAction {
+                case let .transfer(trackId, user, _, _):
+                    let newTrace = Trace(traceId: trackId, assetId: assetId, amount: generalizedAmount, opponentId: user.userId, destination: nil, tag: nil, snapshotId: nil, createdAt: Date().toUTCString())
+                    trace = newTrace
+                    try? await client.saveTrace(newTrace)
+                    let formattedAmount = AmountFormatter.formattedAmount(generalizedAmount)
+                    let body = try TIPBody.transfer(
+                        assetID: assetId,
+                        oppositeUserID: user.userId,
+                        amount: formattedAmount,
+                        traceID: trackId,
+                        memo: memo,
+                    )
+                    let encryptedPIN = try await tip.encryptTIPPIN(pin: pin, body: body)
+                    let snapshot: Snapshot = try await client.http.legacyTransfer(
+                        assetID: assetId,
+                        opponentID: user.userId,
+                        amount: formattedAmount,
+                        memo: memo,
+                        encryptedPIN: encryptedPIN,
+                        traceID: trackId,
+                    )
+                    client.userDefaults.user[.hasPerformedTransfer] = true
+                    client.userDefaults.wallet[.defaultTransferAssetID] = assetId
+                    try? await client.updateTraceSnapshot(traceID: newTrace.traceId, snapshotID: snapshot.snapshotId)
+                    try? await client.saveLegacySnapshots([snapshot])
                     self.successHandler()
-                case let .failure(error):
-                    self.failedHandler(error: error)
+                case let .payment(payment, _):
+                    var transactionRequest = RawTransactionRequest(assetId: payment.assetId, opponentMultisig: OpponentMultisig(receivers: payment.receivers, threshold: payment.threshold), amount: payment.amount, pin: "", traceId: payment.traceId, memo: payment.memo)
+                    let body = try TIPBody.createRawTransaction(
+                        assetID: transactionRequest.assetId,
+                        opponentKey: "",
+                        opponentReceivers: transactionRequest.opponentMultisig.receivers,
+                        opponentThreshold: transactionRequest.opponentMultisig.threshold,
+                        amount: transactionRequest.amount,
+                        traceID: transactionRequest.traceId,
+                        memo: transactionRequest.memo,
+                    )
+                    transactionRequest.pin = try await tip.encryptTIPPIN(pin: pin, body: body)
+                    let snapshot: Snapshot = try await client.http.legacyCreateTransaction(body: transactionRequest)
+                    client.userDefaults.user[.hasPerformedTransfer] = true
+                    client.userDefaults.wallet[.defaultTransferAssetID] = assetId
+                    try? await client.saveLegacySnapshots([snapshot])
+                    self.successHandler()
+                case let .multisig(multisig, _, _):
+                    switch MultisigAction(string: multisig.action) {
+                    case .sign:
+                        let body = try TIPBody.signMultisigRequest(id: multisig.requestId)
+                        let encryptedPIN = try await tip.encryptTIPPIN(pin: pin, body: body)
+                        try await client.http.legacySignMultisig(id: multisig.requestId, encryptedPIN: encryptedPIN)
+                        self.successHandler()
+                    case .revoke:
+                        let body = try TIPBody.unlockMultisigRequest(id: multisig.requestId)
+                        let encryptedPIN = try await tip.encryptTIPPIN(pin: pin, body: body)
+                        try await client.http.legacyUnlockMultisig(id: multisig.requestId, encryptedPIN: encryptedPIN)
+                        self.successHandler()
+                    default:
+                        break
+                    }
+                case let .collectible(collectible, _, _):
+                    switch collectible.action {
+                    case CollectibleAction.sign.rawValue:
+                        let body = try TIPBody.signCollectibleRequest(id: collectible.requestId)
+                        let encryptedPIN = try await tip.encryptTIPPIN(pin: pin, body: body)
+                        try await client.http.legacySignCollectible(id: collectible.requestId, encryptedPIN: encryptedPIN)
+                        self.successHandler()
+                    case CollectibleAction.unlock.rawValue:
+                        let body = try TIPBody.unlockCollectibleRequest(id: collectible.requestId)
+                        let encryptedPIN = try await tip.encryptTIPPIN(pin: pin, body: body)
+                        try await client.http.legacyUnlockCollectible(id: collectible.requestId, encryptedPIN: encryptedPIN)
+                        self.successHandler()
+                    default:
+                        break
+                    }
                 }
-            }
-            switch collectible.action {
-            case CollectibleAction.sign.rawValue:
-                CollectibleAPI.sign(requestId: collectible.requestId, pin: pin, completion: completion)
-            case CollectibleAction.unlock.rawValue:
-                CollectibleAPI.unlock(requestId: collectible.requestId, pin: pin, completion: completion)
-            default:
-                break
+            } catch {
+                if let trace {
+                    let responseError: APIResponseError? = switch error {
+                    case let HTTPClient.HTTPClientError.response(apiError):
+                        apiError
+                    case let apiError as APIResponseError:
+                        apiError
+                    default:
+                        nil
+                    }
+                    switch responseError {
+                    case .insufficientBalance,
+                         .malformedPin,
+                         .incorrectPIN,
+                         .transferAmountTooSmall,
+                         .insufficientFee,
+                         .chainNotInSync:
+                        try? await client.deleteTrace(id: trace.traceId)
+                    default:
+                        break
+                    }
+                }
+                self.failedHandler(error: error)
             }
         }
     }
@@ -759,77 +822,106 @@ extension PayWindow: PinFieldDelegate {
 
 extension PayWindow {
 
-    static func checkPay(traceId: String, asset: AssetItem, action: PayWindow.PinAction, opponentId: String? = nil, destination: String? = nil, tag: String? = nil, addressId: String? = nil, amount: String, fiatMoneyAmount: String? = nil, memo: String, fromWeb: Bool, completion: @escaping AssetConfirmationWindow.CompletionHandler) {
-
-        if fromWeb {
-            var response: MixinAPI.Result<PaymentResponse>?
-            if let opponentId = opponentId {
-                response = PaymentAPI.payments(assetId: asset.assetId, opponentId: opponentId, amount: amount, traceId: traceId)
-            } else if let addressId = addressId {
-                response = PaymentAPI.payments(assetId: asset.assetId, addressId: addressId, amount: amount, traceId: traceId)
-            } else if let destination {
-                response = PaymentAPI.payments(assetId: asset.assetId, destination: destination, tag: tag ?? "", amount: amount, traceId: traceId)
-            }
-
-            if let result = response {
-                switch result {
-                case let .success(payment):
-                    if payment.status.knownCase == .paid {
-                        DispatchQueue.main.async {
-                            PayWindow.instance().render(asset: asset, action: action, amount: amount, memo: memo, error: R.string.localizable.pay_paid(), fiatMoneyAmount: fiatMoneyAmount).presentPopupControllerAnimated()
+    static func checkPay(
+        session: SignedInSession,
+        traceId: String,
+        asset: AssetItem,
+        action: PayWindow.PinAction,
+        opponentId: String? = nil,
+        destination: String? = nil,
+        tag: String? = nil,
+        addressId: String? = nil,
+        amount: String,
+        fiatMoneyAmount: String? = nil,
+        memo: String,
+        fromWeb: Bool,
+        completion: @escaping AssetConfirmationWindow.CompletionHandler,
+    ) {
+        Task {
+            let client = session.client
+            
+            if fromWeb {
+                let parameters: [String: String]?
+                if let opponentId {
+                    parameters = ["asset_id": asset.assetId, "opponent_id": opponentId, "amount": amount, "trace_id": traceId]
+                } else if let addressId {
+                    parameters = ["asset_id": asset.assetId, "address_id": addressId, "amount": amount, "trace_id": traceId]
+                } else if let destination {
+                    parameters = ["asset_id": asset.assetId, "destination": destination, "amount": amount, "trace_id": traceId, "tag": tag ?? ""]
+                } else {
+                    parameters = nil
+                }
+                if let parameters {
+                    do {
+                        let payment = try await client.http.legacyPayment(parameters: parameters)
+                        if payment.status == "paid" {
+                            await MainActor.run {
+                                PayWindow.instance(session: session).render(asset: asset, action: action, amount: amount, memo: memo, error: R.string.localizable.pay_paid(), fiatMoneyAmount: fiatMoneyAmount).presentPopupControllerAnimated()
+                            }
+                            completion(false, nil)
+                            return
                         }
-                        completion(false, nil)
+                    } catch {
+                        completion(false, error.localizedDescription)
                         return
                     }
-                case let .failure(error):
-                    completion(false, error.localizedDescription)
-                    return
                 }
             }
-        }
 
-        let checkAmountAction = {
-            switch action {
-            case let .transfer(_, user, _, _):
-                let fiatMoneyValue = amount.doubleValue * asset.priceUsd.doubleValue * Currency.current.rate
-                let threshold = LoginManager.shared.account?.transferConfirmationThreshold ?? 0
-                if threshold != 0 && fiatMoneyValue >= threshold {
-                    DispatchQueue.main.async {
-                        BigAmountConfirmationWindow.instance().render(asset: asset, user: user, amount: amount, memo: memo, completion: completion).presentPopupControllerAnimated()
-                    }
-                    return
-                }
-            default:
-                break
-            }
-
-            completion(true, nil)
-        }
-
-        if AppGroupUserDefaults.User.duplicateTransferConfirmation, let trace = TraceDAO.shared.getTrace(assetId: asset.assetId, amount: amount, opponentId: opponentId, destination: destination, tag: tag, createdAt: Date().addingTimeInterval(-6 * .hour).toUTCString()) {
-            let localizedAmount: String
-            if fromWeb, let separator = Locale.current.decimalSeparator {
-                localizedAmount = amount.replacingOccurrences(of: ".", with: separator)
-            } else {
-                localizedAmount = amount
-            }
-            if let snapshotId = trace.snapshotId, !snapshotId.isEmpty {
-                DispatchQueue.main.async {
-                    DuplicateConfirmationWindow.instance().render(traceCreatedAt: trace.createdAt, asset: asset, action: action, amount: localizedAmount, memo: memo, fiatMoneyAmount: fiatMoneyAmount) { (isContinue, errorMsg) in
-                        if isContinue {
-                            checkAmountAction()
-                        } else {
-                            completion(false, errorMsg)
+            let transferConfirmationThreshold = await client.account.transferConfirmationThreshold
+            let currency = client.fiatCurrency
+            let checkAmountAction = {
+                switch action {
+                case let .transfer(_, user, _, _):
+                    let fiatMoneyValue = amount.doubleValue * asset.priceUsd.doubleValue * currency.rate
+                    if transferConfirmationThreshold != 0 && fiatMoneyValue >= transferConfirmationThreshold {
+                        DispatchQueue.main.async {
+                            BigAmountConfirmationWindow.instance().render(
+                                asset: asset,
+                                user: user,
+                                amount: amount,
+                                memo: memo,
+                                fiatMoneyAmount: nil,
+                                currency: currency,
+                                completion: completion,
+                            ).presentPopupControllerAnimated()
                         }
-                    }.presentPopupControllerAnimated()
+                        return
+                    }
+                default:
+                    break
                 }
-                return
-            } else {
-                switch SnapshotAPI.trace(traceId: traceId) {
-                case let .success(snapshot):
-                    TraceDAO.shared.updateSnapshot(traceId: traceId, snapshotId: snapshot.snapshotId)
-                    DispatchQueue.main.async {
-                        DuplicateConfirmationWindow.instance().render(traceCreatedAt: snapshot.createdAt, asset: asset, action: action, amount: localizedAmount, memo: memo, fiatMoneyAmount: fiatMoneyAmount) { (isContinue, errorMsg) in
+
+                completion(true, nil)
+            }
+
+            if client.userDefaults.user[.duplicateTransferConfirmation],
+               let trace = try? await client.trace(
+                   assetID: asset.assetId,
+                   amount: amount,
+                   opponentID: opponentId,
+                   destination: destination,
+                   tag: tag,
+                   createdAt: Date().addingTimeInterval(-6 * .hour).toUTCString(),
+               )
+            {
+                let localizedAmount: String
+                if fromWeb, let separator = Locale.current.decimalSeparator {
+                    localizedAmount = amount.replacingOccurrences(of: ".", with: separator)
+                } else {
+                    localizedAmount = amount
+                }
+                if let snapshotId = trace.snapshotId, !snapshotId.isEmpty {
+                    await MainActor.run {
+                        DuplicateConfirmationWindow.instance().render(
+                            traceCreatedAt: trace.createdAt,
+                            asset: asset,
+                            action: action,
+                            amount: localizedAmount,
+                            memo: memo,
+                            fiatMoneyAmount: fiatMoneyAmount,
+                            currency: currency,
+                        ) { (isContinue, errorMsg) in
                             if isContinue {
                                 checkAmountAction()
                             } else {
@@ -838,16 +930,41 @@ extension PayWindow {
                         }.presentPopupControllerAnimated()
                     }
                     return
-                case .failure(.notFound):
-                    break
-                case let .failure(error):
-                    completion(false, error.localizedDescription)
-                    return
+                } else {
+                    do {
+                        let snapshot: Snapshot = try await client.http.legacyTrace(traceID: traceId)
+                        try? await client.updateTraceSnapshot(traceID: traceId, snapshotID: snapshot.snapshotId)
+                        await MainActor.run {
+                            DuplicateConfirmationWindow.instance().render(
+                                traceCreatedAt: snapshot.createdAt,
+                                asset: asset,
+                                action: action,
+                                amount: localizedAmount,
+                                memo: memo,
+                                fiatMoneyAmount: fiatMoneyAmount,
+                                currency: currency,
+                            ) { (isContinue, errorMsg) in
+                                if isContinue {
+                                    checkAmountAction()
+                                } else {
+                                    completion(false, errorMsg)
+                                }
+                            }.presentPopupControllerAnimated()
+                        }
+                        return
+                    } catch HTTPClient.HTTPClientError.response(.notFound) {
+                        // Continue to checkAmountAction
+                    } catch let apiError as APIResponseError where apiError == .notFound {
+                        // Continue to checkAmountAction
+                    } catch {
+                        completion(false, error.localizedDescription)
+                        return
+                    }
                 }
             }
-        }
 
-        checkAmountAction()
+            checkAmountAction()
+        }
     }
 
 }

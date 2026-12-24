@@ -1,12 +1,22 @@
 import UIKit
 import AVFoundation
-import MixinServices
+import MixinClient
 
 final class HomeNavigationController: GeneralAppearanceNavigationController {
     
+    private let session: SignedInSession
     private let interactivePopOutRecognizer = UIScreenEdgePanGestureRecognizer()
     
     private var interactivePopOutTransition: UIPercentDrivenInteractiveTransition?
+    
+    init(session: SignedInSession, rootViewController: UIViewController) {
+        self.session = session
+        super.init(rootViewController: rootViewController)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -38,6 +48,7 @@ final class HomeNavigationController: GeneralAppearanceNavigationController {
         }
         VideoCaptureDevice.checkAuthorization {
             let scanner = QRCodeScannerViewController()
+            scanner.delegate = self
             self.pushViewController(afterRoot: scanner)
         } onDenied: { alert in
             self.present(alert, animated: true)
@@ -55,7 +66,7 @@ final class HomeNavigationController: GeneralAppearanceNavigationController {
     }
     
     func pushWebViewController(context: MixinWebContext) {
-        let web = MixinWebViewController(context: context)
+        let web = MixinWebViewController(session: session, context: context)
         pushViewController(web, animated: true)
     }
     
@@ -80,41 +91,45 @@ final class HomeNavigationController: GeneralAppearanceNavigationController {
         appID: String,
         additionalURLQueries: [String: String] = [:]
     ) {
-        if let app = AppDAO.shared.getApp(appId: appID) {
-            let verified = UserDAO.shared.isVerified(userID: appID)
-            let context = MixinWebContext(
-                conversationID: "",
-                app: app,
-                isAppVerified: verified,
-                additionalURLQueries: additionalURLQueries,
-            )
-            pushWebViewController(context: context)
-            let updateUser = RefreshUserJob(userIds: [appID])
-            ConcurrentJobQueue.shared.addJob(job: updateUser)
-            return
-        }
-        
-        let hud = Hud()
-        hud.show(style: .busy, text: "")
-        UserAPI.showUser(userId: appID) { [weak self] result in
-            switch result {
-            case .success(let response):
-                DispatchQueue.global().async {
-                    UserDAO.shared.updateUsers(users: [response])
-                }
-                hud.hide()
-                if let app = response.app {
+        Task { [weak self, client = session.client] in
+            let hud = Hud()
+            var opened = false
+            do {
+                if let app = try await client.apps.fetch(id: appID) {
+                    let user = try await client.users.fetchItem(id: appID)
                     let context = MixinWebContext(
                         conversationID: "",
                         app: app,
-                        isAppVerified: response.isVerified,
+                        isAppVerified: user?.isVerified ?? false,
                         additionalURLQueries: additionalURLQueries,
                     )
                     self?.pushWebViewController(context: context)
+                    opened = true
+                } else {
+                    hud.show(style: .busy, text: "")
                 }
-            case .failure(let error):
-                hud.set(style: .error, text: error.localizedDescription)
-                hud.scheduleAutoHidden()
+                let response = try await client.http.users(id: appID)
+                try Task.checkCancellation()
+                try await client.users.upsertProfiles([response])
+                if !opened {
+                    hud.hide()
+                    if let app = try await client.apps.fetch(id: appID) {
+                        let context = MixinWebContext(
+                            conversationID: "",
+                            app: app,
+                            isAppVerified: response.isVerified,
+                            additionalURLQueries: additionalURLQueries,
+                        )
+                        self?.pushWebViewController(context: context)
+                    }
+                }
+            } catch {
+                if !opened, !MixinClientError.isLifecycleInterruption(error) {
+                    hud.set(style: .error, text: error.localizedDescription)
+                    hud.scheduleAutoHidden()
+                } else {
+                    hud.hide()
+                }
             }
         }
     }
@@ -212,6 +227,14 @@ extension HomeNavigationController: UIGestureRecognizerDelegate {
         default:
             return true
         }
+    }
+    
+}
+
+extension HomeNavigationController: QRCodeScannerViewControllerDelegate {
+    
+    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, didScan string: String) {
+        session.urlRouter.scan(string)
     }
     
 }

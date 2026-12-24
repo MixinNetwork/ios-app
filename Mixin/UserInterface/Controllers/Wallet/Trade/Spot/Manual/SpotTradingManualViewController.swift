@@ -1,7 +1,6 @@
 import UIKit
+import MixinClient
 import SwiftUI
-import Alamofire
-import MixinServices
 
 final class SpotTradingManualViewController: ManualViewController {
     
@@ -12,16 +11,19 @@ final class SpotTradingManualViewController: ManualViewController {
     }
     
     private let refreshInterval = 10
-    private let quote = SpotTradingManual.Quote()
+    private let session: SignedInSession
+    private let quote: SpotTradingManual.Quote
     
     private var price: Decimal = 1
     private var isRunning = false
     private var nextQuoteCountDown = 0
     
-    private weak var lastRequest: Request?
+    private var lastRequest: Task<Void, Never>?
     private weak var timer: Timer?
     
-    init() {
+    init(session: SignedInSession, price: Decimal) {
+        self.session = session
+        self.quote = SpotTradingManual.Quote(price: price)
         let pages = [
             ManualViewController.Page(
                 title: R.string.localizable.brief_introduction(),
@@ -78,19 +80,15 @@ final class SpotTradingManualViewController: ManualViewController {
             slippage: Slippage(decimal: 0.01).integral,
             source: .mixin
         )
-        lastRequest = RouteAPI.quote(request: request) { [weak self] result in
-            guard let self, self.isRunning else {
+        lastRequest = Task { [weak self, session] in
+            guard let response = try? await session.route.spot.quote(request: request),
+                  let self, isRunning, !Task.isCancelled,
+                  let receiveAmount = Decimal(string: response.outAmount, locale: .enUSPOSIX)
+            else {
                 return
             }
-            switch result {
-            case .success(let response):
-                if let receiveAmount = Decimal(string: response.outAmount, locale: .enUSPOSIX) {
-                    self.quote.price = receiveAmount
-                    self.scheduleCountDownTimer()
-                }
-            case .failure:
-                break
-            }
+            quote.price = receiveAmount
+            scheduleCountDownTimer()
         }
     }
     

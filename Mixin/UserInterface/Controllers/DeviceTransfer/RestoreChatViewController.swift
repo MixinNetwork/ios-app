@@ -1,17 +1,29 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class RestoreChatViewController: UIViewController, CheckSessionEnvironmentChild {
     
     @IBOutlet weak var tableView: UITableView!
     
+    private let session: SignedInSession
+    
     private var icloudBackupExists: Bool {
-        guard let backupURL = backupUrl else {
+        guard let backupURL = backupURL(identityNumber: session.client.identityNumber) else {
             return false
         }
         let exists = backupURL.appendingPathComponent(backupDatabaseName).isStoredCloud
             || backupURL.appendingPathComponent("mixin.backup.db").isStoredCloud
         return exists
+    }
+    
+    init(session: SignedInSession) {
+        self.session = session
+        let nib = R.nib.restoreChatView
+        super.init(nibName: nib.name, bundle: nib.bundle)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -28,10 +40,10 @@ final class RestoreChatViewController: UIViewController, CheckSessionEnvironment
     }
     
     @IBAction func skipButton(_ sender: Any) {
-        reporter.report(event: .loginRestore, tags: ["type": "skip"])
-        Logger.general.info(category: "RestoreChat", message: "Restoration skipped")
-        AppGroupUserDefaults.Account.canRestoreFromPhone = false
-        AppGroupUserDefaults.Account.canRestoreMedia = false
+        EventReporting.report(event: .loginRestore, tags: ["type": "skip"])
+        session.client.logs.general.info(category: "RestoreChat", message: "Restoration skipped")
+        session.client.userDefaults.account[.canRestoreFromPhone] = false
+        session.client.userDefaults.account[.canRestoreMedia] = false
         checkSessionEnvironmentAgain()
     }
     
@@ -73,11 +85,11 @@ extension RestoreChatViewController: UITableViewDelegate, UITableViewDataSource 
         tableView.deselectRow(at: indexPath, animated: true)
         let next: UIViewController
         if indexPath.section == 0 {
-            next = RestoreFromPhoneViewController()
-            reporter.report(event: .loginRestore, tags: ["type": "another_phone"])
+            next = RestoreFromPhoneViewController(session: session)
+            EventReporting.report(event: .loginRestore, tags: ["type": "another_phone"])
         } else {
-            next = RestoreFromCloudViewController()
-            reporter.report(event: .loginRestore, tags: ["type": "icloud"])
+            next = RestoreFromCloudViewController(session: session)
+            EventReporting.report(event: .loginRestore, tags: ["type": "icloud"])
         }
         navigationController?.pushViewController(next, animated: true)
     }

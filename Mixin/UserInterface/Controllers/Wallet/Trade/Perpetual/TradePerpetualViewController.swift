@@ -1,10 +1,12 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TradePerpetualViewController: UIViewController {
     
+    let session: SignedInSession
+    
     var tradingWalletID: String {
-        wallet.tradingWalletID
+        wallet.tradingWalletID(userID: session.client.userID)
     }
     
     private weak var collectionView: UICollectionView!
@@ -12,7 +14,7 @@ final class TradePerpetualViewController: UIViewController {
     
     private let wallet: Wallet
     private let positionsLoader: PerpetualPositionLoader
-    private let marketLoader = PerpetualMarketLoader(request: .multiple(.all), timeInterval: 3)
+    private lazy var marketLoader = PerpetualMarketLoader(session: session, request: .multiple(.all), timeInterval: 3)
     private let maxItemCount = 3
     private let topMoversCount = 4
     
@@ -27,11 +29,14 @@ final class TradePerpetualViewController: UIViewController {
     private var activities: [PerpetualOrderViewModel]?
     
     init(
+        session: SignedInSession,
         wallet: Wallet,
     ) {
+        self.session = session
         self.wallet = wallet
         self.positionsLoader = PerpetualPositionLoader(
-            walletID: wallet.tradingWalletID
+            session: session,
+            walletID: wallet.tradingWalletID(userID: session.client.userID)
         )
         super.init(nibName: nil, bundle: nil)
     }
@@ -228,23 +233,24 @@ final class TradePerpetualViewController: UIViewController {
         )
         
         let generalItemCount = maxItemCount + 1
-        DispatchQueue.global().async { [weak self, wallet, topMoversCount] in
-            let value = PerpsPositionDAO.shared.positionValue()
-            let openPositions = PerpsPositionDAO.shared.positionItems()
-                .map { item in
-                    PerpetualPositionViewModel(wallet: wallet, position: item)
+        Task { [session, weak self, wallet, topMoversCount] in
+            do {
+                let value = try await session.perpsStore.positions.positionValue()
+                let openPositions = try await session.perpsStore.positions.positionItems()
+                    .map { item in
+                        PerpetualPositionViewModel(wallet: wallet, position: item)
+                    }
+                let markets = try await AggregatedMarkets.fetch(
+                    session: session,
+                    topMoversCount: topMoversCount,
+                    otherItemCount: generalItemCount,
+                )
+                let activities = try await session.perpsStore.orders.orderItems(
+                    offsetCreatedAt: nil,
+                    limit: generalItemCount
+                ).compactMap { order in
+                    PerpetualOrderViewModel(wallet: wallet, order: order)
                 }
-            let markets = AggregatedMarkets.fetch(
-                topMoversCount: topMoversCount,
-                otherItemCount: generalItemCount,
-            )
-            let activities = PerpsOrderDAO.shared.orderItems(
-                offsetCreatedAt: nil,
-                limit: generalItemCount
-            ).compactMap { order in
-                PerpetualOrderViewModel(wallet: wallet, order: order)
-            }
-            DispatchQueue.main.async {
                 guard let self else {
                     return
                 }
@@ -261,6 +267,8 @@ final class TradePerpetualViewController: UIViewController {
                 self.sections = Section.sections(openPositionCount: openPositions.count)
                 UIView.performWithoutAnimation(self.collectionView.reloadData)
                 self.positionsLoader.start()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradePerpetualViewController")
             }
         }
     }
@@ -269,11 +277,11 @@ final class TradePerpetualViewController: UIViewController {
         super.viewDidAppear(animated)
         positionsLoader.start()
         marketLoader.start()
-        if !BadgeManager.shared.hasViewed(identifier: .perpsManual) {
-            BadgeManager.shared.setHasViewed(identifier: .perpsManual)
+        if !session.badges.hasViewed(.perpsManual), viewIfLoaded?.window != nil {
+            session.badges.markViewed(.perpsManual)
             let manual = PerpsManual.viewController()
             present(manual, animated: true)
-            reporter.report(event: .tradePerpsGuide, tags: ["source": "first_guide"])
+            EventReporting.report(event: .tradePerpsGuide, tags: ["source": "first_guide"])
         }
     }
     
@@ -294,6 +302,7 @@ final class TradePerpetualViewController: UIViewController {
             return
         }
         let selector = PerpetualMarketSelectorViewController(
+            session: session,
             wallet: wallet,
             category: nil,
             ordering: nil,
@@ -394,7 +403,7 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                     cell.helpButton.isHidden = false
                     cell.onHelp = { [weak self] in
                         self?.presentPerpsManual()
-                        reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_home_card"])
+                        EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_home_card"])
                     }
                 }
                 return cell
@@ -417,7 +426,7 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                     cell.helpButton.isHidden = false
                     cell.onHelp = { [weak self] in
                         self?.presentPerpsManual()
-                        reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_home_card"])
+                        EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_home_card"])
                     }
                 }
                 return cell
@@ -446,8 +455,9 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                 }
             case .topMovers:
                 view.titleLabel.text = R.string.localizable.perps_top_movers()
-                view.onShowAll = { [weak self, wallet] (sender) in
+                view.onShowAll = { [weak self, session, wallet] (sender) in
                     let selector = PerpetualMarketSelectorViewController(
+                        session: session,
                         wallet: wallet,
                         category: nil,
                         ordering: .init(field: .change, direction: .descending),
@@ -465,8 +475,9 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                 case .commodities:
                     R.string.localizable.perps_category_commodities()
                 }
-                view.onShowAll = { [weak self, wallet] (sender) in
+                view.onShowAll = { [weak self, session, wallet] (sender) in
                     let selector = PerpetualMarketSelectorViewController(
+                        session: session,
                         wallet: wallet,
                         category: category.perpsCategory,
                         ordering: nil,
@@ -479,7 +490,7 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                 view.titleLabel.text = R.string.localizable.perps_activity()
                 view.onShowAll = { [weak self] (sender) in
                     self?.viewActivities()
-                    reporter.report(
+                    EventReporting.report(
                         event: .tradePerpsActivities,
                         tags: ["source": "perps_home_card_arrow"]
                     )
@@ -500,8 +511,9 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                 break
             case .markets(let category):
                 view.viewAllButton.isHidden = false
-                view.onViewAll = { [weak self, wallet] (_) in
+                view.onViewAll = { [weak self, session, wallet] (_) in
                     let selector = PerpetualMarketSelectorViewController(
+                        session: session,
                         wallet: wallet,
                         category: category.perpsCategory,
                         ordering: nil,
@@ -514,7 +526,7 @@ extension TradePerpetualViewController: UICollectionViewDataSource {
                 view.viewAllButton.isHidden = (activities?.count ?? 0) <= maxItemCount
                 view.onViewAll = { [weak self] (sender) in
                     self?.viewActivities()
-                    reporter.report(
+                    EventReporting.report(
                         event: .tradePerpsActivities,
                         tags: ["source": "perps_home_card_more"]
                     )
@@ -535,17 +547,24 @@ extension TradePerpetualViewController: UICollectionViewDelegate {
             break
         case .positions:
             let viewModel = openPositions[indexPath.item]
-            if let market = PerpsMarketDAO.shared.market(marketID: viewModel.position.marketID) {
-                let viewModel = PerpetualMarketViewModel(market: market)
-                let market = PerpetualMarketViewController(
-                    wallet: wallet,
-                    viewModel: viewModel,
-                )
-                reporter.report(
-                    event: .marketDetail,
-                    tags: ["type": "perps", "source": "trade_perps"]
-                )
-                navigationController?.pushViewController(market, animated: true)
+            Task {
+                do {
+                    if let market = try await session.perpsStore.markets.market(marketID: viewModel.position.marketID) {
+                        let viewModel = PerpetualMarketViewModel(market: market)
+                        let market = PerpetualMarketViewController(
+                            session: session,
+                            wallet: wallet,
+                            viewModel: viewModel,
+                        )
+                        EventReporting.report(
+                            event: .marketDetail,
+                            tags: ["type": "perps", "source": "trade_perps"]
+                        )
+                        navigationController?.pushViewController(market, animated: true)
+                    }
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "TradePerpetualViewController")
+                }
             }
         case .topMovers:
             guard let topMovers, !topMovers.isEmpty else {
@@ -553,10 +572,11 @@ extension TradePerpetualViewController: UICollectionViewDelegate {
             }
             let viewModel = topMovers[indexPath.item]
             let market = PerpetualMarketViewController(
+                session: session,
                 wallet: wallet,
                 viewModel: viewModel,
             )
-            reporter.report(
+            EventReporting.report(
                 event: .marketDetail,
                 tags: ["type": "perps", "source": "trade_perps"]
             )
@@ -568,10 +588,11 @@ extension TradePerpetualViewController: UICollectionViewDelegate {
             }
             let viewModel = items[indexPath.item]
             let market = PerpetualMarketViewController(
+                session: session,
                 wallet: wallet,
                 viewModel: viewModel,
             )
-            reporter.report(
+            EventReporting.report(
                 event: .marketDetail,
                 tags: ["type": "perps", "source": "trade_perps"]
             )
@@ -581,12 +602,12 @@ extension TradePerpetualViewController: UICollectionViewDelegate {
                 return
             }
             let viewModel = activities[indexPath.item]
-            let activity = PerpetualOrderViewController(wallet: wallet, viewModel: viewModel)
+            let activity = PerpetualOrderViewController(session: session, wallet: wallet, viewModel: viewModel)
             navigationController?.pushViewController(activity, animated: true)
-            reporter.report(event: .tradePerpsActivityDetail, tags: ["source": "perps_home_list"])
+            EventReporting.report(event: .tradePerpsActivityDetail, tags: ["source": "perps_home_list"])
         case .introduction:
             presentPerpsManual()
-            reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_home_card"])
+            EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_home_card"])
         }
     }
     
@@ -649,27 +670,28 @@ extension TradePerpetualViewController {
         let commodities: [PerpetualMarketViewModel]
         
         static func fetch(
+            session: SignedInSession,
             topMoversCount: Int,
             otherItemCount: Int
-        ) -> AggregatedMarkets {
-            let topMovers = PerpsMarketDAO.shared.availableTopMovers(count: topMoversCount)
+        ) async throws -> AggregatedMarkets {
+            let topMovers = try await session.perpsStore.markets.availableTopMovers(count: topMoversCount)
             let topMoverViewModels = topMovers.compactMap(PerpetualMarketViewModel.init(market:))
             
-            let trending = PerpsMarketDAO.shared.availableMarkets(
+            let trending = try await session.perpsStore.markets.availableMarkets(
                 category: .all,
                 ordering: .init(field: .score, direction: .descending),
                 limit: otherItemCount
             )
             let trendingViewModels = trending.compactMap(PerpetualMarketViewModel.init(market:))
             
-            let stocks = PerpsMarketDAO.shared.availableMarkets(
+            let stocks = try await session.perpsStore.markets.availableMarkets(
                 category: .categorized(.stocks),
                 ordering: .init(field: .volume, direction: .descending),
                 limit: otherItemCount
             )
             let stockViewModels = stocks.compactMap(PerpetualMarketViewModel.init(market:))
             
-            let commodities = PerpsMarketDAO.shared.availableMarkets(
+            let commodities = try await session.perpsStore.markets.availableMarkets(
                 category: .categorized(.commodities),
                 ordering: .init(field: .volume, direction: .descending),
                 limit: otherItemCount
@@ -698,13 +720,13 @@ extension TradePerpetualViewController {
     }
     
     private func viewOpenPositions(analyticSource: String) {
-        reporter.report(event: .tradePerpsAllPositions, tags: ["source": analyticSource])
-        let positions = PerpetualPositionsViewController(wallet: wallet)
+        EventReporting.report(event: .tradePerpsAllPositions, tags: ["source": analyticSource])
+        let positions = PerpetualPositionsViewController(session: session, wallet: wallet)
         navigationController?.pushViewController(positions, animated: true)
     }
     
     private func viewActivities() {
-        let activities = PerpetualActivitiesViewController(wallet: wallet)
+        let activities = PerpetualActivitiesViewController(session: session, wallet: wallet)
         navigationController?.pushViewController(activities, animated: true)
     }
     
@@ -714,13 +736,13 @@ extension TradePerpetualViewController {
     }
     
     @objc private func reloadOpenPositions(_ notification: Notification) {
-        DispatchQueue.global().async { [weak self, wallet] in
-            let value = PerpsPositionDAO.shared.positionValue()
-            let openPositions = PerpsPositionDAO.shared.positionItems()
-                .map { item in
-                    PerpetualPositionViewModel(wallet: wallet, position: item)
-                }
-            DispatchQueue.main.async {
+        Task { [session, weak self, wallet] in
+            do {
+                let value = try await session.perpsStore.positions.positionValue()
+                let openPositions = try await session.perpsStore.positions.positionItems()
+                    .map { item in
+                        PerpetualPositionViewModel(wallet: wallet, position: item)
+                    }
                 guard let self else {
                     return
                 }
@@ -745,19 +767,22 @@ extension TradePerpetualViewController {
                         self.collectionView.reloadData()
                     }
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradePerpetualViewController")
             }
         }
     }
     
     @objc private func reloadMarkets(_ notification: Notification) {
         let otherItemCount = maxItemCount + 1
-        let walletID = wallet.tradingWalletID
-        DispatchQueue.global().async { [weak self, topMoversCount] in
-            let markets = AggregatedMarkets.fetch(
-                topMoversCount: topMoversCount,
-                otherItemCount: otherItemCount,
-            )
-            DispatchQueue.main.async {
+        let walletID = wallet.tradingWalletID(userID: session.client.userID)
+        Task { [session, weak self, topMoversCount] in
+            do {
+                let markets = try await AggregatedMarkets.fetch(
+                    session: session,
+                    topMoversCount: topMoversCount,
+                    otherItemCount: otherItemCount,
+                )
                 guard let self else {
                     return
                 }
@@ -788,23 +813,24 @@ extension TradePerpetualViewController {
                     // Load history only once, but after the markets
                     // are loaded, to avoid missing symbols in history
                     self.hasHistoryLoadedFromRemote = true
-                    let orders = SyncPerpsOrdersJob(walletID: walletID)
-                    ConcurrentJobQueue.shared.addJob(job: orders)
+                    self.session.managedTasks.submit(SyncPerpsOrdersTask(walletID: walletID))
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradePerpetualViewController")
             }
         }
     }
     
     @objc private func reloadOrders(_ notification: Notification) {
         let limit = maxItemCount + 1
-        DispatchQueue.global().async { [weak self, wallet] in
-            let activities = PerpsOrderDAO.shared.orderItems(
-                offsetCreatedAt: nil,
-                limit: limit
-            ).compactMap { history in
-                PerpetualOrderViewModel(wallet: wallet, order: history)
-            }
-            DispatchQueue.main.async {
+        Task { [session, weak self, wallet] in
+            do {
+                let activities = try await session.perpsStore.orders.orderItems(
+                    offsetCreatedAt: nil,
+                    limit: limit
+                ).compactMap { history in
+                    PerpetualOrderViewModel(wallet: wallet, order: history)
+                }
                 guard let self else {
                     return
                 }
@@ -815,6 +841,8 @@ extension TradePerpetualViewController {
                         self.collectionView.reloadSections(activity)
                     }
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradePerpetualViewController")
             }
         }
     }

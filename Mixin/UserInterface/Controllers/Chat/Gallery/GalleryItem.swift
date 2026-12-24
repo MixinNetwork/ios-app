@@ -1,23 +1,7 @@
+import MixinClient
+import MixinFoundation
 import UIKit
-import MixinServices
-
-protocol GalleryItemRepresentable {
-    var conversationId: String { get }
-    var messageId: String { get }
-    var category: String { get }
-    var mediaUrl: String? { get }
-    var mediaMimeType: String? { get }
-    var mediaWidth: Int? { get }
-    var mediaHeight: Int? { get }
-    var mediaStatus: String? { get }
-    var mediaDuration: Int64? { get }
-    var thumbImage: String? { get }
-    var thumbUrl: String? { get }
-    var createdAt: String { get }
-}
-
-extension Message: GalleryItemRepresentable { }
-extension MessageItem: GalleryItemRepresentable { }
+import MessagingEngine
 
 struct GalleryItem: Equatable {
     
@@ -34,19 +18,19 @@ struct GalleryItem: Equatable {
     }
     
     private static let imageCategories: [String] = [
-        MessageCategory.SIGNAL_IMAGE.rawValue,
-        MessageCategory.PLAIN_IMAGE.rawValue,
-        MessageCategory.ENCRYPTED_IMAGE.rawValue
+        MessageCategory.signalImage.rawValue,
+        MessageCategory.plainImage.rawValue,
+        MessageCategory.encryptedImage.rawValue
     ]
     private static let videoCategories: [String] = [
-        MessageCategory.SIGNAL_VIDEO.rawValue,
-        MessageCategory.PLAIN_VIDEO.rawValue,
-        MessageCategory.ENCRYPTED_VIDEO.rawValue
+        MessageCategory.signalVideo.rawValue,
+        MessageCategory.plainVideo.rawValue,
+        MessageCategory.encryptedVideo.rawValue
     ]
     private static let streamCategories: [String] = [
-        MessageCategory.SIGNAL_LIVE.rawValue,
-        MessageCategory.PLAIN_LIVE.rawValue,
-        MessageCategory.ENCRYPTED_LIVE.rawValue
+        MessageCategory.signalLive.rawValue,
+        MessageCategory.plainLive.rawValue,
+        MessageCategory.encryptedLive.rawValue
     ]
     
     let transcriptId: String?
@@ -75,7 +59,8 @@ struct GalleryItem: Equatable {
         mediaDuration: Int64?,
         thumbImage: String?,
         thumbUrl: String?,
-        createdAt: String
+        createdAt: String,
+        attachments: AttachmentStorageLocation,
     ) {
         self.transcriptId = transcriptId
         self.conversationId = conversationId
@@ -83,9 +68,9 @@ struct GalleryItem: Equatable {
             self.category = .image
             if let mediaUrl = mediaUrl {
                 if let tid = transcriptId {
-                    self.url = AttachmentContainer.url(transcriptId: tid, filename: mediaUrl)
+                    self.url = attachments.transcriptFileURL(transcriptID: tid, filename: mediaUrl)
                 } else {
-                    self.url = AttachmentContainer.url(for: .photos, filename: mediaUrl)
+                    self.url = attachments.fileURL(for: .photos, filename: mediaUrl)
                 }
             } else {
                 self.url = nil
@@ -94,9 +79,9 @@ struct GalleryItem: Equatable {
             self.category = .video
             if let mediaUrl = mediaUrl {
                 if let tid = transcriptId {
-                    self.url = AttachmentContainer.url(transcriptId: tid, filename: mediaUrl)
+                    self.url = attachments.transcriptFileURL(transcriptID: tid, filename: mediaUrl)
                 } else {
-                    self.url = AttachmentContainer.url(for: .videos, filename: mediaUrl)
+                    self.url = attachments.fileURL(for: .videos, filename: mediaUrl)
                 }
             } else {
                 self.url = nil
@@ -119,13 +104,13 @@ struct GalleryItem: Equatable {
         if let thumbUrl = thumbUrl, let url = URL(string: thumbUrl) {
             self.thumbnail = .url(url)
         } else if self.category == .video, let videoFilename = mediaUrl {
-            let coverUrl: URL
+            let coverUrl: URL?
             if let tid = transcriptId {
-                coverUrl = AttachmentContainer.videoThumbnailURL(transcriptId: tid, videoFilename: videoFilename)
+                coverUrl = attachments.transcriptVideoThumbnailURL(transcriptID: tid, videoFilename: videoFilename)
             } else {
-                coverUrl = AttachmentContainer.videoThumbnailURL(videoFilename: videoFilename)
+                coverUrl = attachments.videoThumbnailURL(videoFilename: videoFilename)
             }
-            self.thumbnail = .url(coverUrl)
+            self.thumbnail = coverUrl.map(Thumbnail.url) ?? .none
         } else if let image = UIImage(thumbnailString: thumbImage) {
             self.thumbnail = .image(image)
         } else {
@@ -137,7 +122,7 @@ struct GalleryItem: Equatable {
         self.mediaDuration = mediaDuration ?? 0
     }
     
-    init?(transcriptId: String? = nil, message m: GalleryItemRepresentable) {
+    init?(transcriptId: String?, message m: MessageItem, attachments: AttachmentStorageLocation) {
         self.init(transcriptId: transcriptId,
                   conversationId: m.conversationId,
                   messageId: m.messageId,
@@ -150,23 +135,36 @@ struct GalleryItem: Equatable {
                   mediaDuration: m.mediaDuration,
                   thumbImage: m.thumbImage,
                   thumbUrl: m.thumbUrl,
-                  createdAt: m.createdAt)
+                  createdAt: m.createdAt,
+                  attachments: attachments)
     }
     
     init?(viewModel v: MessageViewModel) {
-        self.init(transcriptId: (v as? AttachmentLoadingViewModel)?.transcriptId,
-                  conversationId: v.message.conversationId,
-                  messageId: v.message.messageId,
-                  category: v.message.category,
-                  mediaUrl: v.message.mediaUrl,
-                  mediaMimeType: v.message.mediaMimeType,
-                  mediaWidth: v.message.mediaWidth,
-                  mediaHeight: v.message.mediaHeight,
-                  mediaStatus: v.message.mediaStatus,
-                  mediaDuration: v.message.mediaDuration,
-                  thumbImage: v.message.thumbImage,
-                  thumbUrl: v.message.thumbUrl,
-                  createdAt: v.message.createdAt)
+        guard let client = v.client else {
+            return nil
+        }
+        self.init(
+            transcriptId: (v as? AttachmentLoadingViewModel)?.transcriptId,
+            message: v.message,
+            attachments: client.attachments,
+        )
+    }
+    
+    static func load(
+        client: MixinClient,
+        conversationID: String,
+        location: GalleryItem?,
+        count: Int,
+    ) async -> [GalleryItem] {
+        let messages = try? await client.messages.fetchGalleryItems(
+            conversationID: conversationID,
+            userID: client.userID,
+            anchorID: location?.messageId,
+            count: count,
+        )
+        return messages?.compactMap {
+            GalleryItem(transcriptId: nil, message: $0, attachments: client.attachments)
+        } ?? []
     }
     
     static func ==(lhs: GalleryItem, rhs: GalleryItem) -> Bool {

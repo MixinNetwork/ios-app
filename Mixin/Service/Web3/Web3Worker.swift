@@ -1,9 +1,10 @@
 import Foundation
 import WebKit
-import MixinServices
+import MixinClient
 
 final class Web3Worker {
     
+    private let session: SignedInSession
     private let siwsIssuedAtThreshold: TimeInterval = 10 * .minute
     
     private var evmChain: Web3Chain
@@ -11,7 +12,13 @@ final class Web3Worker {
     
     private weak var webView: WKWebView?
     
-    init(webView: WKWebView, evmChain: Web3Chain, solanaChain: Web3Chain) {
+    init(
+        session: SignedInSession,
+        webView: WKWebView,
+        evmChain: Web3Chain,
+        solanaChain: Web3Chain,
+    ) {
+        self.session = session
         self.webView = webView
         self.evmChain = evmChain
         self.solanaChain = solanaChain
@@ -68,28 +75,35 @@ final class Web3Worker {
                 send(error: "Unknown Chain", to: request)
                 return
             }
-            guard let address = Web3AddressDAO.shared.currentSelectedWalletAddress(chainID: ChainID.ethereum)?.destination else {
-                showAutoHiddenHud(style: .error, text: "Account Locked")
-                send(error: "Account Locked", to: request)
-                return
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    return
+                }
+                let session = self.session
+                let selectedWalletID = session.client.userDefaults.wallet[.dappConnectionWalletID]
+                guard let address = (try? await session.web3Store.addresses.selectedWalletAddress(walletID: selectedWalletID, chainID: ChainID.ethereum))?.destination else {
+                    showAutoHiddenHud(style: .error, text: "Account Locked")
+                    send(error: "Account Locked", to: request)
+                    return
+                }
+                guard let rpcServerURL = chain.rpcServerURL(userDefaults: session.client.userDefaults.global) else {
+                    showAutoHiddenHud(style: .error, text: "RPC Unavailable")
+                    send(error: "RPC Unavailable", to: request)
+                    return
+                }
+                let hexChainID = "0x" + String(chainID, radix: 16)
+                let setConfig = """
+                mixinwallet.ethereum.setChainId("\(hexChainID)");
+                mixinwallet.ethereum.setAddress("\(address)");
+                mixinwallet.ethereum.setRPCUrl("\(rpcServerURL.absoluteString)");
+                mixinwallet.ethereum.emit("chainChanged", "\(hexChainID)");
+                mixinwallet.ethereum.emit("networkChanged", "\(chainID)");
+                """
+                webView?.evaluateJavaScript(setConfig, completionHandler: nil)
+                
+                sendNull(to: request)
+                self.evmChain = chain
             }
-            guard let rpcServerURL = chain.rpcServerURL else {
-                showAutoHiddenHud(style: .error, text: "RPC Unavailable")
-                send(error: "RPC Unavailable", to: request)
-                return
-            }
-            let hexChainID = "0x" + String(chainID, radix: 16)
-            let setConfig = """
-            mixinwallet.ethereum.setChainId("\(hexChainID)");
-            mixinwallet.ethereum.setAddress("\(address)");
-            mixinwallet.ethereum.setRPCUrl("\(rpcServerURL.absoluteString)");
-            mixinwallet.ethereum.emit("chainChanged", "\(hexChainID)");
-            mixinwallet.ethereum.emit("networkChanged", "\(chainID)");
-            """
-            webView?.evaluateJavaScript(setConfig)
-            
-            sendNull(to: request)
-            self.evmChain = chain
         case .signRawTransaction:
             signRawTransaction(json: json, to: request, proposer: proposer)
         case .signIn:
@@ -100,103 +114,128 @@ final class Web3Worker {
     }
     
     private func requestAccounts(json: [String: Any], to request: Request) {
-        let address = switch request.network {
-        case .ethereum:
-            Web3AddressDAO.shared.currentSelectedWalletAddress(chainID: ChainID.ethereum)
-        case .solana:
-            Web3AddressDAO.shared.currentSelectedWalletAddress(chainID: ChainID.solana)
+        Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+            let session = self.session
+            let selectedWalletID = session.client.userDefaults.wallet[.dappConnectionWalletID]
+            let chainID = switch request.network {
+            case .ethereum: ChainID.ethereum
+            case .solana: ChainID.solana
+            }
+            let address = try? await session.web3Store.addresses.selectedWalletAddress(
+                walletID: selectedWalletID,
+                chainID: chainID,
+            )
+            guard let address = address?.destination else {
+                send(error: "Account Locked", to: request)
+                return
+            }
+            switch request.network {
+            case .ethereum:
+                let script = "mixinwallet.ethereum.setAddress(\"\(address.lowercased())\");"
+                webView?.evaluateJavaScript(script, completionHandler: nil)
+            case .solana:
+                break // The provider sets its public key from the connect response.
+            }
+            send(results: [address], to: request)
         }
-        guard let address = address?.destination else {
-            send(error: "Account Locked", to: request)
-            return
-        }
-        switch request.network {
-        case .ethereum:
-            let script = "mixinwallet.ethereum.setAddress(\"\(address.lowercased())\");"
-            webView?.evaluateJavaScript(script)
-        case .solana:
-            break // The provider sets its public key from the connect response.
-        }
-        send(results: [address], to: request)
     }
     
     private func signMessage(data: Data, to request: Request, proposer: Web3DappProposer) {
-        guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
-            send(error: "No Wallet", to: request)
-            return
-        }
-        let address: Web3Address?
-        let chain: Web3Chain
-        switch request.network {
-        case .ethereum:
-            address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.ethereum)
-            chain = evmChain
-        case .solana:
-            address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.solana)
-            chain = solanaChain
-        }
-        guard let address else {
-            send(error: "No Address", to: request)
-            return
-        }
-        let humanReadable = String(data: data, encoding: .utf8) ?? ""
-        let signable: WalletConnectDecodedSigningRequest.Signable = .raw(data)
-        let operation = Web3SignWithBrowserWalletOperation(
-            wallet: wallet,
-            chain: chain,
-            address: address,
-            proposer: proposer,
-            signable: signable,
-            humanReadableMessage: humanReadable
-        ) { signature in
-            try await self.send(result: signature, to: request)
-        } rejectWith: {
-            self.send(error: "User Rejected", to: request)
-        }
-        if chain == solanaChain {
-            operation.solanaLoginWithHexSignatureQuirk = true
-        }
-        let sign = Web3SignViewController(operation: operation)
-        Web3PopupCoordinator.enqueue(popup: .request(sign))
-    }
-    
-    private func signTypedData(data: Data, to request: Request, proposer: Web3DappProposer) {
-        guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
-            send(error: "No Wallet", to: request)
-            return
-        }
-        guard let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.ethereum) else {
-            send(error: "No Address", to: request)
-            return
-        }
-        let humanReadable = String(data: data, encoding: .utf8) ?? ""
-        do {
-            guard case .evm(let chainID) = evmChain.specification else {
-                throw EVM.Error.invalidTypedDataChainID
+        Task { @MainActor [weak self] in
+            guard let self else {
+                return
             }
-            let typedData = try EVMTypedData(json: data, chainID: chainID)
-            let signable: WalletConnectDecodedSigningRequest.Signable = .typed(typedData)
+            let session = self.session
+            let selectedWalletID = session.client.userDefaults.wallet[.dappConnectionWalletID]
+            guard let wallet = try? await session.web3Store.wallets.selectedWallet(walletID: selectedWalletID) else {
+                send(error: "No Wallet", to: request)
+                return
+            }
+            let address: Web3Address?
+            let chain: Web3Chain
+            switch request.network {
+            case .ethereum:
+                address = try? await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: ChainID.ethereum)
+                chain = evmChain
+            case .solana:
+                address = try? await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: ChainID.solana)
+                chain = solanaChain
+            }
+            guard let address else {
+                send(error: "No Address", to: request)
+                return
+            }
+            let humanReadable = String(data: data, encoding: .utf8) ?? ""
+            let signable: WalletConnectDecodedSigningRequest.Signable = .raw(data)
             let operation = Web3SignWithBrowserWalletOperation(
                 wallet: wallet,
-                chain: evmChain,
+                chain: chain,
                 address: address,
                 proposer: proposer,
                 signable: signable,
-                humanReadableMessage: humanReadable
+                humanReadableMessage: humanReadable,
+                logger: session.client.logs.web3,
             ) { signature in
                 try await self.send(result: signature, to: request)
             } rejectWith: {
                 self.send(error: "User Rejected", to: request)
             }
-            let sign = Web3SignViewController(operation: operation)
+            if chain == solanaChain {
+                operation.solanaLoginWithHexSignatureQuirk = true
+            }
+            let sign = Web3SignViewController(session: session, operation: operation)
             Web3PopupCoordinator.enqueue(popup: .request(sign))
-        } catch EVM.Error.invalidTypedDataChainID {
-            let message = R.string.localizable.eip712_invalid_chain_id()
-            showAutoHiddenHud(style: .error, text: message)
-            send(error: message, to: request)
-        } catch {
-            Logger.web3.error(category: "Web3Worker", message: "\(error)")
-            send(error: "Invalid Data", to: request)
+        }
+    }
+    
+    private func signTypedData(data: Data, to request: Request, proposer: Web3DappProposer) {
+        Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+            let session = self.session
+            let selectedWalletID = session.client.userDefaults.wallet[.dappConnectionWalletID]
+            guard let wallet = try? await session.web3Store.wallets.selectedWallet(walletID: selectedWalletID) else {
+                send(error: "No Wallet", to: request)
+                return
+            }
+            guard let address = try? await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: ChainID.ethereum) else {
+                send(error: "No Address", to: request)
+                return
+            }
+            let humanReadable = String(data: data, encoding: .utf8) ?? ""
+            do {
+                guard case .evm(let chainID) = evmChain.specification else {
+                    throw EVM.Error.invalidTypedDataChainID
+                }
+                let typedData = try EVMTypedData(json: data, chainID: chainID)
+                let signable: WalletConnectDecodedSigningRequest.Signable = .typed(typedData)
+                let operation = Web3SignWithBrowserWalletOperation(
+                    wallet: wallet,
+                    chain: evmChain,
+                    address: address,
+                    proposer: proposer,
+                    signable: signable,
+                    humanReadableMessage: humanReadable,
+                    logger: session.client.logs.web3,
+                ) { signature in
+                    try await self.send(result: signature, to: request)
+                } rejectWith: {
+                    self.send(error: "User Rejected", to: request)
+                }
+                let sign = Web3SignViewController(session: session, operation: operation)
+                Web3PopupCoordinator.enqueue(popup: .request(sign))
+            } catch EVM.Error.invalidTypedDataChainID {
+                let message = R.string.localizable.eip712_invalid_chain_id()
+                showAutoHiddenHud(style: .error, text: message)
+                send(error: message, to: request)
+            } catch {
+                session.client.logs.web3.error(category: "Web3Worker", message: "\(error)")
+                send(error: "Invalid Data", to: request)
+            }
         }
     }
     
@@ -205,46 +244,51 @@ final class Web3Worker {
             send(error: "Invalid Data", to: request)
             return
         }
-        guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
-            send(error: "No Wallet", to: request)
-            return
-        }
-        guard let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.ethereum) else {
-            send(error: "No Address", to: request)
-            return
-        }
-        Task.detached { [evmChain, proposer] in
+        Task { @MainActor [weak self, evmChain, proposer] in
+            guard let self else {
+                return
+            }
+            let session = self.session
+            let selectedWalletID = session.client.userDefaults.wallet[.dappConnectionWalletID]
+            guard let wallet = try? await session.web3Store.wallets.selectedWallet(walletID: selectedWalletID) else {
+                send(error: "No Wallet", to: request)
+                return
+            }
+            guard let address = try? await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: ChainID.ethereum) else {
+                send(error: "No Address", to: request)
+                return
+            }
             do {
                 let preview = try ExternalEVMTransaction(json: object)
-                let operation = try EVMTransferWithBrowserWalletOperation(
+                let operation = try await EVMTransferWithBrowserWalletOperation(
+                    signedInSession: session,
                     wallet: wallet,
                     fromAddress: address,
                     transaction: preview,
-                    chain: evmChain
-                ) { hash in
-                    try await self.send(result: hash, to: request)
-                } rejectWith: {
-                    self.send(error: "User Rejected", to: request)
-                }
+                    chain: evmChain,
+                    respondWith: { hash in
+                        try await self.send(result: hash, to: request)
+                    },
+                    rejectWith: {
+                        self.send(error: "User Rejected", to: request)
+                    },
+                )
                 let fee = try await operation.reloadFee().selected
                 let feeRequirement = BalanceRequirement(token: fee.token, amount: fee.amount)
-                await MainActor.run {
-                    if feeRequirement.isSufficient {
-                        let transfer = Web3TransferPreviewViewController(operation: operation, proposer: .dapp(proposer))
-                        Web3PopupCoordinator.enqueue(popup: .request(transfer))
-                    } else {
-                        let insufficient = InsufficientBalanceViewController(
-                            intent: .externalWeb3Transaction(wallet: wallet, fee: feeRequirement),
-                            receiver: .address(operation.toAddress, label: nil),
-                        )
-                        Web3PopupCoordinator.enqueue(popup: .request(insufficient))
-                        self.send(error: "Insufficient Fee", to: request)
-                    }
+                if feeRequirement.isSufficient {
+                    let transfer = Web3TransferPreviewViewController(session: session, operation: operation, proposer: .dapp(proposer))
+                    Web3PopupCoordinator.enqueue(popup: .request(transfer))
+                } else {
+                    let insufficient = InsufficientBalanceViewController(
+                        session: session,
+                        intent: .externalWeb3Transaction(wallet: wallet, fee: feeRequirement),
+                        receiver: .address(operation.toAddress, label: nil),
+                    )
+                    Web3PopupCoordinator.enqueue(popup: .request(insufficient))
+                    self.send(error: "Insufficient Fee", to: request)
                 }
             } catch {
-                await MainActor.run {
-                    self.send(error: "\(error)", to: request)
-                }
+                self.send(error: "\(error)", to: request)
             }
         }
     }
@@ -257,22 +301,49 @@ final class Web3Worker {
             send(error: "Invalid Data", to: request)
             return
         }
-        guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
-            send(error: "No Wallet", to: request)
-            return
+        Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+            let session = self.session
+            let selectedWalletID = session.client.userDefaults.wallet[.dappConnectionWalletID]
+            guard let wallet = try? await session.web3Store.wallets.selectedWallet(walletID: selectedWalletID) else {
+                send(error: "No Wallet", to: request)
+                return
+            }
+            guard let myAddress = try? await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: ChainID.solana) else {
+                send(error: "No Address", to: request)
+                return
+            }
+            guard let webViewURL = webView?.url, let webViewHost = webViewURL.host else {
+                send(error: "Empty WebView", to: request)
+                return
+            }
+            guard proposer.host == webViewHost else {
+                send(error: "Mismatched host", to: request)
+                return
+            }
+            self.continueSignIn(
+                input: input,
+                wallet: wallet,
+                myAddress: myAddress,
+                webViewURL: webViewURL,
+                session: session,
+                to: request,
+                proposer: proposer,
+            )
         }
-        guard let myAddress = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.solana) else {
-            send(error: "No Address", to: request)
-            return
-        }
-        guard let webViewURL = webView?.url, let webViewHost = webViewURL.host else {
-            send(error: "Empty WebView", to: request)
-            return
-        }
-        guard proposer.host == webViewHost else {
-            send(error: "Mismatched host", to: request)
-            return
-        }
+    }
+    
+    private func continueSignIn(
+        input: [String: Any],
+        wallet: Web3Wallet,
+        myAddress: Web3Address,
+        webViewURL: URL,
+        session: SignedInSession,
+        to request: Request,
+        proposer: Web3DappProposer,
+    ) {
         if let address = input["address"] as? String, address != myAddress.destination {
             send(error: "Mismatched address", to: request)
             return
@@ -387,13 +458,14 @@ final class Web3Worker {
             address: myAddress,
             proposer: proposer,
             signable: signable,
-            humanReadableMessage: message
+            humanReadableMessage: message,
+            logger: session.client.logs.web3,
         ) { signature in
             try await self.send(result: signature, to: request)
         } rejectWith: {
             self.send(error: "User Rejected", to: request)
         }
-        let sign = Web3SignViewController(operation: operation)
+        let sign = Web3SignViewController(session: session, operation: operation)
         Web3PopupCoordinator.enqueue(popup: .request(sign))
     }
     
@@ -406,37 +478,50 @@ final class Web3Worker {
             send(error: "Invalid Data", to: request)
             return
         }
-        guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
-            send(error: "No Wallet", to: request)
-            return
-        }
-        guard let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.solana) else {
-            send(error: "No Address", to: request)
-            return
-        }
         let broadcastsTransaction = object["broadcast"] as? Bool ?? false
-        Task.detached { [solanaChain, proposer] in
+        Task { @MainActor [weak self, solanaChain, proposer] in
+            guard let self else {
+                return
+            }
+            let session = self.session
+            let selectedWalletID = session.client.userDefaults.wallet[.dappConnectionWalletID]
+            guard let wallet = try? await session.web3Store.wallets.selectedWallet(walletID: selectedWalletID) else {
+                send(error: "No Wallet", to: request)
+                return
+            }
+            guard let address = try? await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: ChainID.solana) else {
+                send(error: "No Address", to: request)
+                return
+            }
             do {
                 let operation = try await SolanaTransferWithCustomRespondingOperation(
+                    signedInSession: session,
                     wallet: wallet,
                     transaction: transaction,
                     fromAddress: address,
                     chain: solanaChain,
                     broadcastsTransaction: broadcastsTransaction,
-                ) { signature, _ in
-                    // The JS provider inserts this signature into the current account's signer slot.
-                    try await self.send(result: signature, to: request)
-                } rejectWith: {
-                    self.send(error: "User Rejected", to: request)
-                }
+                    respondWith: { signature, _ in
+                        // The JS provider inserts this signature into the current account's signer slot.
+                        try await self.send(result: signature, to: request)
+                    },
+                    rejectWith: {
+                        self.send(error: "User Rejected", to: request)
+                    },
+                )
                 let fee = try await operation.reloadFee().selected
                 let feeRequirement = BalanceRequirement(token: fee.token, amount: fee.amount)
                 await MainActor.run {
                     if feeRequirement.isSufficient {
-                        let transfer = Web3TransferPreviewViewController(operation: operation, proposer: .dapp(proposer))
+                        let transfer = Web3TransferPreviewViewController(
+                            session: session,
+                            operation: operation,
+                            proposer: .dapp(proposer),
+                        )
                         Web3PopupCoordinator.enqueue(popup: .request(transfer))
                     } else {
                         let insufficient = InsufficientBalanceViewController(
+                            session: session,
                             intent: .externalWeb3Transaction(wallet: wallet, fee: feeRequirement),
                             receiver: .address(operation.toAddress, label: nil),
                         )

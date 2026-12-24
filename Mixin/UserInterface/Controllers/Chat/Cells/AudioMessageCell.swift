@@ -1,9 +1,10 @@
+import MixinClient
+import MixinFoundation
 import UIKit
-import MixinServices
 
 class AudioMessageCell: CardMessageCell<AudioMessageActionView, AudioMessageProgressView>, AttachmentLoadingMessageCell, AudioCell {
     
-    weak var attachmentLoadingDelegate: AttachmentLoadingMessageCellDelegate?
+    var transferObservation: AttachmentTransferObservation?
     weak var audioMessagePlayingManager: AudioMessagePlayingManager?
     
     var operationButton: NetworkOperationButton! {
@@ -58,7 +59,7 @@ class AudioMessageCell: CardMessageCell<AudioMessageActionView, AudioMessageProg
         }
     }
     
-    deinit {
+    isolated deinit {
         timer?.invalidate()
         timer = nil
         if let messageId = viewModel?.message.messageId {
@@ -82,9 +83,10 @@ class AudioMessageCell: CardMessageCell<AudioMessageActionView, AudioMessageProg
             audioMessagePlayingManager?.unregister(cell: self, forMessageId: messageId)
         }
     }
-
+    
     override func render(viewModel: MessageViewModel) {
         super.render(viewModel: viewModel)
+        lengthLabel.font = viewModel.fonts.cardSubtitle
         if let viewModel = viewModel as? AudioMessageViewModel {
             lengthLabel.text = viewModel.length
             waveformView.waveform = viewModel.waveform
@@ -99,7 +101,7 @@ class AudioMessageCell: CardMessageCell<AudioMessageActionView, AudioMessageProg
     }
     
     @IBAction func operationAction(_ sender: Any) {
-        attachmentLoadingDelegate?.attachmentLoadingCellDidSelectNetworkOperation(self)
+        toggleAttachmentTransfer()
     }
     
     func updateOperationButtonStyle() {
@@ -142,5 +144,5 @@ class AudioMessageCell: CardMessageCell<AudioMessageActionView, AudioMessageProg
             }
         }
     }
-
+    
 }

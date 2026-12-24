@@ -1,14 +1,16 @@
+import MixinStorage
 import UIKit
-import MixinServices
 import SnapKit
 
 class StickerInputViewController: UIViewController {
     
+    private var stickerStore: StickerStore!
+    
     @IBOutlet weak var albumsCollectionView: UICollectionView!
     
     private var pageViewController: UIPageViewController!
-    private let modelController = StickerInputModelController()
-    private var addedAlbums = [Album]()
+    private lazy var modelController = StickerInputModelController(stickerStore: stickerStore)
+    private var addedAlbums = [StickerAlbum]()
     private var currentIndex = NSNotFound
     private var pageScrollView: UIScrollView?
     private var isScrollingByAlbumSelection = false
@@ -28,6 +30,12 @@ class StickerInputViewController: UIViewController {
                 }
             }
         }
+    }
+    
+    static func instance(stickerStore: StickerStore) -> StickerInputViewController {
+        let controller = R.storyboard.chat.stickerInput()!
+        controller.stickerStore = stickerStore
+        return controller
     }
     
     override func viewDidLoad() {
@@ -58,17 +66,17 @@ class StickerInputViewController: UIViewController {
         }
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(reload),
-                                               name: AlbumDAO.addedAlbumsDidChangeNotification,
-                                               object: nil)
+                                               name: StickerStore.addedAlbumsDidChangeNotification,
+                                               object: stickerStore)
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(reload),
-                                               name: AlbumDAO.albumsOrderDidChangeNotification,
-                                               object: nil)
+                                               name: StickerStore.albumsOrderDidChangeNotification,
+                                               object: stickerStore)
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(reloadStoreCell),
-                                               name: AppGroupUserDefaults.User.hasNewStickersDidChangeNotification,
-                                               object: nil)
-        StickerStore.refreshStickersIfNeeded()
+                                               name: StickerStore.badgeChanged,
+                                               object: stickerStore)
+        stickerStore.refreshStickersIfNeeded()
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -92,25 +100,24 @@ class StickerInputViewController: UIViewController {
     }
     
     @objc func reload() {
-        StickerStore.loadAddedAlbums { albumItems in
-            self.modelController.reloadRecentFavoriteStickers()
-            DispatchQueue.main.async {
-                self.addedAlbums = albumItems.map(\.album)
-                self.modelController.reloadAddedStickers(stickers: albumItems.map(\.stickers))
-                self.albumsCollectionView.reloadData()
-                let initialViewControllers: [UIViewController]
-                if let initialViewController = self.modelController.initialViewController {
-                    initialViewControllers = [initialViewController]
-                    let index = initialViewController.index
-                    self.currentIndex = index
-                    self.selectAlbum(at: index)
-                    self.currentPage = initialViewController
-                } else {
-                    initialViewControllers = []
-                }
-                self.pageViewController.setViewControllers(initialViewControllers, direction: .forward, animated: false, completion: nil)
-                self.pageViewController.dataSource = self.modelController
+        stickerStore.client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [self] in
+            let albumItems = try await stickerStore.loadAlbums(for: .added)
+            try await self.modelController.reloadRecentFavoriteStickers()
+            self.addedAlbums = albumItems.map(\.album)
+            self.modelController.reloadAddedStickers(stickers: albumItems.map(\.stickers))
+            self.albumsCollectionView.reloadData()
+            let initialViewControllers: [UIViewController]
+            if let initialViewController = self.modelController.initialViewController {
+                initialViewControllers = [initialViewController]
+                let index = initialViewController.index
+                self.currentIndex = index
+                self.selectAlbum(at: index)
+                self.currentPage = initialViewController
+            } else {
+                initialViewControllers = []
             }
+            self.pageViewController.setViewControllers(initialViewControllers, direction: .forward, animated: false, completion: nil)
+            self.pageViewController.dataSource = self.modelController
         }
     }
     
@@ -135,7 +142,7 @@ extension StickerInputViewController: UICollectionViewDataSource {
         switch indexPath.row {
         case 0:
             cell.imageView.load(image: R.image.ic_sticker_store(), contentMode: .center)
-            cell.dotImageView.isHidden = !AppGroupUserDefaults.User.hasNewStickers
+            cell.dotImageView.isHidden = stickerStore.client.userDefaults.user[.hasNewStickers] != true
         case 1:
             cell.imageView.load(image: R.image.ic_recent_stickers(), contentMode: .center)
         case 2:
@@ -144,7 +151,7 @@ extension StickerInputViewController: UICollectionViewDataSource {
             cell.imageView.load(image: R.image.ic_gif(), contentMode: .center)
         default:
             let album = addedAlbums[indexPath.row - modelController.numberOfFixedControllers]
-            cell.imageView.load(url: album.iconUrl, persistent: true)
+            cell.imageView.load(url: album.iconURL, persistent: true)
             cell.imageView.contentMode = .scaleAspectFit
         }
         return cell
@@ -157,13 +164,14 @@ extension StickerInputViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         let selectedIndex = indexPath.item
         if selectedIndex == 0 {
-            let store = StickerStoreViewController()
+            let store = StickerStoreViewController(stickerStore: stickerStore)
             let navigationController = GeneralAppearanceNavigationController(rootViewController: store)
             navigationController.modalPresentationStyle = .fullScreen
             present(navigationController, animated: true, completion: nil)
             collectionView.selectItem(at: IndexPath(item: currentIndex, section: 0), animated: false, scrollPosition: .centeredVertically)
-            if AppGroupUserDefaults.User.hasNewStickers {
-                AppGroupUserDefaults.User.hasNewStickers = false
+            if stickerStore.client.userDefaults.user[.hasNewStickers] {
+                stickerStore.client.userDefaults.user[.hasNewStickers] = false
+                NotificationCenter.default.post(name: StickerStore.badgeChanged, object: stickerStore)
             }
             return
         }
@@ -192,7 +200,7 @@ extension StickerInputViewController: UICollectionViewDelegate {
         }
         cell.isSelected = true
     }
-
+    
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         (cell as? AlbumCollectionViewCell)?.imageView.stopAnimating()
     }

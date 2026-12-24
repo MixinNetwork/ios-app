@@ -1,7 +1,7 @@
 import UIKit
-import MixinServices
+import MixinClient
 
-final class EditFavoriteAppsViewController: PeerViewController<[User], FavoriteAppCell, AppUserSearchResult> {
+final class EditFavoriteAppsViewController: PeerViewController<[User], FavoriteAppCell, ContactSearchResult> {
     
     private enum Section: Int, CaseIterable {
         case favorite = 0
@@ -14,6 +14,8 @@ final class EditFavoriteAppsViewController: PeerViewController<[User], FavoriteA
     
     private let headerReuseID = "header"
     
+    private var isUpdating = false
+    
     private var hasData: Bool {
         if isSearching {
             !searchResults[Section.favorite.rawValue].isEmpty || !searchResults[Section.candidate.rawValue].isEmpty
@@ -24,7 +26,7 @@ final class EditFavoriteAppsViewController: PeerViewController<[User], FavoriteA
     
     override func viewDidLoad() {
         models = [[User]](repeating: [], count: Section.allCases.count)
-        searchResults = [[AppUserSearchResult]](repeating: [], count: Section.allCases.count)
+        searchResults = [[ContactSearchResult]](repeating: [], count: Section.allCases.count)
         super.viewDidLoad()
         title = R.string.localizable.my_favorite_bots()
         tableView.rowHeight = 70
@@ -35,24 +37,27 @@ final class EditFavoriteAppsViewController: PeerViewController<[User], FavoriteA
     }
     
     override func initData() {
-        initDataOperation.addExecutionBlock { [weak self] in
-            let favorites = FavoriteAppsDAO.shared.favoriteAppUsersOfUser(withId: myUserId)
-            let candidates = UserDAO.shared.appFriends(notIn: favorites.map(\.userId))
-            DispatchQueue.main.sync {
+        Task { [weak self, client] in
+            do {
+                let favorites = try await client.users.favoriteApps(userID: client.userID)
+                let candidates = try await client.users.fetchAppFriends(excludingAppIDs: favorites.map(\.userID))
                 guard let self else {
                     return
                 }
                 self.models = [favorites, candidates]
-                self.tableView.reloadData()
-                self.tableView.checkEmpty(dataCount: favorites.count + candidates.count,
-                                          text: R.string.localizable.no_bots() + "\n" + R.string.localizable.profile_share_bot_hint(),
-                                          photo: R.image.emptyIndicator.ic_data()!)
+                if let keyword = self.searchingKeyword {
+                    self.search(keyword: keyword)
+                } else {
+                    self.stopSearching()
+                }
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
-        queue.addOperation(initDataOperation)
     }
     
     override func stopSearching() {
+        queue.cancelAllOperations()
         super.stopSearching()
         tableView.checkEmpty(dataCount: models[Section.favorite.rawValue].count + models[Section.candidate.rawValue].count,
                              text: R.string.localizable.no_bots() + "\n" + R.string.localizable.profile_share_bot_hint(),
@@ -74,7 +79,7 @@ final class EditFavoriteAppsViewController: PeerViewController<[User], FavoriteA
                 users.compactMap { user in
                     if user.matches(lowercasedKeyword: keyword) {
                         allResultsCount += 1
-                        return AppUserSearchResult(user: user, keyword: keyword)
+                        return ContactSearchResult(user: user, keyword: keyword)
                     } else {
                         return nil
                     }
@@ -139,36 +144,6 @@ final class EditFavoriteAppsViewController: PeerViewController<[User], FavoriteA
         return view
     }
     
-    private func toggleSection(forCellAt indexPath: IndexPath) {
-        
-        func toggleSection<Model>(forModelAt indexPath: IndexPath, models: inout [[Model]]) {
-            if Section(rawValue: indexPath.section) == .favorite {
-                let user = models[Section.favorite.rawValue].remove(at: indexPath.row)
-                models[Section.candidate.rawValue].insert(user, at: 0)
-            } else {
-                let user = models[Section.candidate.rawValue].remove(at: indexPath.row)
-                models[Section.favorite.rawValue].append(user)
-            }
-        }
-        
-        if isSearching {
-            let userID = searchResults[indexPath.section][indexPath.row].user.userId
-            toggleSection(forModelAt: indexPath, models: &searchResults)
-            if let row = models[indexPath.section].firstIndex(where: { $0.userId == userID }) {
-                let modelIndexPath = IndexPath(row: row, section: indexPath.section)
-                toggleSection(forModelAt: modelIndexPath, models: &models)
-            }
-        } else {
-            toggleSection(forModelAt: indexPath, models: &models)
-        }
-        tableView.reloadData()
-        if models[Section.favorite.rawValue].isEmpty {
-            tableView.contentInset.top = 20
-        } else {
-            tableView.contentInset.top = 10
-        }
-    }
-    
 }
 
 extension EditFavoriteAppsViewController: FavoriteAppCellDelegate {
@@ -183,40 +158,48 @@ extension EditFavoriteAppsViewController: FavoriteAppCellDelegate {
         } else {
             models[indexPath.section][indexPath.row]
         }
-        switch Section(rawValue: indexPath.section)! {
-        case .favorite:
-            if let id = user.appId {
-                hud.show(style: .busy, text: "")
-                UserAPI.unfavoriteApp(id: id) { [weak self] (result) in
-                    switch result {
-                    case .success:
-                        self?.toggleSection(forCellAt: indexPath)
-                        hud.hide()
-                        DispatchQueue.global().async {
-                            FavoriteAppsDAO.shared.unfavoriteApp(of: user.userId)
-                        }
-                    case .failure(let error):
-                        hud.set(style: .error, text: error.localizedDescription)
-                        hud.scheduleAutoHidden()
-                    }
-                }
+        guard !isUpdating, let id = user.appID else {
+            return
+        }
+        let remove = indexPath.section == Section.favorite.rawValue
+        isUpdating = true
+        hud.show(style: .busy, text: "")
+        Task { [weak self, client] in
+            defer {
+                self?.isUpdating = false
             }
-        case .candidate:
-            if let id = user.appId {
-                hud.show(style: .busy, text: "")
-                UserAPI.setFavoriteApp(id: id) { [weak self] (result) in
-                    switch result {
-                    case .success(let favApp):
-                        self?.toggleSection(forCellAt: indexPath)
-                        hud.hide()
-                        DispatchQueue.global().async {
-                            FavoriteAppsDAO.shared.setFavoriteApp(favApp)
-                        }
-                    case .failure(let error):
-                        hud.set(style: .error, text: error.localizedDescription)
-                        hud.scheduleAutoHidden()
-                    }
+            do {
+                let createdAt: String?
+                if remove {
+                    try await client.http.unfavoriteApp(id: id)
+                    createdAt = nil
+                } else {
+                    createdAt = try await client.http.favoriteApp(id: id).createdAt ?? ""
                 }
+                try await client.users.updateFavoriteApp(
+                    userID: client.userID,
+                    appID: id,
+                    createdAt: createdAt,
+                )
+                hud.hide()
+                guard let self else {
+                    return
+                }
+                self.models[indexPath.section].removeAll { $0.userID == user.userID }
+                if remove {
+                    self.models[Section.candidate.rawValue].insert(user, at: 0)
+                } else {
+                    self.models[Section.favorite.rawValue].append(user)
+                }
+                self.tableView.contentInset.top = self.models[Section.favorite.rawValue].isEmpty ? 20 : 10
+                if let keyword = self.searchingKeyword {
+                    self.search(keyword: keyword)
+                } else {
+                    self.tableView.reloadData()
+                }
+            } catch {
+                hud.set(style: .error, text: error.localizedDescription)
+                hud.scheduleAutoHidden()
             }
         }
     }

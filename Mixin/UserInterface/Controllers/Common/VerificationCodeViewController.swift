@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinReporting
+import MixinTransport
 
 class VerificationCodeViewController: ContinueButtonViewController {
     
@@ -78,19 +79,19 @@ class VerificationCodeViewController: ContinueButtonViewController {
         
     }
     
-    func handleVerificationCodeError(_ error: MixinAPIError) {
-        isBusy = false
+    func handleVerificationCodeError(_ error: HTTPClient.HTTPClientError) {
         switch error {
-        case .invalidPhoneVerificationCode:
+        case .response(.invalidPhoneVerificationCode):
             verificationCodeField.clear()
             verificationCodeField.showError()
             alert(R.string.localizable.the_code_is_incorrect())
+            return
+        case .response, .transportFailed:
+            break
         default:
-            if error.worthReporting {
-                reporter.report(error: error)
-            }
-            alert(error.localizedDescription)
+            ErrorReporting.report(error: error)
         }
+        alert(error.localizedDescription)
     }
     
 }

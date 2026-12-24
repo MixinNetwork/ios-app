@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class CancelPendingMembershipOrderViewController: UIViewController {
     
@@ -14,7 +14,10 @@ final class CancelPendingMembershipOrderViewController: UIViewController {
     
     private let order: MembershipOrder
     
-    init(order: MembershipOrder) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, order: MembershipOrder) {
+        self.session = session
         self.order = order
         let nib = R.nib.cancelPendingMembershipOrderView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -73,14 +76,12 @@ final class CancelPendingMembershipOrderViewController: UIViewController {
         let hud = Hud()
         hud.show(style: .busy, text: "")
         let id = order.orderID.uuidString.lowercased()
-        SafeAPI.cancelMembershipOrder(id: id) { result in
-            switch result {
-            case let .success(order):
-                DispatchQueue.global().async {
-                    MembershipOrderDAO.shared.save(orders: [order])
-                }
+        Task { [client = session.client] in
+            do {
+                let order = try await client.http.cancelMembershipOrder(id: id)
+                try await client.storeMembershipOrders([order])
                 hud.set(style: .notification, text: R.string.localizable.canceled())
-            case let .failure(error):
+            } catch {
                 hud.set(style: .error, text: error.localizedDescription)
             }
             hud.scheduleAutoHidden()

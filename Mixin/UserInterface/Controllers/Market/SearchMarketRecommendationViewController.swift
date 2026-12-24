@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class SearchMarketRecommendationViewController: UIViewController {
     
@@ -18,11 +19,12 @@ final class SearchMarketRecommendationViewController: UIViewController {
         case trending
     }
     
-    private let queue = DispatchQueue(label: "one.mixin.market.SearchMarketRecommendation")
+    private let session: SignedInSession
     private let trendingItemsCount = 30
     
     private weak var collectionView: UICollectionView!
     
+    private var reloadTask: Task<Void, Never>?
     private var recentSearches: [RecentItem] = []
     private var selectedTrendingCategory: TrendingCategory = .crypto
     private var trendingCryptoMarkets: [FavorableMarket] = []
@@ -36,7 +38,8 @@ final class SearchMarketRecommendationViewController: UIViewController {
         }
     }
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -160,41 +163,46 @@ final class SearchMarketRecommendationViewController: UIViewController {
     }
     
     @objc func reloadData() {
-        queue.async { [weak self, trendingItemsCount] in
-            guard let self else {
-                return
-            }
-            let recentSearches: [RecentItem] = AppGroupUserDefaults.User.recentMarketSearches.compactMap { item in
-                switch item {
-                case .crypto(let coinID):
-                    if let market = MarketDAO.shared.market(coinID: coinID) {
-                        .crypto(market)
-                    } else {
-                        nil
-                    }
-                case .perps(let marketID):
-                    if let market = PerpsMarketDAO.shared.favorableMarket(marketID: marketID) {
-                        .perps(market)
-                    } else {
-                        nil
+        reloadTask?.cancel()
+        reloadTask = Task { [weak self, session, trendingItemsCount] in
+            let client = session.client
+            let perpsMarkets = session.perpsStore.markets
+            do {
+                var recentSearches: [RecentItem] = []
+                for item in client.userDefaults.user.recentMarketSearches {
+                    switch item {
+                    case .crypto(let coinID):
+                        if let market = try await client.market(coinID: coinID) {
+                            recentSearches.append(.crypto(market))
+                        }
+                    case .perps(let marketID):
+                        if let market = try await perpsMarkets.favorableMarket(marketID: marketID) {
+                            recentSearches.append(.perps(market))
+                        }
                     }
                 }
-            }
-            let trendingCrypto = MarketDAO.shared.markets(
-                category: .trending,
-                order: Market.Ordering(field: .rowid, direction: .ascending),
-                limit: trendingItemsCount
-            )
-            let trendingPerps = PerpsMarketDAO.shared.availableMarkets(
-                category: .all,
-                ordering: .init(field: .score, direction: .descending),
-                limit: trendingItemsCount
-            )
-            DispatchQueue.main.async {
+                let trendingCrypto = try await client.markets(
+                    category: .trending,
+                    order: Market.Ordering(field: .rowid, direction: .ascending),
+                    limit: trendingItemsCount,
+                )
+                let trendingPerps = try await perpsMarkets.availableMarkets(
+                    category: .all,
+                    ordering: .init(field: .score, direction: .descending),
+                    limit: trendingItemsCount,
+                )
+                guard let self, !Task.isCancelled else {
+                    return
+                }
                 self.recentSearches = recentSearches
                 self.trendingCryptoMarkets = trendingCrypto
                 self.trendingPerpsMarkets = trendingPerps
                 self.collectionView.reloadData()
+            } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
+                }
+                client.logs.reportWalletError(error, category: "SearchMarketRecommendation")
             }
         }
     }
@@ -265,7 +273,11 @@ extension SearchMarketRecommendationViewController: UICollectionViewDataSource {
             switch selectedTrendingCategory {
             case .crypto:
                 let market = trendingCryptoMarkets[indexPath.item]
-                cell.load(market: market, subtitle: .volume)
+                cell.load(
+                    market: market,
+                    subtitle: .volume,
+                    currency: session.client.fiatCurrency,
+                )
             case .perpetual:
                 let market = trendingPerpsMarkets[indexPath.item]
                 cell.load(market: market)
@@ -348,7 +360,7 @@ extension SearchMarketRecommendationViewController: UICollectionViewDelegate {
 extension SearchMarketRecommendationViewController: RecentSearchHeaderView.Delegate {
     
     func recentSearchHeaderViewDidSendAction(_ view: RecentSearchHeaderView) {
-        AppGroupUserDefaults.User.removeAllRecentMarketSearches()
+        session.client.userDefaults.user.removeAllRecentMarketSearches()
         recentSearches = []
         collectionView.reloadData()
     }

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class DataMessageViewModel: CardMessageViewModel, AttachmentLoadingViewModel {
     
@@ -18,33 +18,16 @@ class DataMessageViewModel: CardMessageViewModel, AttachmentLoadingViewModel {
             updateOperationButtonStyle()
         }
     }
-    var isLoading = false
     var progress: Double?
     var operationButtonStyle: NetworkOperationButton.Style = .finished(showPlayIcon: false)
-    var downloadIsTriggeredByUser = false
     
     var showPlayIconOnMediaStatusDone: Bool {
         isListPlayable && transcriptId == nil
     }
     
-    var shouldAutoDownload: Bool {
-        switch AppGroupUserDefaults.User.autoDownloadFiles {
-        case .never:
-            return false
-        case .wifi:
-            return ReachabilityManger.shared.isReachableOnEthernetOrWiFi
-        case .wifiAndCellular:
-            return true
-        }
-    }
-    
-    var automaticallyLoadsAttachment: Bool {
-        return !shouldUpload && shouldAutoDownload
-    }
-    
-    override init(message: MessageItem) {
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
         isListPlayable = message.isListPlayable
-        super.init(message: message)
+        super.init(message: message, fonts: fonts)
         updateOperationButtonStyle()
     }
     
@@ -54,52 +37,6 @@ class DataMessageViewModel: CardMessageViewModel, AttachmentLoadingViewModel {
         layoutQuotedMessageIfPresent()
     }
     
-    func beginAttachmentLoading(isTriggeredByUser: Bool) {
-        downloadIsTriggeredByUser = isTriggeredByUser
-        defer {
-            updateOperationButtonStyle()
-        }
-        guard shouldBeginAttachmentLoading(isTriggeredByUser: isTriggeredByUser) else {
-            return
-        }
-        updateMediaStatus(message: message, status: .PENDING)
-        let message = Message.createMessage(message: self.message)
-        if shouldUpload {
-            if transcriptId != nil {
-                assertionFailure()
-            } else {
-                let job = FileUploadJob(message: message)
-                UploaderQueue.shared.addJob(job: job)
-            }
-        } else {
-            let job = AttachmentDownloadJob(transcriptId: transcriptId, messageId: message.messageId)
-            ConcurrentJobQueue.shared.addJob(job: job)
-        }
-        isLoading = true
-    }
-    
-    func cancelAttachmentLoading(isTriggeredByUser: Bool) {
-        guard mediaStatus == MediaStatus.PENDING.rawValue else {
-            return
-        }
-        guard isTriggeredByUser || (!downloadIsTriggeredByUser && !shouldUpload) else {
-            return
-        }
-        if shouldUpload {
-            if transcriptId != nil {
-                assertionFailure()
-            } else {
-                let id = FileUploadJob.jobId(messageId: message.messageId)
-                UploaderQueue.shared.cancelJob(jobId: id)
-            }
-        } else {
-            let id = AttachmentDownloadJob.jobId(transcriptId: transcriptId, messageId: message.messageId)
-            ConcurrentJobQueue.shared.cancelJob(jobId: id)
-        }
-        if isTriggeredByUser {
-            updateMediaStatus(message: message, status: .CANCELED)
-        }
-    }
     
 }
 

@@ -1,5 +1,7 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinAuth
+import MixinFoundation
 
 struct DepositLink {
     
@@ -25,12 +27,12 @@ struct DepositLink {
         }
     }
     
-    static func availableForSettingAmount(address: String, token: Token) -> Bool {
+    static func availableForSettingAmount(session: SignedInSession, address: String, token: Token) -> Bool {
         switch token.chainID {
         case ChainID.lightning:
             true
         default:
-            DepositLink.native(address: address, token: token, limitation: nil, amount: 1) != nil
+            DepositLink.native(session: session, address: address, token: token, limitation: nil, amount: 1) != nil
         }
     }
     
@@ -85,6 +87,7 @@ extension DepositLink {
     }
     
     static func native(
+        session: SignedInSession,
         address: String,
         token: Token,
         limitation: DepositAmountLimitation?,
@@ -111,7 +114,7 @@ extension DepositLink {
                     }
                     value.append("/transfer?address=\(address)&amount=\(amount)&uint256=\(amount * positionalValue)")
                 } else {
-                    ConcurrentJobQueue.shared.addJob(job: RefreshAllTokensJob())
+                    session.managedTasks.submit(RefreshAllTokensTask())
                     return nil
                 }
             case .solana:
@@ -132,7 +135,7 @@ extension DepositLink {
                     if let positionalValue = token.positionalValue {
                         value = "ton://transfer/\(address)?jetton=\(token.assetKey)&amount=\(amount * positionalValue)"
                     } else {
-                        ConcurrentJobQueue.shared.addJob(job: RefreshAllTokensJob())
+                        session.managedTasks.submit(RefreshAllTokensTask())
                         return nil
                     }
                 }

@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class EditMarketAlertViewController: AddMarketAlertViewController {
     
@@ -19,9 +20,14 @@ final class EditMarketAlertViewController: AddMarketAlertViewController {
         }
     }
     
-    init(coin: MarketAlertCoin, alert: MarketAlert) {
+    init(
+        session: SignedInSession,
+        coin: MarketAlertCoin,
+        alert: MarketAlert,
+    ) {
         self.alert = alert
         super.init(
+            session: session,
             coin: coin,
             type: alert.type,
             frequency: alert.frequency,
@@ -58,15 +64,15 @@ final class EditMarketAlertViewController: AddMarketAlertViewController {
         }
         let newAlert = alert.replacing(type: alertType, frequency: alertFrequency, value: value)
         addAlertButton.isBusy = true
-        RouteAPI.updateMarketAlert(alert: newAlert) { [weak self] result in
-            self?.addAlertButton.isBusy = false
-            switch result {
-            case .success(let alert):
-                DispatchQueue.global().async {
-                    MarketAlertDAO.shared.save(alert: alert)
-                }
+        Task { [weak self, session] in
+            defer {
+                self?.addAlertButton.isBusy = false
+            }
+            do {
+                let alert = try await session.route.markets.updateAlert(newAlert)
+                try await session.client.saveMarketAlert(alert)
                 self?.navigationController?.popViewController(animated: true)
-            case .failure(let error):
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }

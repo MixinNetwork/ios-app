@@ -1,9 +1,12 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class UsernameViewController: LoginInfoInputViewController, CheckSessionEnvironmentChild {
     
-    init() {
+    private let client: MixinClient
+    
+    init(client: MixinClient) {
+        self.client = client
         super.init(style: .secondary)
     }
     
@@ -23,7 +26,7 @@ final class UsernameViewController: LoginInfoInputViewController, CheckSessionEn
         descriptionLabel.text = R.string.localizable.username_description()
         editingChangedAction(self)
         textField.becomeFirstResponder()
-        reporter.report(event: .signUpFullname)
+        EventReporting.report(event: .signUpFullname)
         if let name = makeDefaultUsername() {
             textField.text = name
             textField.selectAll(nil)
@@ -31,19 +34,24 @@ final class UsernameViewController: LoginInfoInputViewController, CheckSessionEn
     }
     
     override func continueToNext(_ sender: Any) {
+        guard !continueButton.isBusy else {
+            return
+        }
         continueButton.isBusy = true
-        AccountAPI.update(fullName: trimmedText) { [weak self] (account) in
-            self?.continueButton.isBusy = false
-            switch account {
-            case let .success(account):
-                LoginManager.shared.setAccount(account)
-                self?.checkSessionEnvironmentAgain(freshAccount: account)
-            case let .failure(error):
-                Logger.login.error(category: "Set Username", message: "Failed: \(error)")
-                if error.worthReporting {
-                    reporter.report(error: error)
+        let name = trimmedText
+        Task {
+            defer {
+                continueButton.isBusy = false
+            }
+            do {
+                let account = try await client.http.me(fullName: name, biography: nil, avatarBase64: nil)
+                try await client.updateAccount(account)
+                sessionEnvironmentChecker?.check(pin: nil)
+            } catch {
+                client.logs.login.error(category: "Set Username", message: "Failed: \(error)")
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }

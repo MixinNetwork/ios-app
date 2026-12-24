@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol MixinTransactionHistoryTokenFilterPickerViewControllerDelegate: AnyObject {
     
@@ -18,12 +18,13 @@ final class MixinTransactionHistoryTokenFilterPickerViewController: TransactionH
         super.viewDidLoad()
         tableView.dataSource = self
         collectionView.dataSource = self
-        queue.addOperation {
-            let tokens = TokenDAO.shared.allTokens()
-            DispatchQueue.main.sync {
-                self.tokens = tokens
-                self.tableView.reloadData()
-                self.reloadTableViewSelections()
+        Task { [session] in
+            do {
+                tokens = try await session.client.tokenItems(hidden: nil, includesZeroBalanceItems: true, limit: nil)
+                tableView.reloadData()
+                reloadTableViewSelections()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "MixinTransactionHistoryTokenFilterPickerViewController")
             }
         }
     }

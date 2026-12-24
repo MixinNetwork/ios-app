@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DeleteAccountSettingViewController: SettingsTableViewController, LogoutHandler {
     
@@ -14,7 +14,18 @@ final class DeleteAccountSettingViewController: SettingsTableViewController, Log
         ])
     ])
     
-    private lazy var captcha = Captcha(viewController: self)
+    private lazy var captcha = Captcha(viewController: self, logger: session.client.logs.login)
+    
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -50,7 +61,7 @@ extension DeleteAccountSettingViewController: UITableViewDelegate {
         default:
             switch indexPath.row {
             case 0:
-                presentLogoutConfirmationAlert()
+                presentLogoutConfirmationAlert(session: session)
             default:
                 changeNumber()
             }
@@ -71,31 +82,28 @@ extension DeleteAccountSettingViewController {
     private func checkAvailableAssets() {
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        DispatchQueue.global().async { [weak self] in
-            let assets = TokenDAO.shared.positiveBalancedTokens()
-            DispatchQueue.main.async {
+        Task {
+            do {
+                let assets = try await session.client.tokens.positiveBalancedTokens()
                 hud.hide()
-                guard let self = self else {
-                    return
-                }
                 if assets.isEmpty {
-                    self.presentVerificationConfirmation()
+                    presentVerificationConfirmation(account: await session.client.account)
                 } else {
-                    self.presentDeleteAccountHintWindow(assets: assets)
+                    presentDeleteAccountHintWindow(assets: assets)
                 }
+            } catch {
+                hud.hide()
+                alert(error.localizedDescription)
             }
         }
     }
     
     private func changeNumber() {
-        let verify = VerifyMobileNumberPINValidationViewController(intent: .changeMobileNumber)
+        let verify = VerifyMobileNumberPINValidationViewController(session: session, intent: .changeMobileNumber)
         navigationController?.pushViewController(verify, animated: true)
     }
     
-    private func presentVerificationConfirmation() {
-        guard let account = LoginManager.shared.account else {
-            return
-        }
+    private func presentVerificationConfirmation(account: Account) {
         let message: String?
         let phoneNumber: String?
         if let phone = account.phone, !account.isAnonymous {
@@ -113,7 +121,7 @@ extension DeleteAccountSettingViewController {
             }))
         } else {
             controller.addAction(UIAlertAction(title: R.string.localizable.delete(), style: .destructive, handler: { _ in
-                let window = DeleteAccountConfirmWindow(verificationID: nil)
+                let window = DeleteAccountConfirmWindow(session: self.session, verificationID: nil)
                 self.present(window, animated: true)
             }))
         }
@@ -121,17 +129,18 @@ extension DeleteAccountSettingViewController {
     }
     
     private func verifyPIN() {
-        let window = DeleteAccountVerifyPinWindow(onSuccess: checkAvailableAssets)
+        let window = DeleteAccountVerifyPinWindow(session: session, onSuccess: checkAvailableAssets)
         present(window, animated: true)
     }
     
     private func presentDeleteAccountHintWindow(assets: [MixinTokenItem]) {
-        let window = DeleteAccountHintWindow(assets: assets)
+        let window = DeleteAccountHintWindow(currency: session.client.fiatCurrency, assets: assets)
         window.onViewWallet = { [weak self] in
             self?.presentWallet()
         }
         window.onContinue = { [weak self] in
-            self?.presentVerificationConfirmation()
+            guard let self else { return }
+            Task { self.presentVerificationConfirmation(account: await self.session.client.account) }
         }
         present(window, animated: true)
     }
@@ -161,17 +170,19 @@ extension DeleteAccountSettingViewController {
             hud = Hud()
             hud.show(style: .busy, text: "")
         }
-        AccountAPI.deactivateVerifications(phoneNumber: phone, captchaToken: token) { [weak self] (result) in
-            guard let self else {
-                return
-            }
-            switch result {
-            case .success(let verification):
+        Task {
+            do {
+                let verification = try await session.client.http.requestPhoneVerification(
+                    phone: phone,
+                    purpose: VerificationPurpose.deactivate.rawValue,
+                    salt: nil,
+                    captchaParameters: token?.asVerificationParameters(),
+                )
                 hud.hide()
                 let context = DeleteAccountContext(phoneNumber: phone, verificationID: verification.id)
-                let vc = DeleteAccountVerifyCodeViewController(context: context)
+                let vc = DeleteAccountVerifyCodeViewController(session: session, context: context)
                 self.navigationController?.pushViewController(vc, animated: true)
-            case let .failure(.response(error)) where .requiresCaptcha ~= error:
+            } catch let HTTPClient.HTTPClientError.response(error) where error == .requiresCaptcha {
                 self.captcha.validate(errorDescription: error.description) { [weak self] (result) in
                     switch result {
                     case .success(let token):
@@ -180,7 +191,7 @@ extension DeleteAccountSettingViewController {
                         hud.hide()
                     }
                 }
-            case let .failure(error):
+            } catch {
                 hud.hide()
                 self.alert(error.localizedDescription)
             }

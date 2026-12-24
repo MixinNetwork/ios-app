@@ -1,27 +1,33 @@
-import Foundation
-import MixinServices
+import MessagingEngine
+import MixinClient
 
+@MainActor
 protocol StaticAudioMessagePlayingManagerDelegate: AnyObject {
     func staticAudioMessagePlayingManager(_ manager: StaticAudioMessagePlayingManager, playableMessageNextTo message: MessageItem) -> MessageItem?
 }
 
-class StaticAudioMessagePlayingManager: AudioMessagePlayingManager {
+final class StaticAudioMessagePlayingManager: AudioMessagePlayingManager {
     
     weak var delegate: StaticAudioMessagePlayingManagerDelegate?
     
-    override func playableMessage(nextTo message: MessageItem) -> MessageItem? {
+    private let parentID: String?
+    
+    override var transcriptID: String? {
+        parentID
+    }
+    
+    init(client: MixinClient, transcriptID: String?) {
+        self.parentID = transcriptID
+        super.init(client: client)
+    }
+    
+    override func playableMessage(nextTo message: MessageItem) async -> MessageItem? {
         return delegate?.staticAudioMessagePlayingManager(self, playableMessageNextTo: message)
     }
     
-    override func preloadAudio(nextTo message: MessageItem) {
-        guard let next = delegate?.staticAudioMessagePlayingManager(self, playableMessageNextTo: message) else {
-            return
-        }
-        guard next.category.hasSuffix("_AUDIO"), next.mediaStatus == MediaStatus.CANCELED.rawValue || next.mediaStatus == MediaStatus.PENDING.rawValue else {
-            return
-        }
-        let job = AttachmentDownloadJob(messageId: next.messageId)
-        ConcurrentJobQueue.shared.addJob(job: job)
+    override func attachmentToPreload(nextTo message: MessageItem) async -> AttachmentID? {
+        let next = await playableMessage(nextTo: message)
+        return next?.audioAttachmentToPreload(transcriptID: transcriptID)
     }
     
 }

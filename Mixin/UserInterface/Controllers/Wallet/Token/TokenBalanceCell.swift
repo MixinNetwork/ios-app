@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol TokenBalanceCellDelegate: AnyObject {
     func tokenBalanceCellWantsToRevealOutputs(_ cell: TokenBalanceCell)
@@ -28,32 +28,32 @@ final class TokenBalanceCell: UICollectionViewCell {
         actionView.actions = [.receive, .send, .trade]
     }
     
-    func reloadData(token: MixinTokenItem) {
+    func reloadData(token: MixinTokenItem, currency: FiatCurrency) {
         iconView.setIcon(token: token)
         let amount: String
         if token.decimalBalance == 0 {
-            amount = zeroWith2Fractions
-            valueLabel.text = "≈ " + Currency.current.symbol + zeroWith2Fractions
+            amount = 0.formatted(.number.precision(.fractionLength(2)))
+            valueLabel.text = "≈ " + currency.symbol + 0.formatted(.number.precision(.fractionLength(2)))
         } else {
             amount = CurrencyFormatter.localizedString(from: token.decimalBalance, format: .precision, sign: .never)
-            valueLabel.text = token.estimatedFiatMoneyBalance
+            valueLabel.text = token.estimateFiatMoneyBalance(currency: currency)
         }
         amountLabel.attributedText = AttributedAmount.attributedString(amount: amount, symbol: token.symbol)
     }
     
-    func reloadData(web3Token token: Web3Token) {
+    func reloadData(web3Token token: Web3Token, currency: FiatCurrency) {
         iconView.setIcon(web3Token: token)
         let amount: String
         if token.decimalBalance == 0 {
-            amount = zeroWith2Fractions
-            valueLabel.text = "≈ " + Currency.current.symbol + zeroWith2Fractions
+            amount = 0.formatted(.number.precision(.fractionLength(2)))
+            valueLabel.text = "≈ " + currency.symbol + 0.formatted(.number.precision(.fractionLength(2)))
         } else {
             amount = CurrencyFormatter.localizedString(
                 from: token.decimalBalance,
                 format: .precision,
                 sign: .never
             )
-            valueLabel.text = token.estimatedFiatMoneyBalance
+            valueLabel.text = token.estimateFiatMoneyBalance(currency: currency)
         }
         amountLabel.attributedText = AttributedAmount.attributedString(amount: amount, symbol: token.symbol)
     }

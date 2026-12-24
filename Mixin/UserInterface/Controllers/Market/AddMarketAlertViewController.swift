@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 class AddMarketAlertViewController: KeyboardBasedLayoutViewController {
     
@@ -24,6 +25,7 @@ class AddMarketAlertViewController: KeyboardBasedLayoutViewController {
     
     @IBOutlet weak var addAlertButtonBottomConstraint: NSLayoutConstraint!
     
+    let session: SignedInSession
     let coin: MarketAlertCoin
     let formatter: NumberFormatter = {
         let formatter = NumberFormatter()
@@ -63,11 +65,13 @@ class AddMarketAlertViewController: KeyboardBasedLayoutViewController {
     ]
     
     init(
+        session: SignedInSession,
         coin: MarketAlertCoin,
-        type: MarketAlert.AlertType = .priceReached,
-        frequency: MarketAlert.AlertFrequency = .every,
+        type: MarketAlert.AlertType,
+        frequency: MarketAlert.AlertFrequency,
         reportingSource: String?,
     ) {
+        self.session = session
         self.coin = coin
         self.alertType = type
         self.alertFrequency = frequency
@@ -114,7 +118,9 @@ class AddMarketAlertViewController: KeyboardBasedLayoutViewController {
         alertFrequencyTitleLabel.text = R.string.localizable.alert_frequency()
         alertFrequencyLabel.text = alertFrequency.name
         reloadInputTitle()
-        inputTextField.placeholder = zeroWith2Fractions
+        formatter.minimumFractionDigits = 2
+        inputTextField.placeholder = formatter.string(from: 0) ?? "0\(Locale.current.decimalSeparator ?? ".")00"
+        formatter.minimumFractionDigits = 0
         inputTextField.becomeFirstResponder()
         addAlertButton.setTitle(R.string.localizable.add_alert(), for: .normal)
         NotificationCenter.default.addObserver(
@@ -188,22 +194,21 @@ class AddMarketAlertViewController: KeyboardBasedLayoutViewController {
             return
         }
         addAlertButton.isBusy = true
-        RouteAPI.addMarketAlert(
-            coinID: coin.coinID,
-            type: alertType,
-            frequency: alertFrequency,
-            value: value
-        ) { [weak self] result in
-            self?.addAlertButton.isBusy = false
-            switch result {
-            case .success(let alert):
-                DispatchQueue.global().async {
-                    MarketAlertDAO.shared.save(alert: alert)
-                    let job = AddBotIfNotFriendJob(userID: BotUserID.marketAlerts)
-                    ConcurrentJobQueue.shared.addJob(job: job)
-                }
+        Task { [weak self, session, coin, alertType, alertFrequency] in
+            defer {
+                self?.addAlertButton.isBusy = false
+            }
+            do {
+                let alert = try await session.route.markets.addAlert(
+                    coinID: coin.coinID,
+                    type: alertType,
+                    frequency: alertFrequency,
+                    value: value,
+                )
+                try await session.client.saveMarketAlert(alert)
+                session.managedTasks.submit(AddBotIfNotFriendTask(userID: BotUserID.marketAlerts))
                 self?.manipulateNavigationStack()
-            case .failure(let error):
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
@@ -215,7 +220,7 @@ class AddMarketAlertViewController: KeyboardBasedLayoutViewController {
         if let source = reportingSource {
             tags["source"] = source
         }
-        reporter.report(event: .marketPriceAlertAdd, tags: tags)
+        EventReporting.report(event: .marketPriceAlertAdd, tags: tags)
     }
     
     func validateInput() {
@@ -284,7 +289,7 @@ class AddMarketAlertViewController: KeyboardBasedLayoutViewController {
             viewController is MarketAlertViewController
             || viewController is AddMarketAlertViewController
         }
-        let alerts = AllMarketAlertsViewController(initialCoin: coin)
+        let alerts = AllMarketAlertsViewController(session: session, initialCoin: coin)
         controllers.append(alerts)
         navigationController.setViewControllers(controllers, animated: true)
     }

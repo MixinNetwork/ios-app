@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinTransport
 
 final class WithdrawInputAmountViewController: FeeRequiredInputAmountViewController {
     
@@ -19,12 +20,13 @@ final class WithdrawInputAmountViewController: FeeRequiredInputAmountViewControl
     }
     
     init(
+        session: SignedInSession,
         tokenItem: MixinTokenItem,
         destination: Payment.WithdrawalDestination
     ) {
         self.tokenItem = tokenItem
         self.destination = destination
-        super.init(token: tokenItem, precision: MixinToken.internalPrecision)
+        super.init(session: session, token: tokenItem, precision: MixinToken.internalPrecision)
     }
     
     required init?(coder: NSCoder) {
@@ -64,7 +66,7 @@ final class WithdrawInputAmountViewController: FeeRequiredInputAmountViewControl
         addFeeView()
         reloadWithdrawFee(with: tokenItem, destination: destination)
         
-        reporter.report(event: .sendAmount)
+        EventReporting.report(event: .sendAmount)
     }
     
     override func review(_ sender: Any) {
@@ -81,6 +83,7 @@ final class WithdrawInputAmountViewController: FeeRequiredInputAmountViewControl
             memo: ""
         )
         payment.checkPreconditions(
+            session: session,
             withdrawTo: destination,
             fee: feeItem,
             on: self
@@ -193,12 +196,12 @@ final class WithdrawInputAmountViewController: FeeRequiredInputAmountViewControl
         reviewButton.isBusy = true
         Task {
             do {
-                let fees = try await SafeAPI.fees(assetID: token.assetID, destination: destination.destination)
+                let fees = try await session.client.http.withdrawalFees(assetID: token.assetID, destination: destination.destination)
                 guard let fee = fees.first else {
-                    throw MixinAPIResponseError.withdrawSuspended
+                    throw HTTPClient.HTTPClientError.response(.withdrawSuspended)
                 }
                 let allAssetIDs = fees.map(\.assetID)
-                let tokensMap = TokenDAO.shared.tokenItems(with: allAssetIDs)
+                let tokensMap = try await session.client.tokenItems(with: allAssetIDs)
                     .reduce(into: [:]) { result, item in
                         result[item.assetID] = item
                     }
@@ -217,36 +220,32 @@ final class WithdrawInputAmountViewController: FeeRequiredInputAmountViewControl
                 case .address, .temporary:
                     false
                 case let .commonWallet(wallet, _):
-                    CrossWalletTransaction.isFeeWaived && wallet.hasSecret()
+                    CrossWalletTransaction.isFeeWaived ? try await wallet.hasSecret(client: session.client) : false
                 case .safeWallet:
                     CrossWalletTransaction.isFeeWaived
                 }
-                await MainActor.run {
-                    self.feeTokenSameAsWithdrawToken = feeTokenSameAsWithdrawToken
-                    self.selectedFeeItemIndex = 0
-                    self.selectableFeeItems = feeItems
-                    self.feeActivityIndicator?.stopAnimating()
-                    self.reloadViewsWithBalanceRequirements()
-                    self.updateFeeView(style: isFeeWaived ? .waived : .normal)
-                    self.updateFeeDisplay(fee: feeToken)
-                    if let button = self.changeFeeButton {
-                        button.alpha = 1
-                        if feeItems.count > 1 {
-                            button.configuration?.image = R.image.arrow_down_compact()
-                            button.isUserInteractionEnabled = true
-                        } else {
-                            button.configuration?.image = nil
-                            button.isUserInteractionEnabled = false
-                        }
+                self.feeTokenSameAsWithdrawToken = feeTokenSameAsWithdrawToken
+                self.selectedFeeItemIndex = 0
+                self.selectableFeeItems = feeItems
+                self.feeActivityIndicator?.stopAnimating()
+                self.reloadViewsWithBalanceRequirements()
+                self.updateFeeView(style: isFeeWaived ? .waived : .normal)
+                self.updateFeeDisplay(fee: feeToken)
+                if let button = self.changeFeeButton {
+                    button.alpha = 1
+                    if feeItems.count > 1 {
+                        button.configuration?.image = R.image.arrow_down_compact()
+                        button.isUserInteractionEnabled = true
+                    } else {
+                        button.configuration?.image = nil
+                        button.isUserInteractionEnabled = false
                     }
-                    self.reviewButton.isBusy = false
                 }
-            } catch MixinAPIResponseError.withdrawSuspended {
-                await MainActor.run {
-                    let suspended = WalletHintViewController(content: .withdrawSuspended(token))
-                    suspended.delegate = self
-                    present(suspended, animated: true)
-                }
+                self.reviewButton.isBusy = false
+            } catch HTTPClient.HTTPClientError.response(.withdrawSuspended) {
+                let suspended = WalletHintViewController(content: .withdrawSuspended(token))
+                suspended.delegate = self
+                present(suspended, animated: true)
             } catch {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                     // Check token and address
@@ -265,7 +264,7 @@ extension WithdrawInputAmountViewController: WalletHintViewControllerDelegate {
     }
     
     func walletHintViewControllerWantsContactSupport(_ controller: WalletHintViewController) {
-        CustomerServiceViewController.invoke(reportingTags: nil)
+        CustomerServiceViewController.invoke(session: session, reportingTags: nil)
     }
     
 }
@@ -284,6 +283,7 @@ extension WithdrawInputAmountViewController: AddTokenMethodSelectorViewControlle
         case .trade:
             UserOperationAnalytics.tradeSource = .withdraw
             next = TradeViewController(
+                session: session,
                 wallet: .privacy,
                 trading: .simpleSpot,
                 sendAssetID: nil,
@@ -291,7 +291,7 @@ extension WithdrawInputAmountViewController: AddTokenMethodSelectorViewControlle
                 referral: nil
             )
         case .deposit:
-            next = DepositViewController(token: feeToken, switchingBetweenNetworks: false)
+            next = DepositViewController(session: session, token: feeToken, switchingBetweenNetworks: false)
         }
         if let next {
             navigationController?.pushViewController(next, animated: true)

@@ -1,8 +1,11 @@
 import UIKit
 import UserNotifications
-import MixinServices
+import MixinClient
 
 final class NotificationAndConfirmationSettingsViewController: SettingsTableViewController {
+    
+    private let client: MixinClient
+    private var account: Account
     
     private lazy var messagePreviewRow = SettingsRow(title: R.string.localizable.message_preview(),
                                                      accessory: .switch(isOn: showsMessagePreview))
@@ -31,21 +34,31 @@ final class NotificationAndConfirmationSettingsViewController: SettingsTableView
     }
     
     private var showsMessagePreview: Bool {
-        AppGroupUserDefaults.User.showMessagePreviewInNotification
+        client.userDefaults.user[.showMessagePreviewInNotification]
     }
     
     private var duplicateTransferConfirmation: Bool {
-        AppGroupUserDefaults.User.duplicateTransferConfirmation
+        client.userDefaults.user[.duplicateTransferConfirmation]
     }
     
     private var transferNotificationThreshold: String {
-        let threshold = LoginManager.shared.account?.transferNotificationThreshold ?? 0
+        let threshold = account.transferNotificationThreshold
         return NumberFormatter.localizedString(from: NSNumber(value: threshold), number: .decimal)
     }
     
     private var transferConfirmationThreshold: String {
-        let threshold = LoginManager.shared.account?.transferConfirmationThreshold ?? 0
+        let threshold = account.transferConfirmationThreshold
         return NumberFormatter.localizedString(from: NSNumber(value: threshold), number: .decimal)
+    }
+    
+    init(client: MixinClient, account: Account) {
+        self.client = client
+        self.account = account
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -88,9 +101,9 @@ final class NotificationAndConfirmationSettingsViewController: SettingsTableView
             return
         }
         if row == messagePreviewRow {
-            AppGroupUserDefaults.User.showMessagePreviewInNotification = isOn
+            client.userDefaults.user[.showMessagePreviewInNotification] = isOn
         } else if row == duplicateTransferRow {
-            AppGroupUserDefaults.User.duplicateTransferConfirmation = isOn
+            client.userDefaults.user[.duplicateTransferConfirmation] = isOn
         }
     }
     
@@ -123,7 +136,7 @@ extension NotificationAndConfirmationSettingsViewController: UITableViewDelegate
         let placeholder = R.string.localizable.amount()
         switch indexPath.section {
         case 1:
-            let title = R.string.localizable.transfer_amount_count_down(Currency.current.symbol)
+            let title = R.string.localizable.transfer_amount_count_down(client.fiatCurrency.symbol)
             editorController.present(title: title, actionTitle: actionTitle, currentText: transferNotificationThreshold, placeholder: placeholder) { (controller) in
                 guard let amount = controller.textFields?.first?.text else {
                     return
@@ -131,7 +144,7 @@ extension NotificationAndConfirmationSettingsViewController: UITableViewDelegate
                 self.saveTransferNotificationThreshold(amount)
             }
         case 2:
-            let title = R.string.localizable.large_amount_confirmation_with_symbol(Currency.current.symbol)
+            let title = R.string.localizable.large_amount_confirmation_with_symbol(client.fiatCurrency.symbol)
             editorController.present(title: title, actionTitle: actionTitle, currentText: transferConfirmationThreshold, placeholder: placeholder) { (controller) in
                 guard let amount = controller.textFields?.first?.text else {
                     return
@@ -165,7 +178,7 @@ extension NotificationAndConfirmationSettingsViewController {
     }
     
     private func makeTransferNotificationThresholdSection() -> SettingsSection {
-        let representation = Currency.current.symbol + transferNotificationThreshold
+        let representation = client.fiatCurrency.symbol + transferNotificationThreshold
         let footer = R.string.localizable.setting_notification_transfer_summary(representation)
         let row = SettingsRow(title: R.string.localizable.transfer_notifications(),
                               subtitle: representation,
@@ -174,7 +187,7 @@ extension NotificationAndConfirmationSettingsViewController {
     }
     
     private func makeTransferConfirmationThresholdSection() -> SettingsSection {
-        let representation = Currency.current.symbol + transferConfirmationThreshold
+        let representation = client.fiatCurrency.symbol + transferConfirmationThreshold
         let footer: String
         if transferConfirmationThreshold == "0" {
             footer = R.string.localizable.setting_transfer_large_summary_greater(representation)
@@ -193,21 +206,20 @@ extension NotificationAndConfirmationSettingsViewController {
         }
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        let request = UserPreferenceRequest(fiat_currency: Currency.current.code,
-                                            transfer_notification_threshold: value.doubleValue)
-        AccountAPI.preferences(preferenceRequest: request, completion: { (result) in
-            switch result {
-            case .success(let account):
-                LoginManager.shared.setAccount(account)
-                Currency.refreshCurrentCurrency()
+        Task {
+            do {
+                let updated = try await client.http.updatePreference(
+                    .transferNotification(currency: client.fiatCurrency.code, threshold: value.doubleValue)
+                )
+                account = try await client.updateAccount(updated)
                 hud.set(style: .notification, text: R.string.localizable.saved())
                 let section = self.makeTransferNotificationThresholdSection()
                 self.dataSource.replaceSection(at: 1, with: section, animation: .none)
-            case let .failure(error):
+            } catch {
                 hud.set(style: .error, text: error.localizedDescription)
             }
             hud.scheduleAutoHidden()
-        })
+        }
     }
     
     private func saveTransferConfirmationThreshold(_ value: String) {
@@ -216,21 +228,20 @@ extension NotificationAndConfirmationSettingsViewController {
         }
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        let request = UserPreferenceRequest(fiat_currency: Currency.current.code,
-                                            transfer_confirmation_threshold: value.doubleValue)
-        AccountAPI.preferences(preferenceRequest: request, completion: { (result) in
-            switch result {
-            case .success(let account):
-                LoginManager.shared.setAccount(account)
-                Currency.refreshCurrentCurrency()
+        Task {
+            do {
+                let updated = try await client.http.updatePreference(
+                    .transferConfirmation(currency: client.fiatCurrency.code, threshold: value.doubleValue)
+                )
+                account = try await client.updateAccount(updated)
                 hud.set(style: .notification, text: R.string.localizable.saved())
                 let section = self.makeTransferConfirmationThresholdSection()
                 self.dataSource.replaceSection(at: 2, with: section, animation: .none)
-            case let .failure(error):
+            } catch {
                 hud.set(style: .error, text: error.localizedDescription)
             }
             hud.scheduleAutoHidden()
-        })
+        }
     }
     
 }

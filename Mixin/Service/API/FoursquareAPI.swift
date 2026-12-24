@@ -1,7 +1,8 @@
 import Foundation
 import Alamofire
 import CoreLocation
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 enum FoursquareAPI {
     
@@ -9,10 +10,8 @@ enum FoursquareAPI {
     typealias Completion = (Result) -> Void
     
     static func search(coordinate: CLLocationCoordinate2D, radius: Int?, query: String?, completion: @escaping Completion) -> Request? {
-        guard let clientId = MixinKeys.Foursquare.clientId, let clientSecret = MixinKeys.Foursquare.clientSecret else {
-            completion(.failure(ExternalApiError.noApiKey))
-            return nil
-        }
+        let clientId = MixinKeys.Foursquare.clientID
+        let clientSecret = MixinKeys.Foursquare.clientSecret
         var components = URLComponents(string: "https://api.foursquare.com/v2/venues/search")!
         var queryItems = [
             URLQueryItem(name: "ll", value: "\(coordinate.latitude),\(coordinate.longitude)"),
@@ -46,6 +45,26 @@ enum FoursquareAPI {
                 completion(result)
             }
         }
+    }
+    
+}
+
+private extension Array where Element == Location {
+    
+    init?(json: Location.FoursquareJson) {
+        guard let meta = json["meta"] as? Location.FoursquareJson else {
+            return nil
+        }
+        guard let code = meta["code"] as? Int, code == 200 else {
+            return nil
+        }
+        guard let response = json["response"] as? Location.FoursquareJson else {
+            return nil
+        }
+        guard let venues = response["venues"] as? [Location.FoursquareJson] else {
+            return nil
+        }
+        self = venues.compactMap(Location.init)
     }
     
 }

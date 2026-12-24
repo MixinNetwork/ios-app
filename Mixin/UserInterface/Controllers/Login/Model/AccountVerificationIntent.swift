@@ -1,5 +1,4 @@
 import Foundation
-import MixinServices
 
 enum AccountVerificationIntent {
     
@@ -58,23 +57,6 @@ extension AccountVerificationIntent: CustomDebugStringConvertible {
             "SignUp-" + method.debugDescription
         case .signIn(let method):
             "SignIn-" + method.debugDescription
-        }
-    }
-    
-}
-
-extension AccountVerificationIntent {
-    
-    static var current: AccountVerificationIntent? {
-        get {
-            if let rawValue = AppGroupUserDefaults.accountVerificationIntent {
-                AccountVerificationIntent(rawValue: rawValue)
-            } else {
-                nil
-            }
-        }
-        set {
-            AppGroupUserDefaults.accountVerificationIntent = newValue?.rawValue
         }
     }
     

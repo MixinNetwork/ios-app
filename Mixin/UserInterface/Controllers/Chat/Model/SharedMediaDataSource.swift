@@ -1,5 +1,6 @@
+import MixinClient
+import MessagingEngine
 import Foundation
-import MixinServices
 
 protocol SharedMediaItem {
     var messageId: String { get }
@@ -9,15 +10,17 @@ protocol SharedMediaItem {
 extension MessageItem: SharedMediaItem { }
 extension GalleryItem: SharedMediaItem { }
 
+@MainActor
 protocol SharedMediaDataSourceDelegate: AnyObject {
     associatedtype ItemType: SharedMediaItem
-    func sharedMediaDataSource(_ dataSource: AnyObject, itemsForConversationId conversationId: String, location: ItemType?, count: Int) -> [ItemType]
-    func sharedMediaDataSource(_ dataSource: AnyObject, itemForMessageId messageId: String) -> ItemType?
+    func sharedMediaDataSource(_ dataSource: AnyObject, itemsForConversationId conversationId: String, location: ItemType?, count: Int) async -> [ItemType]
+    func sharedMediaDataSource(_ dataSource: AnyObject, itemForMessageId messageId: String) async -> ItemType?
     func sharedMediaDataSourceDidReload(_ dataSource: AnyObject)
     func sharedMediaDataSource(_ dataSource: AnyObject, didUpdateItemAt indexPath: IndexPath)
     func sharedMediaDataSource(_ dataSource: AnyObject, didRemoveItemAt indexPath: IndexPath)
 }
 
+@MainActor
 class SharedMediaDataSource<ItemType: SharedMediaItem, CategorizerType: SharedMediaCategorizer<ItemType>> {
     
     var conversationId: String! {
@@ -37,39 +40,45 @@ class SharedMediaDataSource<ItemType: SharedMediaItem, CategorizerType: SharedMe
         return dates.count
     }
     
-    private let queue = DispatchQueue(label: "one.mixin.ios.shared-media-data-source")
+    let client: MixinClient
     private let numberOfItemsPerFetch = 30
     
     private(set) var dates = [String]()
     private(set) var items = [String: [ItemType]]()
     
+    private var eventTask: Task<Void, Never>?
     private var loadedMessageIds = Set<String>()
     private var isLoading = false
     private var didLoadEarliest = false
     
-    private var getItems: ((_ conversationId: String, _ location: ItemType?, _ count: Int) -> [ItemType]) = { (_, _, _) in [] }
-    private var getItem: ((_ messageId: String) -> ItemType?) = { _ in nil }
+    private var getItems: ((_ conversationId: String, _ location: ItemType?, _ count: Int) async -> [ItemType]) = { (_, _, _) in [] }
+    private var getItem: ((_ messageId: String) async -> ItemType?) = { _ in nil }
     private var onReload: (() -> ()) = { }
     private var onUpdate: ((IndexPath) -> ()) = { _ in }
     private var onRemove: ((IndexPath) -> ()) = { _ in }
     
-    init() {
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(conversationDidChange(_:)),
-                                               name: MixinServices.conversationDidChangeNotification,
-                                               object: nil)
+    init(client: MixinClient) {
+        self.client = client
+        eventTask = Task { @MainActor [weak self, client] in
+            for await event in await client.events() {
+                guard !Task.isCancelled else {
+                    return
+                }
+                self?.conversationDidChange(event)
+            }
+        }
     }
     
     deinit {
-        NotificationCenter.default.removeObserver(self)
+        eventTask?.cancel()
     }
     
     func setDelegate<DelegateType: SharedMediaDataSourceDelegate>(_ delegate: DelegateType) where DelegateType.ItemType == ItemType {
         getItems = { [weak delegate, unowned self] (conversationId, location, count) in
-            delegate?.sharedMediaDataSource(self, itemsForConversationId: conversationId, location: location, count: count) ?? []
+            await delegate?.sharedMediaDataSource(self, itemsForConversationId: conversationId, location: location, count: count) ?? []
         }
         getItem = { [weak delegate, unowned self] (messageId) in
-            delegate?.sharedMediaDataSource(self, itemForMessageId: messageId)
+            await delegate?.sharedMediaDataSource(self, itemForMessageId: messageId)
         }
         onReload = { [weak delegate, unowned self] in
             delegate?.sharedMediaDataSourceDidReload(self)
@@ -86,7 +95,7 @@ class SharedMediaDataSource<ItemType: SharedMediaItem, CategorizerType: SharedMe
         let count = numberOfItemsPerFetch
         let conversationId = self.conversationId!
         isLoading = true
-        queue.async { [weak self] in
+        Task { [weak self] in
             guard let weakSelf = self, weakSelf.conversationId == conversationId else {
                 return
             }
@@ -94,7 +103,7 @@ class SharedMediaDataSource<ItemType: SharedMediaItem, CategorizerType: SharedMe
             var didLoadEarliest = false
             var location: ItemType? = nil
             while !didLoadEarliest, categorizer.wantsMoreInput {
-                let items = weakSelf.getItems(conversationId, location, count)
+                let items = await weakSelf.getItems(conversationId, location, count)
                 didLoadEarliest = items.count < count
                 categorizer.input(items: items, didLoadEarliest: didLoadEarliest)
                 location = items.last
@@ -146,14 +155,14 @@ class SharedMediaDataSource<ItemType: SharedMediaItem, CategorizerType: SharedMe
         isLoading = true
         let conversationId = self.conversationId!
         let count = numberOfItemsPerFetch
-        queue.async { [weak self] in
+        Task { [weak self] in
             guard let weakSelf = self, weakSelf.conversationId == conversationId else {
                 return
             }
             let categorizer = CategorizerType.init()
             var didLoadEarliest = false
             while categorizer.wantsMoreInput {
-                let items = weakSelf.getItems(conversationId, location, count)
+                let items = await weakSelf.getItems(conversationId, location, count)
                 didLoadEarliest = items.count < count
                 categorizer.input(items: items, didLoadEarliest: didLoadEarliest)
                 if !didLoadEarliest, let last = items.last {
@@ -165,7 +174,7 @@ class SharedMediaDataSource<ItemType: SharedMediaItem, CategorizerType: SharedMe
             let messageIds = categorizer.categorizedMessageIds
             var dates = categorizer.dates
             let itemGroups = categorizer.itemGroups
-            DispatchQueue.main.sync {
+            DispatchQueue.main.async {
                 guard let weakSelf = self, weakSelf.conversationId == conversationId else {
                     return
                 }
@@ -187,15 +196,15 @@ class SharedMediaDataSource<ItemType: SharedMediaItem, CategorizerType: SharedMe
         }
     }
     
-    @objc func conversationDidChange(_ notification: Notification) {
-        guard let change = notification.object as? ConversationChange, change.conversationId == conversationId else {
-            return
-        }
-        switch change.action {
-        case .updateMessage(let messageId):
-            updateMessage(with: messageId)
-        case .recallMessage(let messageId):
-            removeItem(with: messageId)
+    private func conversationDidChange(_ event: MessagingEvent) {
+        switch event {
+        case let .messageMediaStatusUpdated(id, conversationID, _, _) where conversationID == conversationId:
+            updateMessage(with: id)
+        case let .messageRecalled(id, _, _):
+            removeItem(with: id)
+        case let .messagesExpired(_, ids),
+             let .messagesDeleted(_, ids):
+            ids.forEach { removeItem(with: $0) }
         default:
             break
         }
@@ -205,16 +214,16 @@ class SharedMediaDataSource<ItemType: SharedMediaItem, CategorizerType: SharedMe
         guard loadedMessageIds.contains(messageId) else {
             return
         }
-        queue.async { [weak self] in
+        Task { [weak self] in
             guard let weakSelf = self else {
                 return
             }
-            guard let item = weakSelf.getItem(messageId) else {
+            guard let item = await weakSelf.getItem(messageId) else {
                 return
             }
             let date = item.createdAt.toUTCDate()
             let title = DateFormatter.dateSimple.string(from: date)
-            DispatchQueue.main.sync {
+            DispatchQueue.main.async {
                 guard let weakSelf = self else {
                     return
                 }

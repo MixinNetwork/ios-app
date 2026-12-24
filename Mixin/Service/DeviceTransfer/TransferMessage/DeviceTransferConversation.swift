@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct DeviceTransferConversation {
     
@@ -22,15 +22,15 @@ struct DeviceTransferConversation {
     let createdAt: String
     
     init(conversation: Conversation, to platform: DeviceTransferPlatform) {
-        conversationId = conversation.conversationId
-        ownerId = conversation.ownerId
+        conversationId = conversation.conversationID
+        ownerId = conversation.ownerID
         category = conversation.category
         name = conversation.name
-        iconURL = Self.remoteIconURL(from: conversation.iconUrl)
+        iconURL = Self.remoteIconURL(from: conversation.iconURL)
         announcement = conversation.announcement
-        lastMessageId = conversation.lastMessageId
+        lastMessageId = conversation.lastMessageID
         lastMessageCreatedAt = conversation.lastMessageCreatedAt
-        lastReadMessageId = conversation.lastReadMessageId
+        lastReadMessageId = conversation.lastReadMessageID
         unseenMessageCount = conversation.unseenMessageCount
         switch platform {
         case .iOS:
@@ -40,7 +40,7 @@ struct DeviceTransferConversation {
         }
         draft = conversation.draft
         muteUntil = conversation.muteUntil
-        codeUrl = conversation.codeUrl
+        codeUrl = conversation.codeURL
         pinTime = conversation.pinTime
         expireIn = conversation.expireIn
         createdAt = conversation.createdAt.isEmpty ? "2017-10-25T00:00:00.000Z" : conversation.createdAt
@@ -55,20 +55,20 @@ struct DeviceTransferConversation {
             conversationStatus = ConversationStatusConverter.toiOSPlatform(status: status).rawValue
         }
         return Conversation(
-            conversationId: conversationId,
-            ownerId: ownerId,
+            conversationID: conversationId,
+            ownerID: ownerId,
             category: category,
             name: name,
-            iconUrl: Self.remoteIconURL(from: iconURL),
+            iconURL: Self.remoteIconURL(from: iconURL),
             announcement: announcement,
-            lastMessageId: lastMessageId,
+            lastMessageID: lastMessageId,
             lastMessageCreatedAt: lastMessageCreatedAt,
-            lastReadMessageId: lastReadMessageId,
+            lastReadMessageID: lastReadMessageId,
             unseenMessageCount: 0,
             status: conversationStatus,
             draft: draft,
             muteUntil: muteUntil,
-            codeUrl: codeUrl,
+            codeURL: codeUrl,
             pinTime: pinTime,
             expireIn: expireIn,
             createdAt: createdAt,
@@ -76,9 +76,7 @@ struct DeviceTransferConversation {
     }
     
     private static func remoteIconURL(from iconURL: String?) -> String? {
-        if let iconURL,
-           Conversation.groupIconType(iconURL: iconURL) == .remote
-        {
+        if let iconURL, !iconURL.isEmpty, URL(string: iconURL)?.scheme != nil {
             iconURL
         } else {
             nil
@@ -98,29 +96,29 @@ struct DeviceTransferConversation {
             if let status = OtherPlatformConversationStatus(rawValue: status) {
                 switch status {
                 case .START, .FAILURE:
-                    return ConversationStatus.START
+                    return .start
                 case .SUCCESS:
-                    return ConversationStatus.SUCCESS
+                    return .success
                 case .QUIT:
-                    return ConversationStatus.QUIT
+                    return .quit
                 }
             } else {
-                return ConversationStatus.START
+                return .start
             }
         }
         
         static func toOtherPlatform(status: Int) -> OtherPlatformConversationStatus {
             if let status = ConversationStatus(rawValue: status) {
                 switch status {
-                case .START:
-                    return OtherPlatformConversationStatus.START
-                case .SUCCESS:
-                    return OtherPlatformConversationStatus.SUCCESS
-                case .QUIT:
-                    return OtherPlatformConversationStatus.QUIT
+                case .start:
+                    return .START
+                case .success:
+                    return .SUCCESS
+                case .quit:
+                    return .QUIT
                 }
             } else {
-                return OtherPlatformConversationStatus.START
+                return .START
             }
         }
         

@@ -1,23 +1,37 @@
 import UIKit
 import SafariServices
 import WebKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class CustomerServiceViewController: PopupTitledWebViewController {
     
-    private let context: MixinWebContext?
+    enum Environment {
+        case login
+        case signedIn(SignedInSession, MixinWebContext)
+    }
+    
+    private let environment: Environment
     private let presentLoginLogsOnLongPressingTitle: Bool
     private let reportingTags: [String: String]?
     
-    private lazy var messageHandler = WebViewMessageHandler(delegate: self)
+    private lazy var messageHandler: WebViewMessageHandler = {
+        let session: SignedInSession? = switch environment {
+        case .login:
+            nil
+        case let .signedIn(session, _):
+            session
+        }
+        return WebViewMessageHandler(delegate: self, session: session)
+    }()
     
     init(
-        context: MixinWebContext?,
+        environment: Environment,
         presentLoginLogsOnLongPressingTitle: Bool,
         reportingTags: [String: String]?
     ) {
         let url: URL
-        if let context,
+        if case .signedIn(_, let context) = environment,
            var components = URLComponents(url: context.initialURL, resolvingAgainstBaseURL: true)
         {
             var queryItems: [URLQueryItem] = components.queryItems ?? []
@@ -30,7 +44,7 @@ final class CustomerServiceViewController: PopupTitledWebViewController {
             url = .customerService
         }
         
-        self.context = context
+        self.environment = environment
         self.presentLoginLogsOnLongPressingTitle = presentLoginLogsOnLongPressingTitle
         self.reportingTags = reportingTags
         super.init(
@@ -38,7 +52,7 @@ final class CustomerServiceViewController: PopupTitledWebViewController {
             subtitle: R.string.localizable.real_people_real_support(),
             url: url
         )
-        Logger.general.debug(category: "CustomerService", message: "Init \(ObjectIdentifier(self))")
+        MixinLogger.debug(category: "CustomerService", message: "Init \(ObjectIdentifier(self))")
     }
     
     required init?(coder: NSCoder) {
@@ -50,26 +64,53 @@ final class CustomerServiceViewController: PopupTitledWebViewController {
             WebViewMessageHandler.Name.allCases.map(\.rawValue)
                 .forEach(controller.removeScriptMessageHandler(forName:))
         }
-        Logger.general.debug(category: "CustomerService", message: "Deinit \(ObjectIdentifier(self))")
+        MixinLogger.debug(category: "CustomerService", message: "Deinit \(ObjectIdentifier(self))")
+    }
+    
+    static func invoke(session: SignedInSession, reportingTags: [String: String]?) {
+        invoke(session: session, presentLoginLogsOnLongPressingTitle: false, reportingTags: reportingTags)
+    }
+    
+    static func invoke(
+        session: SignedInSession,
+        presentLoginLogsOnLongPressingTitle: Bool,
+        reportingTags: [String: String]?,
+    ) {
+        let router = session.urlRouter
+        guard router.home != nil else {
+            // PIN setup can run before the home screen is installed.
+            invoke(
+                presentLoginLogsOnLongPressingTitle: presentLoginLogsOnLongPressingTitle,
+                reportingTags: reportingTags,
+            )
+            return
+        }
+        router.openApp(
+            userID: BotUserID.mixinSafe,
+            action: .customerService(
+                presentLoginLogsOnLongPressingTitle: presentLoginLogsOnLongPressingTitle,
+                reportingTags: reportingTags,
+            ),
+        )
     }
     
     static func invoke(
         presentLoginLogsOnLongPressingTitle: Bool = false,
         reportingTags: [String: String]?
     ) {
-        _ = UrlWindow.checkApp(
-            userID: BotUserID.mixinSafe,
-            action: .customerService(
-                presentLoginLogsOnLongPressingTitle: presentLoginLogsOnLongPressingTitle,
-                reportingTags: reportingTags
-            )
+        let controller = CustomerServiceViewController(
+            environment: .login,
+            presentLoginLogsOnLongPressingTitle: presentLoginLogsOnLongPressingTitle,
+            reportingTags: reportingTags,
         )
+        UIApplication.shared.firstWindowScene?.keyWindow?.rootViewController?
+            .presentOnTopMostPresentedController(controller, animated: true)
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
         if let reportingTags {
-            reporter.report(event: .customerServiceDialog, tags: reportingTags)
+            EventReporting.report(event: .customerServiceDialog, tags: reportingTags)
         }
         if presentLoginLogsOnLongPressingTitle {
             let presentLogRecognizer = UILongPressGestureRecognizer(
@@ -115,7 +156,8 @@ extension CustomerServiceViewController: WKNavigationDelegate {
             return
         }
         let isPresented = presentingViewController != nil && !isBeingDismissed
-        if let context, isPresented, (UrlWindow.checkUrl(url: url, from: .webView(context)) || UrlWindow.checkWithdrawal(string: url.absoluteString)) {
+        if case let .signedIn(session, context) = environment, isPresented,
+           session.urlRouter.open(url, from: .webView(context)) || session.urlRouter.openWithdrawal(url.absoluteString) {
             decisionHandler(.cancel)
         } else if "file" == url.scheme {
             decisionHandler(.allow)
@@ -127,16 +169,10 @@ extension CustomerServiceViewController: WKNavigationDelegate {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
             decisionHandler(.cancel)
         } else if parent == nil, let url = MixinURL(url: url), case .codes(let code) = url {
-            // Call `AuthorizeAPI.authorize` with an empty scope will cancel the auth request
-            // Cancel the request when webview is not visible, mostly because user has chosen to close it
-            UserAPI.codes(codeId: code) { (result) in
-                switch result {
-                case let .success(code):
-                    if let auth = code.authorization {
-                        AuthorizeAPI.authorize(authorizationId: auth.authorizationId, scopes: [], pin: nil) { _ in }
-                    }
-                case .failure:
-                    break
+            // Dismissing the web view cancels any pending OAuth request.
+            if case let .signedIn(session, _) = environment, UUID(uuidString: code) != nil {
+                Task {
+                    try? await session.client.http.declineAuthorization(codeID: code)
                 }
             }
             decisionHandler(.cancel)
@@ -156,8 +192,8 @@ extension CustomerServiceViewController: WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (String?) -> Void
     ) {
-        if prompt == WebViewMessageHandler.Name.mixinContext.rawValue + ".getContext()", let context {
-            completionHandler(context.appContextString)
+        if prompt == WebViewMessageHandler.Name.mixinContext.rawValue + ".getContext()", case let .signedIn(session, context) = environment {
+            completionHandler(context.appContextString(currencyCode: session.client.fiatCurrency.code))
         } else {
             completionHandler("")
         }
@@ -190,7 +226,7 @@ extension CustomerServiceViewController: WebViewMessageHandler.Delegate {
             webView.evaluateJavaScript(callback)
         case .tipSign(let callback):
             webView.evaluateJavaScript(callback)
-        case .getAssets(let assetIDs, let callback):
+        case .getAssets(_, let callback):
             webView.evaluateJavaScript("\(callback)('[]');")
         case .web3Bridge:
             break

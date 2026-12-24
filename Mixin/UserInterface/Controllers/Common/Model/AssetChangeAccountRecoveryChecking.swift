@@ -1,7 +1,8 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol AssetChangeAccountRecoveryChecking {
+    var session: SignedInSession { get }
     var accountRecoverCheckingResponder: UIViewController? { get }
 }
 
@@ -15,23 +16,23 @@ extension AssetChangeAccountRecoveryChecking where Self: UIViewController {
 
 extension AssetChangeAccountRecoveryChecking {
     
-    func withAccountRecoveryChecked(onNext: @escaping () -> Void) {
-        guard
-            let account = LoginManager.shared.account,
-            let accountRecoverCheckingResponder
-        else {
-            return
-        }
-        let enabledOptions = AccountRecoveryOption.enabledOptions(account: account)
-        if enabledOptions.isEmpty {
-            let context = PopupTip.RecoveryContext(
-                intent: .assetChangingConfirmation(onCancel: onNext),
-                enabledOptions: enabledOptions
-            )
-            let popup = PopupTipViewController(tip: .recovery(context))
-            accountRecoverCheckingResponder.present(popup, animated: true)
-        } else {
-            onNext()
+    func withAccountRecoveryChecked(session: SignedInSession, onNext: @escaping () -> Void) {
+        Task { @MainActor in
+            guard let accountRecoverCheckingResponder else {
+                return
+            }
+            let account = await session.client.account
+            let enabledOptions = AccountRecoveryOption.enabledOptions(account: account)
+            if enabledOptions.isEmpty {
+                let context = PopupTip.RecoveryContext(
+                    intent: .assetChangingConfirmation(onCancel: onNext),
+                    enabledOptions: enabledOptions
+                )
+                let popup = PopupTipViewController(session: session, tip: .recovery(context))
+                accountRecoverCheckingResponder.present(popup, animated: true)
+            } else {
+                onNext()
+            }
         }
     }
     

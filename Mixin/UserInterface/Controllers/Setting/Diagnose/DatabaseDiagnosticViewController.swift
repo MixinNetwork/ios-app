@@ -1,8 +1,10 @@
 import UIKit
 import GRDB
-import MixinServices
+import MixinClient
 
 final class DatabaseDiagnosticViewController: UIViewController {
+    
+    private let session: SignedInSession
     
     enum Database: Int {
         case signal
@@ -19,7 +21,14 @@ final class DatabaseDiagnosticViewController: UIViewController {
     @IBOutlet weak var inputTextView: UITextView!
     @IBOutlet weak var outputTextView: UITextView!
     
-    private let queue = DispatchQueue(label: "one.mixin.messenger.DatabaseDiagnose")
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -50,21 +59,21 @@ final class DatabaseDiagnosticViewController: UIViewController {
             return
         }
         outputTextView.text = ""
-        let urls = [
-            AppGroupContainer.perpsDatabaseUrl,
-            AppGroupContainer.accountUrl.appendingPathComponent("perps.db-shm", isDirectory: false),
-            AppGroupContainer.accountUrl.appendingPathComponent("perps.db-wal", isDirectory: false),
-        ]
-        var deletedCount = 0
-        for url in urls {
+        let perpsStore = session.perpsStore
+        deleteButton.isEnabled = false
+        runButton.isEnabled = false
+        Task { @MainActor [weak self] in
+            defer {
+                self?.deleteButton.isEnabled = true
+                self?.runButton.isEnabled = true
+            }
             do {
-                try FileManager.default.removeItem(at: url)
-                deletedCount += 1
+                try await perpsStore.reset()
+                self?.outputTextView.text = "perps.db reset succeeded"
             } catch {
-                outputTextView.text.append("\(error)\n")
+                self?.outputTextView.text = "\(error)"
             }
         }
-        outputTextView.text.append("\(deletedCount) files deleted")
     }
     
     @IBAction func run(_ sender: Any) {
@@ -73,20 +82,9 @@ final class DatabaseDiagnosticViewController: UIViewController {
         runButton.setTitle("Executing", for: .normal)
         pasteButton.isEnabled = false
         let sql = inputTextView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let database: MixinServices.Database
-        database = switch Database(rawValue: databaseSwitcher.selectedSegmentIndex)! {
-        case .signal:
-            SignalDatabase.current
-        case .user:
-            UserDatabase.current
-        case .task:
-            TaskDatabase.current
-        case .web3:
-            Web3Database.current
-        case .perps:
-            PerpsDatabase.current
-        }
+        let selectedDatabase = Database(rawValue: databaseSwitcher.selectedSegmentIndex)!
         
+        @Sendable
         func execute(_ db: GRDB.Database) throws -> String {
             let startTime = CACurrentMediaTime()
             var rows: [String] = []
@@ -98,31 +96,42 @@ final class DatabaseDiagnosticViewController: UIViewController {
             return "\(rows.count) rows in \(endTime - startTime)s\n\n" + rows.joined(separator: "\n")
         }
         
-        queue.async {
+        Task {
+            defer {
+                runButton.isEnabled = true
+                runButton.setTitle("Run", for: .normal)
+                pasteButton.isEnabled = true
+            }
 #if !DEBUG
             let prefix = sql.prefix(6).uppercased()
             guard prefix == "SELECT" || prefix == "EXPLAI" else {
-                DispatchQueue.main.sync {
-                    self.outputTextView.text = "Only queries are supported"
-                }
+                outputTextView.text = "Only queries are supported"
                 return
             }
 #endif
-            let output: String
             do {
+                let output: String
+                switch selectedDatabase {
+                case .web3:
 #if DEBUG
-                output = try database.writeAndReturnError(execute(_:))
+                    output = try await session.web3Store.write(execute(_:))
 #else
-                output = try database.read(execute(_:))
+                    output = try await session.web3Store.read(execute(_:))
 #endif
+                case .perps:
+#if DEBUG
+                    output = try await session.perpsStore.write(execute(_:))
+#else
+                    output = try await session.perpsStore.read(execute(_:))
+#endif
+                case .signal, .user, .task:
+                    let database: MixinClient.DiagnosticDatabase = selectedDatabase == .signal
+                        ? .signal : (selectedDatabase == .task ? .staging : .user)
+                    output = try await session.client.diagnose(database, operation: execute(_:))
+                }
+                outputTextView.text = output
             } catch {
-                output = "\(error)"
-            }
-            DispatchQueue.main.sync {
-                self.runButton.isEnabled = true
-                self.runButton.setTitle("Run", for: .normal)
-                self.pasteButton.isEnabled = true
-                self.outputTextView.text = output
+                outputTextView.text = error.localizedDescription
             }
         }
     }

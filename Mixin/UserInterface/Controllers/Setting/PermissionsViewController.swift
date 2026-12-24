@@ -1,8 +1,10 @@
 import UIKit
 import WebKit
-import MixinServices
+import MixinClient
 
 final class PermissionsViewController: UIViewController {
+    
+    private let session: SignedInSession
     
     static let authorizationRevokedNotification = Notification.Name("one.mixin.messenger.PermissionsViewController.authorizationRevoked")
     static let appIdUserInfoKey = "aid"
@@ -16,12 +18,22 @@ final class PermissionsViewController: UIViewController {
     private let footerReuseId = "footer"
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     
-    private var dataSource: DataSource?
+    private let dataSource: DataSource
     
     private var isDataLoaded = false
     private var app: App?
     private var scopes = [AuthorizationScope]()
     private var dateDescription: String?
+    
+    init(session: SignedInSession, dataSource: DataSource) {
+        self.dataSource = dataSource
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -49,12 +61,9 @@ final class PermissionsViewController: UIViewController {
         case .app(let id):
             let hud = Hud()
             hud.show(style: .busy, text: "")
-            AuthorizeAPI.authorizations(appId: id) { [weak self] result in
-                guard let self = self else {
-                    return
-                }
-                switch result {
-                case let .success(responses):
+            Task {
+                do {
+                    let responses = try await session.client.http.authorizations(appID: id)
                     if let response = responses.first {
                         self.reloadData(response: response)
                         hud.hide()
@@ -62,35 +71,26 @@ final class PermissionsViewController: UIViewController {
                         hud.set(style: .error, text: R.string.localizable.no_authorizations())
                         hud.scheduleAutoHidden()
                     }
-                case let .failure(error):
+                } catch {
                     hud.set(style: .error, text: error.localizedDescription)
                     hud.scheduleAutoHidden()
                 }
             }
         case .response(let authorization):
             reloadData(response: authorization)
-        case .none:
-            assertionFailure("No data source")
         }
-    }
-    
-    class func instance(dataSource: DataSource) -> UIViewController {
-        let vc = PermissionsViewController()
-        vc.dataSource = dataSource
-        return vc
     }
     
     @objc private func presentProfile(_ sender: Any) {
-        guard let app = app else {
+        guard let id = app?.appId else {
             return
         }
-        DispatchQueue.global().async { [weak self] in
-            guard let user = UserDAO.shared.appUsers(appIDs: [app.appId]).first else {
-                return
-            }
-            DispatchQueue.main.async {
-                let vc = UserProfileViewController(user: user)
-                self?.present(vc, animated: true, completion: nil)
+        Task {
+            do {
+                let user = try await session.client.localOrRemoteUser(id: id)
+                present(UserProfileViewController(session: session, user: user), animated: true)
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }
@@ -124,9 +124,9 @@ final class PermissionsViewController: UIViewController {
         let alert = UIAlertController(title: R.string.localizable.setting_revoke_confirmation(app.name), message: nil, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         alert.addAction(UIAlertAction(title: R.string.localizable.confirm(), style: .destructive, handler: { (action) in
-            AuthorizeAPI.cancel(clientId: app.appId) { [weak self](result) in
-                switch result {
-                case .success:
+            Task { [weak self, client = self.session.client] in
+                do {
+                    try await client.http.revokeAuthorization(appID: app.appId)
                     NotificationCenter.default.post(name: Self.authorizationRevokedNotification,
                                                     object: self,
                                                     userInfo: [Self.appIdUserInfoKey: app.appId])
@@ -140,7 +140,7 @@ final class PermissionsViewController: UIViewController {
                         }
                     }
                     self?.navigationController?.popViewController(animated: true)
-                case let .failure(error):
+                } catch {
                     showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }

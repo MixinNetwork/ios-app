@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class MembershipOrderViewController: UIViewController {
     
@@ -11,7 +11,10 @@ final class MembershipOrderViewController: UIViewController {
     private var rewards: MembershipOrder.StarRepresentation?
     private var rows: [Row] = []
     
-    init(order: MembershipOrder) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, order: MembershipOrder) {
+        self.session = session
         self.order = order
         self.rewards = order.subscriptionRewards
         super.init(nibName: nil, bundle: nil)
@@ -53,14 +56,14 @@ final class MembershipOrderViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadOrder),
-            name: MembershipOrderDAO.didUpdateNotification,
-            object: nil
+            name: MixinClient.membershipOrdersDidChange,
+            object: session.client
         )
         reloadData(order: order)
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: nil)
+        CustomerServiceViewController.invoke(session: session, reportingTags: nil)
     }
     
 }
@@ -145,7 +148,7 @@ extension MembershipOrderViewController: UITableViewDelegate {
 extension MembershipOrderViewController: MembershipOrderStatusCell.Delegate {
     
     func membershipOrderStatusCellWantsToCancel(_ cell: MembershipOrderStatusCell) {
-        let confirmation = CancelPendingMembershipOrderViewController(order: order)
+        let confirmation = CancelPendingMembershipOrderViewController(session: session, order: order)
         present(confirmation, animated: true)
     }
     
@@ -174,19 +177,13 @@ extension MembershipOrderViewController {
     }
     
     @objc private func reloadOrder() {
-        let id = order.orderID.uuidString.lowercased()
-        DispatchQueue.global().async { [weak self] in
-            guard let order = MembershipOrderDAO.shared.order(id: id) else {
+        Task {
+            guard let order = try? await session.client.membershipOrder(id: order.orderID) else {
                 return
             }
-            DispatchQueue.main.async {
-                guard let self else {
-                    return
-                }
-                self.order = order
-                self.rewards = order.subscriptionRewards
-                self.reloadData(order: order)
-            }
+            self.order = order
+            rewards = order.subscriptionRewards
+            reloadData(order: order)
         }
     }
     

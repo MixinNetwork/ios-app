@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DepositViewController: UIViewController {
     
@@ -22,13 +22,13 @@ final class DepositViewController: UIViewController {
     private var dataSource: DepositDataSource
     private var viewModel: DepositViewModel?
     
-    convenience init(token: MixinTokenItem, switchingBetweenNetworks: Bool) {
-        let dataSource = MixinDepositDataSource(token: token)
+    convenience init(session: SignedInSession, token: MixinTokenItem, switchingBetweenNetworks: Bool) {
+        let dataSource = MixinDepositDataSource(session: session, token: token)
         self.init(dataSource: dataSource, switchingBetweenNetworks: switchingBetweenNetworks)
     }
     
-    convenience init(wallet: Web3Wallet, token: Web3TokenItem, switchingBetweenNetworks: Bool) {
-        let dataSource = Web3DepositDataSource(wallet: wallet, token: token)
+    convenience init(session: SignedInSession, wallet: Web3Wallet, token: Web3TokenItem, switchingBetweenNetworks: Bool) {
+        let dataSource = Web3DepositDataSource(session: session, wallet: wallet, token: token)
         self.init(dataSource: dataSource, switchingBetweenNetworks: switchingBetweenNetworks)
     }
     
@@ -47,7 +47,7 @@ final class DepositViewController: UIViewController {
     }
     
     deinit {
-        reporter.report(event: .receiveEnd)
+        EventReporting.report(event: .receiveEnd)
     }
     
     override func viewDidLoad() {
@@ -171,7 +171,7 @@ final class DepositViewController: UIViewController {
     }
     
     @objc private func contactSupport(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: nil)
+        CustomerServiceViewController.invoke(session: dataSource.session, reportingTags: nil)
     }
     
     private func updateCollectionViewBottomInset() {
@@ -375,6 +375,7 @@ extension DepositViewController: DepositEntryActionDelegate {
                 return
             }
             let inputAmount = DepositInputAmountViewController(
+                session: dataSource.session,
                 link: link,
                 token: viewModel.token
             )

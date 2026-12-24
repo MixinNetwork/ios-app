@@ -1,14 +1,16 @@
 import UIKit
-import SafariServices
-import MixinServices
+import MixinClient
 
 class LoginVerificationCodeViewController: VerificationCodeViewController, LoginAccountHandler {
     
+    let client: OnboardingClient
+    
     var context: MobileNumberLoginContext
     
-    private lazy var captcha = Captcha(viewController: self)
+    private lazy var captcha = Captcha(viewController: self, logger: client.logs.login)
     
     init(context: MobileNumberLoginContext) {
+        self.client = context.client
         self.context = context
         super.init()
     }
@@ -37,88 +39,102 @@ class LoginVerificationCodeViewController: VerificationCodeViewController, Login
     }
     
     override func requestVerificationCode(captchaToken token: CaptchaToken?) {
-        Logger.login.info(category: "LoginVerificationCode", message: "Request code")
-        AccountAPI.sessionVerifications(
-            phoneNumber: context.phoneNumber,
-            captchaToken: token
-        ) { [weak self] (result) in
-            guard let self else {
-                return
-            }
-            switch result {
-            case let .success(verification):
-                self.context.verificationID = verification.id
-                self.context.hasEmergencyContact = verification.hasEmergencyContact
-                self.resendButton.isBusy = false
-                self.resendButton.beginCountDown(self.resendInterval)
-            case let .failure(.response(error)) where .requiresCaptcha ~= error:
-                Logger.login.info(category: "LoginVerificationCode", message: "captcha")
-                self.captcha.validate(errorDescription: error.description) { [weak self] (result) in
+        let logger = client.logs.login
+        logger.info(category: "LoginVerificationCode", message: "Request code")
+        let phoneNumber = context.phoneNumber
+        let parameters = token?.asVerificationParameters()
+        Task { [weak self, client] in
+            do {
+                let verification = try await client.http.verifications(
+                    phoneNumber: phoneNumber,
+                    captchaParameters: parameters,
+                )
+                guard let self else {
+                    return
+                }
+                context.verificationID = verification.id
+                context.hasEmergencyContact = verification.hasEmergencyContact
+                resendButton.isBusy = false
+                resendButton.beginCountDown(resendInterval)
+            } catch let HTTPClient.HTTPClientError.response(error) where error == .requiresCaptcha {
+                logger.info(category: "LoginVerificationCode", message: "captcha")
+                self?.captcha.validate(errorDescription: error.description) { [weak self] result in
                     switch result {
                     case .success(let token):
                         self?.requestVerificationCode(captchaToken: token)
-                    default:
+                    case .cancel, .timedOut:
                         self?.resendButton.isBusy = false
                     }
                 }
-            case let .failure(error):
-                Logger.login.error(category: "LoginVerificationCode", message: "Failed: \(error)")
-                reporter.report(event: .errorSessionVerifications, tags: ["source": "login"])
-                if error.worthReporting {
-                    reporter.report(error: error)
+            } catch {
+                logger.error(category: "LoginVerificationCode", message: "Failed: \(error)")
+                self?.resendButton.isBusy = false
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
                 }
-                self.alert(error.localizedDescription)
-                self.resendButton.isBusy = false
+                EventReporting.report(event: .errorSessionVerifications, tags: ["source": "login"])
+                self?.alert(error.localizedDescription)
             }
         }
     }
     
-    override func handleVerificationCodeError(_ error: MixinAPIError) {
-        Logger.login.error(category: "LoginVerificationCode", message: "\(error)")
-        super.handleVerificationCodeError(error)
-    }
-    
-    func login() {
-        isBusy = true
-        SignalProtocol.shared.initSignal()
-        let code = verificationCodeField.text
-        let registrationID = Int(SignalProtocol.shared.getRegistrationId())
-        do {
-            let sessionKey = try Ed25519PrivateKey()
-            login(code: code, registrationId: registrationID, sessionKey: sessionKey)
-        } catch {
-            Logger.login.error(category: "LoginVerificationCode", message: "\(error)")
-            alert(error.localizedDescription)
-        }
-    }
-    
-    func login(code: String, registrationId: Int, sessionKey: Ed25519PrivateKey) {
-        Logger.login.info(category: "LoginVerificationCode", message: "Login")
-        let sessionSecret = sessionKey.publicKey.rawRepresentation.base64EncodedString()
-        AccountAPI.login(
-            verificationId: context.verificationID,
+    func verify(
+        code: String,
+        registrationID: Int,
+        sessionPublicKey: Ed25519PublicKey,
+    ) async throws -> Account {
+        let id = context.verificationID
+        let account = try await client.http.verifications(
+            verificationID: id,
             code: code,
-            registrationID: registrationId,
-            sessionSecret: sessionSecret
-        ) { [weak self] (result) in
-            guard let self else {
-                return
-            }
-            switch result {
-            case let .success(account):
-                if account.hasEmptyName {
-                    reporter.report(event: .signUpAccountCreated)
+            registrationID: registrationID,
+            sessionPublicKey: sessionPublicKey,
+        )
+        if account.hasEmptyName {
+            EventReporting.report(event: .signUpAccountCreated)
+        }
+        return account
+    }
+    
+    private func login() {
+        guard !isBusy, !resendButton.isBusy else {
+            return
+        }
+        isBusy = true
+        let logger = client.logs.login
+        logger.info(category: "LoginVerificationCode", message: "Login")
+        resendButton.isUserInteractionEnabled = false
+        let code = verificationCodeField.text
+        Task {
+            do {
+                let sessionKey = try Ed25519PrivateKey()
+                let registrationID = try await client.initializeSignalIdentity()
+                let account = try await verify(
+                    code: code,
+                    registrationID: Int(registrationID),
+                    sessionPublicKey: sessionKey.publicKey,
+                )
+                guard navigationController?.topViewController === self else {
+                    return
                 }
-                let error = self.login(
+                try await completeLogin(
                     account: account,
                     intent: .signIn(.mobileNumber),
                     sessionKey: sessionKey,
+                    entropy: nil,
                 )
-                if let error {
-                    self.handleVerificationCodeError(error)
+            } catch {
+                logger.error(category: "LoginVerificationCode", message: "Login failed: \(error)")
+                isBusy = false
+                resendButton.isUserInteractionEnabled = true
+                switch error {
+                case let HTTPClient.HTTPClientError.response(response) where response == .invalidPhoneVerificationCode:
+                    verificationCodeField.clear()
+                    verificationCodeField.showError()
+                    alert(R.string.localizable.the_code_is_incorrect())
+                default:
+                    alert(error.localizedDescription)
                 }
-            case let .failure(error):
-                self.handleVerificationCodeError(error)
             }
         }
     }

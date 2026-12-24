@@ -1,6 +1,6 @@
 import UIKit
+import MixinClient
 import SafariServices
-import MixinServices
 
 final class WalletIntroductionCell: UICollectionViewCell {
     
@@ -12,6 +12,7 @@ final class WalletIntroductionCell: UICollectionViewCell {
     }
     
     protocol Delegate: AnyObject {
+        var session: SignedInSession { get }
         func walletIntroductionCell(_ cell: WalletIntroductionCell, requestToLearnMore url: URL)
     }
     
@@ -72,18 +73,26 @@ final class WalletIntroductionCell: UICollectionViewCell {
     }
     
     @IBAction func close(_ sender: Any) {
+        guard let session = delegate?.session else {
+            return
+        }
         switch content {
         case .privacy:
-            AppGroupUserDefaults.Wallet.hasViewedPrivacyWalletIntroduction = true
+            session.client.userDefaults.wallet[.hasViewedPrivacyWalletIntroduction] = true
         case .classic:
-            AppGroupUserDefaults.Wallet.hasViewedClassicWalletIntroduction = true
+            session.client.userDefaults.wallet[.hasViewedClassicWalletIntroduction] = true
         case .safe:
-            AppGroupUserDefaults.Wallet.hasViewedSafeWalletIntroduction = true
+            session.client.userDefaults.wallet[.hasViewedSafeWalletIntroduction] = true
         case .importedWalletSafety:
-            BadgeManager.shared.setHasViewed(identifier: .freeTransfer)
+            session.badges.markViewed(.freeTransfer)
+            return
         case .none:
-            break
+            return
         }
+        NotificationCenter.default.post(
+            name: AppGroupUserDefaults.Wallet.didChangeWalletIntroductionNotification,
+            object: session.client,
+        )
     }
     
     @IBAction func learnMore(_ sender: Any) {

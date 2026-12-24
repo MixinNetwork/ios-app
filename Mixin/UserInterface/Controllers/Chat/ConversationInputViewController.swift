@@ -1,6 +1,6 @@
 import UIKit
 import PhotosUI
-import MixinServices
+import MixinClient
 import QuickLook
 
 protocol ConversationInputInteractiveResizableViewController {
@@ -50,8 +50,15 @@ final class ConversationInputViewController: UIViewController {
     let minimumBottomSpacing: CGFloat = if #available(iOS 26, *) { 10 } else { 0 }
     
     lazy var extensionViewController = R.storyboard.chat.extension()!
-    lazy var stickersViewController = R.storyboard.chat.stickerInput()!
-    lazy var audioViewController = R.storyboard.chat.audioInput()!
+    lazy var stickersViewController = StickerInputViewController.instance(
+        stickerStore: conversationViewController.session.stickers,
+    )
+    lazy var audioViewController: AudioInputViewController = {
+        let controller = R.storyboard.chat.audioInput()!
+        controller.logger = composer.client.logs.general
+        controller.callService = conversationViewController.session.calls
+        return controller
+    }()
     
     var detectsMentionToken = false
     
@@ -126,6 +133,7 @@ final class ConversationInputViewController: UIViewController {
     // By changing selection inside textViewDidChangeSelection
     // [textView selectedRange:] triggers another delegate call immediately
     // Resolve the recursion with this flag
+    private var messageFonts: MessageFontSet!
     private var isManipulatingSelection = false
     
     private weak var inputBarEffectView: UIVisualEffectView?
@@ -184,9 +192,21 @@ final class ConversationInputViewController: UIViewController {
         NotificationCenter.default.removeObserver(self)
     }
     
+    static func instance(messageFonts: MessageFontSet) -> ConversationInputViewController {
+        let controller = R.storyboard.chat.input()!
+        controller.messageFonts = messageFonts
+        return controller
+    }
+    
     // MARK: - Life cycle
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(messageFontsDidChange),
+            name: MessageFontSet.didChange,
+            object: messageFonts,
+        )
         textView.imagePasteDelegate = self
         updateTextViewFonts()
         lastSelectedRange = textView.selectedRange
@@ -196,7 +216,6 @@ final class ConversationInputViewController: UIViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChangeFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(saveDraft), name: UIApplication.willTerminateNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(participantDidChange(_:)), name: ParticipantDAO.participantDidChangeNotification, object: nil)
         if #available(iOS 26, *) {
             view.backgroundColor = .clear
             inputBarView.backgroundColor = .clear
@@ -241,7 +260,7 @@ final class ConversationInputViewController: UIViewController {
         }
         lastSafeAreaInsetsBottom = bottomSafeAreaInset
         setPreferredContentHeight(minimizedHeight, animated: false)
-        if let draft = AppGroupUserDefaults.User.conversationDraft[composer.conversationId], !draft.isEmpty {
+        if let draft = composer.client.userDefaults.user[.conversationDraft][composer.conversationId], !draft.isEmpty {
             UIView.performWithoutAnimation {
                 layoutForTextViewIsEmpty(false, animated: false)
                 textView.text = draft
@@ -325,13 +344,10 @@ final class ConversationInputViewController: UIViewController {
         }
     }
     
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateTextViewFonts()
-            textView.layoutManager.ensureLayout(for: textView.textContainer)
-            layoutTextView()
-        }
+    @objc private func messageFontsDidChange() {
+        updateTextViewFonts()
+        textView.layoutManager.ensureLayout(for: textView.textContainer)
+        layoutTextView()
     }
     
     // MARK: - Actions
@@ -340,11 +356,15 @@ final class ConversationInputViewController: UIViewController {
             return
         }
         unblockButton.isBusy = true
-        UserAPI.unblockUser(userId: user.userId) { (result) in
-            switch result {
-            case .success(let userResponse):
-                UserDAO.shared.updateUsers(users: [userResponse])
-            case let .failure(error):
+        Task { [weak self, client = composer.client] in
+            defer {
+                self?.unblockButton.isBusy = false
+            }
+            do {
+                if let item = try await client.changeRelationship(id: user.userId, fullName: nil, action: .unblock) {
+                    self?.conversationViewController.apply(item)
+                }
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
@@ -356,16 +376,21 @@ final class ConversationInputViewController: UIViewController {
         }
         deleteConversationButton.isBusy = true
         let conversationId = composer.conversationId
-
+        
         let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: { (_) in
             self.deleteConversationButton.isBusy = false
         }))
         alert.addAction(UIAlertAction(title: R.string.localizable.delete_chat(), style: .destructive, handler: { (_) in
-            DispatchQueue.global().async { [weak self] in
-                ConversationDAO.shared.deleteChat(conversationId: conversationId)
-                DispatchQueue.main.async {
+            Task { [weak self, client = self.composer.client] in
+                do {
+                    try await client.withMessaging { engine in
+                        try await engine.deleteChat(conversationID: conversationId)
+                    }
                     self?.navigationController?.popToRootViewController(animated: true)
+                } catch {
+                    self?.deleteConversationButton.isBusy = false
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
         }))
@@ -404,7 +429,7 @@ final class ConversationInputViewController: UIViewController {
             return
         }
         dismiss()
-        let verified = UserDAO.shared.isVerified(userID: app.appId)
+        let verified = composer.ownerUser?.isVerified ?? false
         conversationViewController.openOpponentApp(app, verified: verified)
     }
     
@@ -438,17 +463,7 @@ final class ConversationInputViewController: UIViewController {
         extensionViewController.loadViewIfNeeded()
         if composer.isGroup {
             let conversationId = composer.conversationId
-            composer.queue.async {
-                let apps = AppDAO.shared.getConversationBots(conversationId: conversationId)
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self else {
-                        return
-                    }
-                    self.extensionViewController.apps = apps.map { ($0, nil) }
-                    self.reloadFixedExtensions()
-                    self.textView.placeholder = R.string.localizable.end_to_end_encryption()
-                }
-            }
+            loadBots(conversationID: conversationId)
         } else if let ownerUser = composer.ownerUser {
             composer.loadOpponentApp(userId: ownerUser.userId) { [weak self] app in
                 guard let self = self else {
@@ -456,7 +471,11 @@ final class ConversationInputViewController: UIViewController {
                 }
                 let isEncrypted: Bool
                 if let app = app {
-                    AppGroupUserDefaults.User.insertRecentlyUsedAppId(id: app.appId)
+                    self.composer.client.userDefaults.user.modify(.recentlyUsedAppIDs) { ids in
+                        ids.removeAll { $0 == app.appId }
+                        ids.insert(app.appId, at: 0)
+                        ids = Array(ids.prefix(12))
+                    }
                     isEncrypted = app.capabilities?.contains("ENCRYPTED") ?? false
                 } else {
                     isEncrypted = true
@@ -477,7 +496,7 @@ final class ConversationInputViewController: UIViewController {
     }
     
     func update(opponentUser user: UserItem) {
-        let isBlocked = user.relationship == Relationship.BLOCKING.rawValue
+        let isBlocked = user.relationship == "BLOCKING"
         unblockButton.isHidden = !isBlocked
         if !isBlocked && unblockButton.isBusy {
             unblockButton.isBusy = false
@@ -547,12 +566,22 @@ final class ConversationInputViewController: UIViewController {
     }
     
     func sendAudio(url: URL, metadata: AudioMetadata) {
-        composer.sendMessage(type: .SIGNAL_AUDIO, quote: quote?.message, value: (url, metadata))
+        composer.sendMessage(
+            type: .signalAudio,
+            quote: quote?.message,
+            value: (url, metadata),
+            silentNotification: false,
+        )
         quote = nil
     }
     
     func sendFile(url: URL) {
-        composer.sendMessage(type: .SIGNAL_DATA, quote: quote?.message, value: url)
+        composer.sendMessage(
+            type: .signalData,
+            quote: quote?.message,
+            value: url,
+            silentNotification: false,
+        )
         quote = nil
     }
     
@@ -567,50 +596,14 @@ final class ConversationInputViewController: UIViewController {
     }
     
     func sendContact(userIds: [String], completion: @escaping () -> Void) {
-        let conversationId = composer.conversationId
-        let ownerUser = composer.ownerUser
-        let app = composer.opponentApp
-        let isGroup = composer.isGroup
-        let expireIn = composer.expireIn
-        var quoteMessageId = quote?.message.messageId
+        composer.sendContacts(userIds, quoteID: quote?.message.messageId, completion: completion)
         quote = nil
-        DispatchQueue.global().async {
-            for userId in userIds {
-                var message = Message.createMessage(category: MessageCategory.SIGNAL_CONTACT.rawValue,
-                                                    conversationId: conversationId,
-                                                    userId: myUserId)
-                message.sharedUserId = userId
-                if let id = quoteMessageId {
-                    // Apply quoted message to first message only
-                    message.quoteMessageId = id
-                    quoteMessageId = nil
-                }
-                let transferData = TransferContactData(userId: userId)
-                message.content = try! JSONEncoder().encode(transferData).base64EncodedString()
-                SendMessageService.shared.sendMessage(message: message,
-                                                      ownerUser: ownerUser,
-                                                      opponentApp: app,
-                                                      isGroupMessage: isGroup,
-                                                      expireIn: expireIn)
-            }
-            DispatchQueue.main.async(execute: completion)
-        }
     }
     
     func send(location: Location) throws {
-        let quoteMessageId = quote?.message.messageId
+        let data = try JSONEncoder().encode(location)
+        composer.sendLocation(String(decoding: data, as: UTF8.self), quoteID: quote?.message.messageId)
         quote = nil
-        var message = Message.createMessage(category: MessageCategory.SIGNAL_LOCATION.rawValue,
-                                            conversationId: composer.conversationId,
-                                            userId: myUserId)
-        let jsonData = try JSONEncoder().encode(location)
-        message.content = String(data: jsonData, encoding: .utf8)
-        message.quoteMessageId = quoteMessageId
-        SendMessageService.shared.sendMessage(message: message,
-                                              ownerUser: composer.ownerUser,
-                                              opponentApp: composer.opponentApp,
-                                              isGroupMessage: composer.isGroup,
-                                              expireIn: composer.expireIn)
     }
     
 }
@@ -682,24 +675,18 @@ extension ConversationInputViewController {
         guard parent != nil else {
             return
         }
-        AppGroupUserDefaults.User.conversationDraft[composer.conversationId] = trimmedMessageDraft
+        composer.client.userDefaults.user.modify(.conversationDraft) { $0[composer.conversationId] = trimmedMessageDraft }
     }
     
-    @objc private func participantDidChange(_ notification: Notification) {
-        guard parent != nil else {
-            return
-        }
-        guard let conversationId = notification.userInfo?[ParticipantDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard composer.isGroup, composer.conversationId == conversationId else {
-            return
-        }
-        DispatchQueue.global().async { [weak self] in
-            let apps = AppDAO.shared.getConversationBots(conversationId: conversationId)
-            DispatchQueue.main.sync {
-                self?.extensionViewController.apps = apps.map { ($0, nil) }
+    func loadBots(conversationID: String) {
+        Task { [weak self, client = composer.client] in
+            guard let apps = try? await client.apps.fetchBots(conversationID: conversationID),
+                  let self, parent != nil else {
+                return
             }
+            extensionViewController.apps = apps.filter { $0.capabilities?.contains("GROUP") == true }.map { ($0, nil) }
+            reloadFixedExtensions()
+            textView.placeholder = R.string.localizable.end_to_end_encryption()
         }
     }
     
@@ -1050,7 +1037,7 @@ extension ConversationInputViewController {
     private func reloadFixedExtensions() {
         if !composer.isGroup, let ownerUser = composer.ownerUser, !ownerUser.isBot {
             extensionViewController.fixedExtensions = [.transfer, .call, .camera, .file, .contact, .location]
-        } else if let app = composer.opponentApp, app.creatorId == myUserId {
+        } else if let app = composer.opponentApp, app.creatorId == composer.client.userID {
             extensionViewController.fixedExtensions = [.transfer, .camera, .file, .contact, .location]
         } else if composer.isGroup {
             extensionViewController.fixedExtensions = [.camera, .groupCall, .file, .contact, .location]
@@ -1090,40 +1077,32 @@ extension ConversationInputViewController {
     }
     
     private func loadFavoriteApps(ownerUser: UserItem) {
-        guard let account = LoginManager.shared.account else {
-            return
-        }
-        
-        let myUserItem = UserItem.createUser(from: account)
-        let ownerId = ownerUser.userId
-        
-        func loadApps() {
-            let myFavoriteApps = FavoriteAppsDAO.shared.favoriteAppsOfUser(withId: myUserId)
-            let myFavoriteAppIds = Set(myFavoriteApps.map({ $0.appId }))
-            let ownerFavoriteApps = FavoriteAppsDAO.shared.favoriteAppsOfUser(withId: ownerUser.userId)
-                .filter({ !myFavoriteAppIds.contains($0.appId) })
-            let apps: [(app: App, user: UserItem?)] = myFavoriteApps.map({ ($0, myUserItem) }) + ownerFavoriteApps.map({ ($0, ownerUser) })
-            DispatchQueue.main.async { [weak self] in
-                self?.extensionViewController.apps = apps
-            }
-        }
-        
-        DispatchQueue.global().async(execute: loadApps)
-        UserAPI.getFavoriteApps(ofUserWith: ownerId) { (result) in
-            guard case let .success(favApps) = result else {
-                return
-            }
-            DispatchQueue.global().async {
-                FavoriteAppsDAO.shared.updateFavoriteApps(favApps, forUserWith: ownerId)
-                let appUserIds = favApps.map({ $0.appId })
-                UserAPI.showUsers(userIds: appUserIds) { (result) in
-                    guard case let .success(users) = result else {
-                        return
-                    }
-                    UserDAO.shared.updateUsers(users: users)
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 1, execute: loadApps)
+        let client = composer.client
+        let ownerID = ownerUser.userId
+        client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [weak self] in
+            let me = try await client.users.fetchItem(id: client.userID)
+            @MainActor func loadApps() async throws {
+                let (mine, theirs) = try await client.readChat { db in
+                    try (
+                        db.favoriteApps(App.self, userID: client.userID),
+                        db.favoriteApps(App.self, userID: ownerID),
+                    )
                 }
+                let ids = Set(mine.map(\.appId))
+                let others = theirs.filter { !ids.contains($0.appId) }
+                self?.extensionViewController.apps = mine.map { ($0, me) } + others.map { ($0, ownerUser) }
             }
+            try await loadApps()
+            let favorites = try await client.http.favoriteApps(userID: ownerID)
+            try await client.users.replaceFavoriteApps(
+                userID: ownerID,
+                apps: favorites.map { ($0.appID, $0.createdAt ?? "") },
+            )
+            if !favorites.isEmpty {
+                let users = try await client.http.fetchUsers(ids: favorites.map(\.appID))
+                try await client.users.upsertProfiles(users)
+            }
+            try await loadApps()
         }
     }
     
@@ -1233,7 +1212,12 @@ extension ConversationInputViewController {
         if let quote = quote {
             audioViewController.cancelIfRecording()
             UIView.performWithoutAnimation {
-                quotePreviewView.render(message: quote.message, contentImageThumbnail: quote.thumbnail)
+                quotePreviewView.render(
+                    message: quote.message,
+                    contentImageThumbnail: quote.thumbnail,
+                    attachments: composer.client.attachments,
+                    fonts: messageFonts.current,
+                )
                 quotePreviewView.layoutIfNeeded()
             }
             if oldValue == nil {
@@ -1281,10 +1265,12 @@ extension ConversationInputViewController {
         guard !trimmedMessageDraft.isEmpty else {
             return
         }
-        composer.sendMessage(type: .SIGNAL_TEXT,
-                             quote: quote?.message,
-                             value: trimmedMessageDraft,
-                             silentNotification: silentNotification)
+        composer.sendMessage(
+            type: .signalText,
+            quote: quote?.message,
+            value: trimmedMessageDraft,
+            silentNotification: silentNotification,
+        )
         mentionRanges.removeAll()
         textView.text = ""
         textViewDidChange(textView)
@@ -1292,8 +1278,10 @@ extension ConversationInputViewController {
     }
     
     private func updateTextViewFonts() {
-        textView.font = MessageFontSet.normalContent.scaled
-        textView.placeholderLabel.font = MessageFontSet.inputPlaceholder.scaled
+        let fonts = messageFonts.current
+        quotePreviewView.updateFonts(fonts)
+        textView.font = fonts.normalContent
+        textView.placeholderLabel.font = fonts.inputPlaceholder
         typingAttributes[.font] = textView.font
     }
     

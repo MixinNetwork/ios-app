@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinReporting
+import MixinClient
 
 final class TIPActionViewController: UIViewController {
     
@@ -57,6 +58,8 @@ final class TIPActionViewController: UIViewController {
     @IBOutlet weak var activityIndicatorView: ActivityIndicatorView!
     @IBOutlet weak var progressLabel: UILabel!
     
+    private let session: SignedInSession
+    private let logger: MixinLogger
     private let action: Action
     
     private var errorContext: ErrorContext?
@@ -65,7 +68,9 @@ final class TIPActionViewController: UIViewController {
         navigationController as? TIPNavigationController
     }
     
-    init(action: Action) {
+    init(session: SignedInSession, action: Action) {
+        self.session = session
+        logger = session.client.logs.tip
         self.action = action
         let nib = R.nib.tipActionView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -105,9 +110,7 @@ final class TIPActionViewController: UIViewController {
         )
         progressLabel.adjustsFontForContentSizeCategory = true
         
-        guard let accountCounterBefore = LoginManager.shared.account?.tipCounter else {
-            return
-        }
+        let tip = session.tip
         switch action {
         case let .create(pin):
             titleLabel.text = R.string.localizable.set_up_pin()
@@ -118,19 +121,20 @@ final class TIPActionViewController: UIViewController {
             }
 #endif
             Task {
+                let accountCounterBefore = await tip.client.account.tipCounter
                 do {
-                    _ = try await TIP.createTIPPriv(
+                    _ = try await tip.createTIPPriv(
                         pin: pin,
                         failedSigners: [],
                         legacyPIN: nil,
                         forRecover: false,
-                        progressHandler: showProgress
+                        progressHandler: { progress in
+                            self.showProgress(progress)
+                        },
                     )
-                    AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
-                    AppGroupUserDefaults.User.loginPINValidated = true
-                    await MainActor.run {
-                        finish(pin: pin)
-                    }
+                    tip.client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
+                    tip.client.userDefaults.user[.loginPINValidated] = true
+                    finish(pin: pin)
                 } catch {
                     await handle(
                         error: error,
@@ -148,34 +152,37 @@ final class TIPActionViewController: UIViewController {
             }
 #endif
             Task {
+                let accountCounterBefore = await tip.client.account.tipCounter
                 do {
                     switch old {
                     case let .legacy(old):
-                        try await TIP.createTIPPriv(
+                        try await tip.createTIPPriv(
                             pin: new,
                             failedSigners: [],
                             legacyPIN: old,
                             forRecover: false,
-                            progressHandler: showProgress
+                            progressHandler: { progress in
+                                self.showProgress(progress)
+                            },
                         )
                     case let .tip(old):
-                        try await TIP.updateTIPPriv(
+                        try await tip.updateTIPPriv(
                             oldPIN: old,
                             newPIN: new,
                             isCounterBalanced: true,
                             failedSigners: [],
-                            progressHandler: showProgress
+                            progressHandler: { progress in
+                                self.showProgress(progress)
+                            },
                         )
                     }
-                    if AppGroupUserDefaults.Wallet.payWithBiometricAuthentication {
+                    if tip.client.userDefaults.wallet[.payWithBiometricAuthentication] {
                         Keychain.shared.storePIN(pin: new)
                     }
-                    AppGroupUserDefaults.Wallet.periodicPinVerificationInterval = PeriodicPinVerificationInterval.min
-                    AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
-                    AppGroupUserDefaults.User.loginPINValidated = true
-                    await MainActor.run {
-                        finish(pin: new)
-                    }
+                    tip.client.userDefaults.wallet[.periodicPINVerificationInterval] = PeriodicPINVerificationInterval.min
+                    tip.client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
+                    tip.client.userDefaults.user[.loginPINValidated] = true
+                    finish(pin: new)
                 } catch {
                     await handle(
                         error: error,
@@ -193,19 +200,20 @@ final class TIPActionViewController: UIViewController {
             }
 #endif
             Task {
+                let accountCounterBefore = await tip.client.account.tipCounter
                 do {
-                    _ = try await TIP.createTIPPriv(
+                    _ = try await tip.createTIPPriv(
                         pin: pin,
                         failedSigners: [],
                         legacyPIN: pin,
                         forRecover: false,
-                        progressHandler: showProgress
+                        progressHandler: { progress in
+                            self.showProgress(progress)
+                        },
                     )
-                    AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
-                    AppGroupUserDefaults.User.loginPINValidated = true
-                    await MainActor.run {
-                        finish(pin: pin)
-                    }
+                    tip.client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
+                    tip.client.userDefaults.user[.loginPINValidated] = true
+                    finish(pin: pin)
                 } catch {
                     await handle(
                         error: error,
@@ -219,7 +227,7 @@ final class TIPActionViewController: UIViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        Logger.tip.info(category: "TIPAction", message: "View did appear with action: \(action.debugDescription)")
+        logger.info(category: "TIPAction", message: "View did appear with action: \(action.debugDescription)")
     }
     
     @IBAction func tryAgain(_ sender: Any) {
@@ -233,6 +241,7 @@ final class TIPActionViewController: UIViewController {
     
     @objc private func presentCustomerService(_ sender: Any) {
         CustomerServiceViewController.invoke(
+            session: session,
             presentLoginLogsOnLongPressingTitle: true,
             reportingTags: ["source": "tip_action"],
         )
@@ -240,7 +249,7 @@ final class TIPActionViewController: UIViewController {
     
     @MainActor
     private func finish(pin: String) {
-        Logger.tip.info(category: "TIPAction", message: "Finished successfully")
+        logger.info(category: "TIPAction", message: "Finished successfully")
         switch action {
         case .create:
             tipNavigationController?.finish(pin: pin)
@@ -261,8 +270,8 @@ final class TIPActionViewController: UIViewController {
         accountCounterBefore: UInt64,
     ) async {
         let reportingError = ReportingError(underlying: error, counter: accountCounterBefore)
-        reporter.report(error: reportingError)
-        Logger.tip.error(category: "TIPAction", message: "Failed with: \(error)")
+        ErrorReporting.report(error: reportingError)
+        logger.error(category: "TIPAction", message: "Failed with: \(error)")
         let context = ErrorContext(
             error: error,
             pin: pin,
@@ -273,39 +282,31 @@ final class TIPActionViewController: UIViewController {
     }
     
     private func handle(context: ErrorContext) async {
-        await MainActor.run {
-            showProgress(.connecting)
-        }
+        showProgress(.connecting)
         do {
-            if let context = try await TIP.checkCounter() {
-                await MainActor.run {
-                    let intro = TIPIntroViewController(context: context)
-                    navigationController?.setViewControllers([intro], animated: true)
-                }
+            let tip = session.tip
+            if let context = try await tip.checkCounter(with: nil, timeoutInterval: 15) {
+                let intro = TIPIntroViewController(session: session, context: context)
+                navigationController?.setViewControllers([intro], animated: true)
             } else {
-                guard let accountCounterAfter = LoginManager.shared.account?.tipCounter else {
-                    throw TIP.Error.noAccount
-                }
+                let accountCounterAfter = await tip.client.account.tipCounter
                 if accountCounterAfter == context.accountCounterBefore {
-                    Logger.tip.error(category: "TIPAction", message: "Nothing changed")
-                    await MainActor.run {
-                        let intro = TIPIntroViewController(
-                            action: action,
-                            changedNothingWith: context.error
-                        )
-                        navigationController?.setViewControllers([intro], animated: true)
-                    }
+                    logger.error(category: "TIPAction", message: "Nothing changed")
+                    let intro = TIPIntroViewController(
+                        session: session,
+                        action: action,
+                        changedNothingWith: context.error
+                    )
+                    navigationController?.setViewControllers([intro], animated: true)
                 } else {
-                    Logger.tip.warn(category: "TIPAction", message: "No interruption is detected")
-                    AppGroupUserDefaults.User.loginPINValidated = true
-                    Logger.tip.warn(category: "TIPAction", message: "Registration finished")
-                    await MainActor.run {
-                        finish(pin: context.pin)
-                    }
+                    logger.warning(category: "TIPAction", message: "No interruption is detected")
+                    tip.client.userDefaults.user[.loginPINValidated] = true
+                    logger.warning(category: "TIPAction", message: "Registration finished")
+                    finish(pin: context.pin)
                 }
             }
         } catch {
-            Logger.tip.error(category: "TIPAction", message: "Handle failed with: \(error)")
+            logger.error(category: "TIPAction", message: "Handle failed with: \(error)")
             navigationItem.rightBarButtonItem = .customerService(
                 target: self,
                 action: #selector(presentCustomerService(_:))
@@ -334,9 +335,7 @@ final class TIPActionViewController: UIViewController {
     
 #if DEBUG
     private func emulateProgress() {
-        DispatchQueue.main.async {
-            self.showProgress(.creating)
-        }
+        showProgress(.creating)
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
             self.showProgress(.connecting)
         }
@@ -372,7 +371,7 @@ final class TIPActionViewController: UIViewController {
                 }
                 
                 let context = TIP.InterruptionContext(action: action, situation: situation, accountTIPCounter: 2, maxNodeCounter: 2)
-                let intro = TIPIntroViewController(context: context)
+                let intro = TIPIntroViewController(session: self.session, context: context)
                 self.navigationController?.setViewControllers([intro], animated: true)
             } else {
                 self.finish(pin: "")

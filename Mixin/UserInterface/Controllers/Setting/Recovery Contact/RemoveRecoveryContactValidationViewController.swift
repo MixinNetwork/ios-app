@@ -1,13 +1,7 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class RemoveRecoveryContactValidationViewController: PINValidationViewController {
-    
-    convenience init() {
-        self.init(nib: R.nib.pinValidationView)
-        transitioningDelegate = presentationManager
-        modalPresentationStyle = .custom
-    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -15,15 +9,15 @@ class RemoveRecoveryContactValidationViewController: PINValidationViewController
     }
     
     override func validate(pin: String) {
-        EmergencyAPI.delete(pin: pin) { [weak self] (result) in
-            guard let weakSelf = self else {
-                return
-            }
-            weakSelf.loadingIndicator.stopAnimating()
-            switch result {
-            case .success(let account):
-                LoginManager.shared.setAccount(account)
-                reporter.updateUserProperties(.emergencyContact, account: account)
+        let client = session.client
+        Task {
+            do {
+                let account = try await session.tip.encrypt(pin: pin, body: .removeEmergencyContact()) { encryptedPIN, _ in
+                    try await client.http.removeEmergencyContact(encryptedPIN: encryptedPIN)
+                }
+                try await client.updateAccount(account)
+                loadingIndicator.stopAnimating()
+                EventReporting.updateRecoveryContact(account.hasEmergencyContact)
                 if let navigationController = UIApplication.shared.homeNavigationController {
                     var viewControllers = navigationController.viewControllers
                     if viewControllers.last is ViewRecoveryContactViewController {
@@ -31,9 +25,9 @@ class RemoveRecoveryContactValidationViewController: PINValidationViewController
                     }
                     navigationController.setViewControllers(viewControllers, animated: false)
                 }
-                weakSelf.dismiss(animated: true, completion: nil)
-            case .failure(let error):
-                weakSelf.handle(error: error)
+                dismiss(animated: true, completion: nil)
+            } catch {
+                await showFailure(error)
             }
         }
     }

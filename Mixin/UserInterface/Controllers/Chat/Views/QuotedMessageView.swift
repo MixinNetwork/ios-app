@@ -82,7 +82,7 @@ class QuotedMessageView: UIView {
             case let .liveCover(url), let .purgableSticker(url):
                 imageView.sd_setImage(with: url, placeholderImage: nil, options: .decodeFirstFrameOnly)
             case let .persistentSticker(url):
-                imageView.sd_setImage(with: url, placeholderImage: nil, options: .decodeFirstFrameOnly, context: persistentStickerContext)
+                imageView.sd_setImage(with: url, placeholderImage: nil, options: .decodeFirstFrameOnly, context: [.customManager: StickerStore.manager])
             case let .user(url, userId, name):
                 avatarImageView.setImage(with: url, userId: userId, name: name)
             case let .thumbnail(thumbnail):

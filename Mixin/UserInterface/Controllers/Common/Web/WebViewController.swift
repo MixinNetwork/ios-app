@@ -185,7 +185,7 @@ class WebViewController: UIViewController {
                     title: R.string.localizable.scan_qr_code(),
                     style: .default,
                     handler: { (_) in
-                        self.session.urlRouter.scan(string)
+                        self.session.urlRouter.scan(string, clearsNavigationStack: false)
                     }
                 )
             )

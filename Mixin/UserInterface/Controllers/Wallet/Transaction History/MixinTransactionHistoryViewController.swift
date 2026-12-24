@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class MixinTransactionHistoryViewController: TransactionHistoryViewController {
     
@@ -19,24 +19,25 @@ final class MixinTransactionHistoryViewController: TransactionHistoryViewControl
     private var loadNextPageIndexPath: IndexPath?
     private var lastItem: SafeSnapshotItem?
     
-    init(token: MixinTokenItem) {
+    
+    init(session: SignedInSession, token: MixinTokenItem) {
         self.filter = .init(tokens: [token])
-        super.init()
+        super.init(session: session)
     }
     
-    init(user: UserItem) {
+    init(session: SignedInSession, user: UserItem) {
         self.filter = .init(users: [user])
-        super.init()
+        super.init(session: session)
     }
     
-    init(address: AddressItem) {
+    init(session: SignedInSession, address: AddressItem) {
         self.filter = .init(addresses: [address])
-        super.init()
+        super.init(session: session)
     }
     
-    init(type: SafeSnapshot.DisplayType?) {
+    init(session: SignedInSession, type: SafeSnapshot.DisplayType?) {
         self.filter = .init(type: type)
-        super.init()
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -72,13 +73,13 @@ final class MixinTransactionHistoryViewController: TransactionHistoryViewControl
             return cell
         }
         
-        NotificationCenter.default.addObserver(self, selector: #selector(snapshotsDidSave(_:)), name: SafeSnapshotDAO.snapshotDidSaveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(inscriptionDidRefresh(_:)), name: RefreshInscriptionJob.didFinishNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(snapshotsDidSave(_:)), name: UserStore.SafeSnapshots.didSaveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(inscriptionDidRefresh(_:)), name: RefreshInscriptionTask.didFinishNotification, object: nil)
         reloadData()
     }
     
     @objc private func pickTokens(_ sender: Any) {
-        let picker = MixinTransactionHistoryTokenFilterPickerViewController(selectedTokens: filter.tokens)
+        let picker = MixinTransactionHistoryTokenFilterPickerViewController(session: session, selectedTokens: filter.tokens)
         picker.delegate = self
         present(picker, animated: true)
     }
@@ -87,11 +88,11 @@ final class MixinTransactionHistoryViewController: TransactionHistoryViewControl
         let picker: TransactionHistoryRecipientFilterPickerViewController
         switch filter.type {
         case .none:
-            picker = .init(segments: [.user, .address], users: filter.users, addresses: filter.addresses)
+            picker = .init(session: session, segments: [.user, .address], users: filter.users, addresses: filter.addresses)
         case .deposit, .withdrawal, .pending:
-            picker = .init(segments: [.address], users: [], addresses: filter.addresses)
+            picker = .init(session: session, segments: [.address], users: [], addresses: filter.addresses)
         case .transfer:
-            picker = .init(segments: [.user], users: filter.users, addresses: filter.addresses)
+            picker = .init(session: session, segments: [.user], users: filter.users, addresses: filter.addresses)
         }
         picker.delegate = self
         present(picker, animated: true)
@@ -234,7 +235,7 @@ final class MixinTransactionHistoryViewController: TransactionHistoryViewControl
     }
     
     private func reloadData() {
-        queue.cancelAllOperations()
+        historyLoader.cancelRequests()
         loadPreviousPageIndexPath = nil
         loadNextPageIndexPath = nil
         let operation = LoadLocalDataOperation(
@@ -243,7 +244,7 @@ final class MixinTransactionHistoryViewController: TransactionHistoryViewControl
             filter: filter,
             order: order
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
 }
@@ -273,11 +274,11 @@ extension MixinTransactionHistoryViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         switch indexPath {
         case loadPreviousPageIndexPath:
-            Logger.general.debug(category: "TxnHistory", message: "Previous canary consumed")
+            session.client.logs.general.debug(category: "TxnHistory", message: "Previous canary consumed")
             loadPreviousPageIndexPath = nil
             loadPreviousPage()
         case loadNextPageIndexPath:
-            Logger.general.debug(category: "TxnHistory", message: "Next canary consumed")
+            session.client.logs.general.debug(category: "TxnHistory", message: "Next canary consumed")
             loadNextPageIndexPath = nil
             loadNextPage()
         default:
@@ -289,13 +290,22 @@ extension MixinTransactionHistoryViewController: UITableViewDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         guard
             let id = dataSource.itemIdentifier(for: indexPath),
-            let item = items[id],
-            let viewController = SafeSnapshotViewController(snapshot: item)
+            let item = items[id]
         else {
             return
         }
-        navigationController?.pushViewController(viewController, animated: true)
-        reporter.report(event: .transactionDetail, tags: ["source": "all_transactions"])
+        Task { [session] in
+            do {
+                guard let token = try await session.client.tokenItem(assetID: item.snapshot.assetID) else {
+                    return
+                }
+                let viewController = try await SafeSnapshotViewController(session: session, token: token, snapshot: item)
+                navigationController?.pushViewController(viewController, animated: true)
+                EventReporting.report(event: .transactionDetail, tags: ["source": "all_transactions"])
+            } catch {
+                session.client.logs.reportWalletError(error, category: "MixinTransactionHistoryViewController")
+            }
+        }
     }
     
 }
@@ -354,13 +364,19 @@ extension MixinTransactionHistoryViewController: SnapshotCellDelegate {
             let indexPath = tableView.indexPath(for: cell),
             let snapshotID = dataSource.itemIdentifier(for: indexPath),
             let snapshot = items[snapshotID],
-            let userID = snapshot.opponentUserID,
-            let user = UserDAO.shared.getUser(userId: userID)
+            let userID = snapshot.opponentUserID
         else {
             return
         }
-        let profile = UserProfileViewController(user: user)
-        present(profile, animated: true, completion: nil)
+        Task { [session] in
+            do {
+                let user = try await session.client.localOrRemoteUser(id: userID)
+                let profile = UserProfileViewController(session: session, user: user)
+                present(profile, animated: true)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "MixinTransactionHistoryViewController")
+            }
+        }
     }
     
 }
@@ -368,16 +384,16 @@ extension MixinTransactionHistoryViewController: SnapshotCellDelegate {
 extension MixinTransactionHistoryViewController {
     
     @objc private func snapshotsDidSave(_ notification: Notification) {
-        if let snapshots = notification.userInfo?[SafeSnapshotDAO.snapshotsUserInfoKey] as? [SafeSnapshot], snapshots.count == 1 {
+        if let snapshots = notification.userInfo?[UserStore.SafeSnapshots.snapshotsUserInfoKey] as? [SafeSnapshot], snapshots.count == 1 {
             // If there's only 1 item is saved, reduce db access by reloading it in place
             let snapshot = snapshots[0]
             if !filter.isIncluded(snapshot: snapshot) {
                 // The snapshot will never show in this view, no need to load
                 return
             }
-            if items[snapshot.id] != nil {
-                let operation = ReloadSingleItemOperation(viewController: self, snapshotID: snapshots[0].id)
-                queue.addOperation(operation)
+            if items[snapshot.snapshotID] != nil {
+                let operation = ReloadSingleItemOperation(viewController: self, snapshotID: snapshot.snapshotID)
+                historyLoader.enqueue(operation)
                 return
             }
         }
@@ -391,9 +407,9 @@ extension MixinTransactionHistoryViewController {
         } else {
             behavior = .reload
         }
-        Logger.general.debug(category: "TxnHistory", message: "Previous canary cleared")
+        session.client.logs.general.debug(category: "TxnHistory", message: "Previous canary cleared")
         loadPreviousPageIndexPath = nil
-        Logger.general.debug(category: "TxnHistory", message: "Next canary cleared")
+        session.client.logs.general.debug(category: "TxnHistory", message: "Next canary cleared")
         loadNextPageIndexPath = nil
         let operation = LoadLocalDataOperation(
             viewController: self,
@@ -401,83 +417,89 @@ extension MixinTransactionHistoryViewController {
             filter: filter,
             order: order
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
     @objc private func inscriptionDidRefresh(_ notification: Notification) {
-        guard let snapshotID = notification.userInfo?[RefreshInscriptionJob.UserInfoKey.snapshotID] as? String else {
+        guard let snapshotID = notification.userInfo?[RefreshInscriptionTask.UserInfoKey.snapshotID] as? String else {
             return
         }
         if items[snapshotID] != nil {
             let operation = ReloadSingleItemOperation(viewController: self, snapshotID: snapshotID)
-            queue.addOperation(operation)
+            historyLoader.enqueue(operation)
         }
     }
     
     private func loadPreviousPage() {
         guard let firstItem else {
-            Logger.general.debug(category: "TxnHistory", message: "No firstItem, abort loading")
+            session.client.logs.general.debug(category: "TxnHistory", message: "No firstItem, abort loading")
             return
         }
-        Logger.general.debug(category: "TxnHistory", message: "Will load before \(firstItem.id)")
+        session.client.logs.general.debug(category: "TxnHistory", message: "Will load before \(firstItem.id)")
         let operation = LoadLocalDataOperation(
             viewController: self,
             behavior: .prepend(offset: firstItem),
             filter: filter,
             order: order
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
     private func loadNextPage() {
         guard let lastItem else {
-            Logger.general.debug(category: "TxnHistory", message: "No lastItem, abort loading")
+            session.client.logs.general.debug(category: "TxnHistory", message: "No lastItem, abort loading")
             return
         }
-        Logger.general.debug(category: "TxnHistory", message: "Will load after \(lastItem.id)")
+        session.client.logs.general.debug(category: "TxnHistory", message: "Will load after \(lastItem.id)")
         let operation = LoadLocalDataOperation(
             viewController: self,
             behavior: .append(offset: lastItem),
             filter: filter,
             order: order
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
 }
 
 extension MixinTransactionHistoryViewController {
     
-    private class ReloadSingleItemOperation: Operation {
+    private class ReloadSingleItemOperation: TransactionHistoryLoader.Request {
+        
+        private let session: SignedInSession
         
         private let snapshotID: String
         
         private weak var viewController: MixinTransactionHistoryViewController?
         
-        init(viewController: MixinTransactionHistoryViewController?, snapshotID: String) {
+        init(viewController: MixinTransactionHistoryViewController, snapshotID: String) {
+            self.session = viewController.session
             self.viewController = viewController
             self.snapshotID = snapshotID
         }
         
-        override func main() {
-            guard let item = SafeSnapshotDAO.shared.snapshotItem(id: snapshotID) else {
+        func load() async throws {
+            guard let item = try await session.client.snapshotItem(id: snapshotID) else {
                 return
             }
-            Logger.general.debug(category: "TxnLoader", message: "Reload id: \(snapshotID)")
-            DispatchQueue.main.sync {
-                guard let viewController, !isCancelled else {
-                    return
-                }
-                viewController.items[item.id] = item
-                var dataSnapshot = viewController.dataSource.snapshot()
-                dataSnapshot.reloadItems([item.id])
-                viewController.dataSource.apply(dataSnapshot, animatingDifferences: false)
+            session.client.logs.general.debug(category: "TxnLoader", message: "Reload id: \(snapshotID)")
+            guard let viewController, !Task.isCancelled else {
+                return
             }
+            viewController.items[item.id] = item
+            var dataSnapshot = viewController.dataSource.snapshot()
+            guard dataSnapshot.indexOfItem(item.id) != nil else {
+                return
+            }
+            dataSnapshot.reloadItems([item.id])
+            await viewController.dataSource.apply(dataSnapshot, animatingDifferences: false)
         }
         
     }
     
-    private class LoadLocalDataOperation: Operation {
+    private class LoadLocalDataOperation: TransactionHistoryLoader.Request {
+        
+        private let session: SignedInSession
         
         enum Behavior: CustomDebugStringConvertible {
             
@@ -519,11 +541,12 @@ extension MixinTransactionHistoryViewController {
         private weak var viewController: MixinTransactionHistoryViewController?
         
         init(
-            viewController: MixinTransactionHistoryViewController?,
+            viewController: MixinTransactionHistoryViewController,
             behavior: Behavior,
             filter: SafeSnapshot.Filter,
             order: SafeSnapshot.Order
         ) {
+            self.session = viewController.session
             self.viewController = viewController
             self.behavior = behavior
             self.filter = filter
@@ -531,31 +554,62 @@ extension MixinTransactionHistoryViewController {
             assert(limit > loadMoreThreshold)
         }
         
-        override func main() {
-            Logger.general.debug(category: "TxnLoader", message: "Load with behavior: \(behavior), filter: \(filter.description), order: \(order)")
-            let offset: SafeSnapshotDAO.Offset? = switch behavior {
+        func load() async throws {
+            session.client.logs.general.debug(category: "TxnLoader", message: "Load with behavior: \(behavior), filter: \(filter.description), order: \(order)")
+            let offset: SafeSnapshot.Offset? = switch behavior {
             case .reload:
                     .none
             case .reloadVisibleItems(let offset):
-                    .after(offset: offset, includesOffset: true)
+                    .after(offset: offset.snapshot, tokenUSDPrice: offset.decimalTokenUSDPrice, includesOffset: true)
             case .prepend(let offset):
-                    .before(offset: offset, includesOffset: false)
+                    .before(offset: offset.snapshot, tokenUSDPrice: offset.decimalTokenUSDPrice, includesOffset: false)
             case .append(let offset):
-                    .after(offset: offset, includesOffset: false)
+                    .after(offset: offset.snapshot, tokenUSDPrice: offset.decimalTokenUSDPrice, includesOffset: false)
             }
             
-            let items = SafeSnapshotDAO.shared.snapshots(offset: offset, filter: filter, order: order, limit: limit)
-            loadMissingUsersOrTokens(items)
-            Logger.general.debug(category: "TxnLoader", message: "Loaded \(items.count) items:\n\(items.map(\.id))")
+            let items: [SafeSnapshotItem] = try await session.client.snapshotHistory(
+                offset: offset,
+                type: filter.type,
+                assetIDs: filter.tokens.map(\.assetID),
+                userIDs: filter.users.map(\.userId),
+                addresses: filter.addresses,
+                startDate: filter.startDate?.toUTCString(),
+                endDate: filter.endDate?.toUTCString(),
+                order: order,
+                limit: limit,
+            )
+            try Task.checkCancellation()
+            var userIDs: Set<String> = []
+            var missingAssetIDs: Set<String> = []
+            for item in items {
+                if let userID = item.opponentUserID {
+                    userIDs.insert(userID)
+                }
+                if item.tokenSymbol == nil {
+                    missingAssetIDs.insert(item.snapshot.assetID)
+                }
+            }
+            for id in missingAssetIDs {
+                session.managedTasks.submit(RefreshTokenTask(assetID: id))
+            }
+            Task { [session, userIDs] in
+                do {
+                    let missing = try await session.client.users.fetchMissingUserIDs(among: Array(userIDs))
+                    for id in missing {
+                        _ = try? await session.client.localOrRemoteUser(id: id)
+                    }
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "MixinTransactionHistoryViewController")
+                }
+            }
+            session.client.logs.general.debug(category: "TxnLoader", message: "Loaded \(items.count) items:\n\(items.map(\.id))")
             
             var dataSnapshot: DataSourceSnapshot
             switch behavior {
             case .reload, .reloadVisibleItems:
                 dataSnapshot = DataSourceSnapshot()
             case .prepend, .append:
-                let snapshot = DispatchQueue.main.sync {
-                    viewController?.dataSource.snapshot()
-                }
+                let snapshot = viewController?.dataSource.snapshot()
                 if let snapshot {
                     dataSnapshot = snapshot
                 } else {
@@ -568,7 +622,7 @@ extension MixinTransactionHistoryViewController {
                 switch offset {
                 case .before:
                     for item in items.reversed() {
-                        let date = DateFormatter.dateSimple.string(from: item.createdAt.toUTCDate())
+                        let date = DateFormatter.dateSimple.string(from: item.snapshot.createdAt.toUTCDate())
                         if dataSnapshot.sectionIdentifiers.contains(date) {
                             if let firstItem = dataSnapshot.itemIdentifiers(inSection: date).first {
                                 dataSnapshot.insertItems([item.id], beforeItem: firstItem)
@@ -586,7 +640,7 @@ extension MixinTransactionHistoryViewController {
                     }
                 case .after, .none:
                     for item in items {
-                        let date = DateFormatter.dateSimple.string(from: item.createdAt.toUTCDate())
+                        let date = DateFormatter.dateSimple.string(from: item.snapshot.createdAt.toUTCDate())
                         if !dataSnapshot.sectionIdentifiers.reversed().contains(date) {
                             dataSnapshot.appendSections([date])
                         }
@@ -611,104 +665,76 @@ extension MixinTransactionHistoryViewController {
                 }
             }
             
-            DispatchQueue.main.sync {
-                guard let controller = viewController, !isCancelled else {
-                    return
+            guard let controller = viewController, !Task.isCancelled else {
+                return
+            }
+            controller.order = order
+            switch behavior {
+            case .reload, .reloadVisibleItems:
+                controller.items = items.reduce(into: [:]) { results, item in
+                    results[item.id] = item
                 }
-                controller.order = order
-                switch behavior {
-                case .reload, .reloadVisibleItems:
-                    controller.items = items.reduce(into: [:]) { results, item in
-                        results[item.id] = item
-                    }
-                case .prepend, .append:
-                    for item in items {
-                        controller.items[item.id] = item
-                    }
+            case .prepend, .append:
+                for item in items {
+                    controller.items[item.id] = item
                 }
-                switch behavior {
-                case .reload:
-                    controller.loadPreviousPageIndexPath = nil
-                    controller.firstItem = nil
-                    Logger.general.debug(category: "TxnLoader", message: "Going to table top by reloading")
-                    controller.tableView.setContentOffset(.zero, animated: false)
+            }
+            switch behavior {
+            case .reload:
+                controller.loadPreviousPageIndexPath = nil
+                controller.firstItem = nil
+                session.client.logs.general.debug(category: "TxnLoader", message: "Going to table top by reloading")
+                controller.tableView.setContentOffset(.zero, animated: false)
+                await controller.dataSource.applySnapshotUsingReloadData(dataSnapshot)
+            case .reloadVisibleItems:
+                controller.withTableViewContentOffsetManaged {
+                    if let item = items.first {
+                        controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
+                        controller.firstItem = item
+                        session.client.logs.general.debug(category: "TxnLoader", message: "Set previous canary \(item.id)")
+                    } else {
+                        controller.loadPreviousPageIndexPath = nil
+                        controller.firstItem = nil
+                        session.client.logs.general.debug(category: "TxnLoader", message: "Previous canary cleared")
+                    }
                     controller.dataSource.applySnapshotUsingReloadData(dataSnapshot)
-                case .reloadVisibleItems:
-                    controller.withTableViewContentOffsetManaged {
-                        if let item = items.first {
-                            controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
-                            controller.firstItem = item
-                            Logger.general.debug(category: "TxnLoader", message: "Set previous canary \(item.id)")
-                        } else {
-                            controller.loadPreviousPageIndexPath = nil
-                            controller.firstItem = nil
-                            Logger.general.debug(category: "TxnLoader", message: "Previous canary cleared")
-                        }
-                        controller.dataSource.applySnapshotUsingReloadData(dataSnapshot)
+                }
+            case .prepend:
+                controller.withTableViewContentOffsetManaged {
+                    if let item = items.first {
+                        controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
+                        controller.firstItem = item
+                        session.client.logs.general.debug(category: "TxnLoader", message: "Set previous canary \(item.id)")
+                    } else {
+                        controller.loadPreviousPageIndexPath = nil
+                        controller.firstItem = nil
+                        session.client.logs.general.debug(category: "TxnLoader", message: "Previous canary cleared")
                     }
-                case .prepend:
-                    controller.withTableViewContentOffsetManaged {
-                        if let item = items.first {
-                            controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
-                            controller.firstItem = item
-                            Logger.general.debug(category: "TxnLoader", message: "Set previous canary \(item.id)")
-                        } else {
-                            controller.loadPreviousPageIndexPath = nil
-                            controller.firstItem = nil
-                            Logger.general.debug(category: "TxnLoader", message: "Previous canary cleared")
-                        }
-                        controller.dataSource.apply(dataSnapshot, animatingDifferences: false)
-                    }
-                case .append:
                     controller.dataSource.apply(dataSnapshot, animatingDifferences: false)
                 }
-                controller.updateEmptyIndicator(numberOfItems: dataSnapshot.numberOfItems)
-                switch behavior {
-                case .prepend:
-                    // Index path changes after prepending
-                    if let lastItem = controller.lastItem {
-                        controller.loadNextPageIndexPath = controller.dataSource.indexPath(for: lastItem.id)
-                    }
-                case .reload, .reloadVisibleItems, .append:
-                    if items.count >= limit,
-                       let canary = items.last,
-                       let indexPath = controller.dataSource.indexPath(for: canary.id)
-                    {
-                        Logger.general.debug(category: "TxnLoader", message: "Set next canary \(canary.id)")
-                        controller.loadNextPageIndexPath = indexPath
-                        controller.lastItem = canary
-                    } else {
-                        Logger.general.debug(category: "TxnHistory", message: "Next canary cleared")
-                        controller.loadNextPageIndexPath = nil
-                        controller.lastItem = nil
-                    }
+            case .append:
+                await controller.dataSource.apply(dataSnapshot, animatingDifferences: false)
+            }
+            controller.updateEmptyIndicator(numberOfItems: dataSnapshot.numberOfItems)
+            switch behavior {
+            case .prepend:
+                // Index path changes after prepending
+                if let lastItem = controller.lastItem {
+                    controller.loadNextPageIndexPath = controller.dataSource.indexPath(for: lastItem.id)
                 }
-            }
-        }
-        
-        private func loadMissingUsersOrTokens(_ snapshots: [SafeSnapshotItem]) {
-            var userIDs: Set<String> = []
-            var missingAssetIDs: Set<String> = []
-            for snapshot in snapshots {
-                if let userID = snapshot.opponentUserID {
-                    userIDs.insert(userID)
+            case .reload, .reloadVisibleItems, .append:
+                if items.count >= limit,
+                   let canary = items.last,
+                   let indexPath = controller.dataSource.indexPath(for: canary.id)
+                {
+                    session.client.logs.general.debug(category: "TxnLoader", message: "Set next canary \(canary.id)")
+                    controller.loadNextPageIndexPath = indexPath
+                    controller.lastItem = canary
+                } else {
+                    session.client.logs.general.debug(category: "TxnHistory", message: "Next canary cleared")
+                    controller.loadNextPageIndexPath = nil
+                    controller.lastItem = nil
                 }
-                if snapshot.tokenSymbol == nil {
-                    missingAssetIDs.insert(snapshot.assetID)
-                }
-            }
-            
-            let missingUserIDs = userIDs.filter { id in
-                !UserDAO.shared.isExist(userId: id)
-            }
-            if !missingUserIDs.isEmpty {
-                let job = RefreshUserJob(userIds: Array(missingUserIDs))
-                ConcurrentJobQueue.shared.addJob(job: job)
-            }
-            
-            for id in missingAssetIDs {
-                let job = RefreshTokenJob(assetID: id)
-                ConcurrentJobQueue.shared.addJob(job: job)
             }
         }
         

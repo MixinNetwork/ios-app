@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import os
 import MixinFoundation
 
 /*
@@ -81,7 +82,13 @@ final class DeviceTransferProtocol: NWProtocolFramerImplementation {
     static let ivDataCount = 16
     static let hmacDataCount = HMACSHA256.digestDataCount
     
+    private static let loggerLock = OSAllocatedUnfairLock<MixinLogger?>(initialState: nil)
+    
     private var receivingState: ReceivingState?
+    
+    static func setLogger(_ logger: MixinLogger) {
+        loggerLock.withLock { $0 = logger }
+    }
     
     required init(framer: NWProtocolFramer.Instance) {
         
@@ -147,7 +154,7 @@ final class DeviceTransferProtocol: NWProtocolFramerImplementation {
             // No magic here. See code below for output framing
             try framer.writeOutputNoCopy(length: messageLength)
         } catch {
-            Logger.general.error(category: "DeviceTransferProtocol", message: "Failed to output: \(error)")
+            Self.loggerLock.withLock { $0 }?.error(category: "DeviceTransferProtocol", message: "Failed to output: \(error)")
         }
     }
     
@@ -216,7 +223,7 @@ extension DeviceTransferProtocol {
                 return 0
             }
             guard let currentContent = Content(buffer) else {
-                Logger.general.warn(category: "DeviceTransferProtocol", message: "Failed to parse: \(Content.self)")
+                Self.loggerLock.withLock { $0 }?.warning(category: "DeviceTransferProtocol", message: "Failed to parse: \(Content.self)")
                 framer.markFailed(error: .posix(.EBADMSG))
                 return 0
             }

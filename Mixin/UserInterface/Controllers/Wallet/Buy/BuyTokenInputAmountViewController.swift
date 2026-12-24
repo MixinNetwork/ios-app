@@ -1,7 +1,8 @@
 import UIKit
+import MixinClient
 import OrderedCollections
 import PhoneNumberKit
-import MixinServices
+import MixinFoundation
 
 final class BuyTokenInputAmountViewController: InputAmountViewController {
     
@@ -9,6 +10,7 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
     
     @IBOutlet weak var payingSelectorView: CompactComboBoxView!
     @IBOutlet weak var receivingSelectorView: CompactComboBoxView!
+    
     
     private let wallet: Wallet
     
@@ -18,8 +20,8 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
     
     private weak var minimalAmountLabel: UILabel!
     
-    private var currencies: [Currency] = []
-    private var selectedCurrency: Currency
+    private var currencies: [FiatCurrency] = []
+    private var selectedCurrency: FiatCurrency
     private var fiatMoneyAmountRoudingHandler: NSDecimalNumberHandler?
     
     private var tokens: [any Token] = []
@@ -41,15 +43,15 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
         }
     }
     
-    init(wallet: Wallet) {
+    init(session: SignedInSession, wallet: Wallet) {
         self.wallet = wallet
-        self.selectedCurrency = if let code = AppGroupUserDefaults.Wallet.lastBuyingCurrencyCode {
-            Currency.map[code] ?? .usd
+        self.selectedCurrency = if let code = session.client.userDefaults.wallet[.lastBuyingCurrencyCode] {
+            FiatCurrency(code: code, rates: session.client.userDefaults.global[.currencyRates])
         } else {
             .usd
         }
         let accumulator = DecimalAccumulator(precision: MixinToken.internalPrecision)
-        super.init(accumulator: accumulator)
+        super.init(session: session, accumulator: accumulator)
     }
     
     required init?(coder: NSCoder) {
@@ -108,12 +110,12 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
         self.minimalAmountLabel = minimalAmountLabel
         reviewButtonStackViewBottomConstraint.constant = ScreenHeight.current <= .medium ? 10 : 18
         
-        DispatchQueue.global().async { [weak self] in
-            let id = AppGroupUserDefaults.Wallet.lastBuyingAssetID ?? AssetID.tronUSDT
-            guard let placeholder = TokenDAO.shared.tokenItem(assetID: id) else {
-                return
-            }
-            DispatchQueue.main.async {
+        Task { [weak self, session] in
+            do {
+                let id = session.client.userDefaults.wallet[.lastBuyingAssetID] ?? AssetID.tronUSDT
+                guard let placeholder = try await session.client.tokenItem(assetID: id) else {
+                    return
+                }
                 guard let self, self.selectedToken == nil else {
                     return
                 }
@@ -124,6 +126,8 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
                     symbol: .custom(placeholder.symbol)
                 )
                 self.receivingSelectorView.load(token: placeholder)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "BuyTokenInputAmountViewController")
             }
         }
         
@@ -215,13 +219,13 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
             if selectedCurrency.code == "CNY" {
                 buyWithCard()
             } else {
-                let selector = BuyTokenMethodSelectorViewController()
+                let selector = BuyTokenMethodSelectorViewController(session: session)
                 selector.onSelected = { [weak self] method in
                     switch method {
                     case .card:
                         self?.buyWithCard()
                     case .bankTransfer:
-                        _ = UrlWindow.checkApp(
+                        self?.session.urlRouter.openApp(
                             userID: BotUserID.mixinCash,
                             action: .presentHomePage(additionalQueries: ["page": "add-cash-bank"])
                         )
@@ -246,8 +250,8 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
             self.payingSelectorView.accessoryView = .activityIndicator
             self.reloadMinimalAmount()
             self.dismiss(animated: true)
-            AppGroupUserDefaults.Wallet.lastBuyingCurrencyCode = currency.code
-            reporter.report(event: .buyFiatSelect)
+            self.session.client.userDefaults.wallet[.lastBuyingCurrencyCode] = currency.code
+            EventReporting.report(event: .buyFiatSelect)
         }
         present(selector, animated: true, completion: nil)
     }
@@ -263,25 +267,26 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
             self.receivingSelectorView.accessoryView = .activityIndicator
             self.reloadMinimalAmount()
             self.dismiss(animated: true)
-            AppGroupUserDefaults.Wallet.lastBuyingAssetID = token.assetID
-            reporter.report(event: .buyTokenSelect)
+            self.session.client.userDefaults.wallet[.lastBuyingAssetID] = token.assetID
+            EventReporting.report(event: .buyTokenSelect)
         }
         present(selector, animated: true, completion: nil)
     }
     
     private func reloadTradingPairs() {
-        Task { [weak self] in
+        Task { [weak self, session] in
             do {
-                let profile = try await RouteAPI.profile()
+                let profile = try await session.route.buy.profile()
                 
-                let context = PhoneNumberContext()
+                let context = await PhoneNumberContext(phone: session.client.account.phone)
+                let rates = session.client.userDefaults.global[.currencyRates]
                 let currencies = profile.currencies.compactMap { code in
-                    Currency.map[code]
+                    FiatCurrency.all.contains(where: { $0.code == code }) ? FiatCurrency(code: code, rates: rates) : nil
                 }
-                let currency: Currency? = {
-                    let code = AppGroupUserDefaults.Wallet.lastBuyingCurrencyCode
+                let currency: FiatCurrency? = {
+                    let code = session.client.userDefaults.wallet[.lastBuyingCurrencyCode]
                     ?? context.inferredCurrencyCode
-                    ?? Currency.current.code
+                    ?? session.client.fiatCurrency.code
                     return currencies.first(where: { $0.code == code })
                     ?? currencies.first
                 }()
@@ -296,30 +301,43 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
                     allTokens[id]
                 }
                 let token: any Token
-                if let id = AppGroupUserDefaults.Wallet.lastBuyingAssetID, let lastBuying = allTokens[id] {
+                if let id = session.client.userDefaults.wallet[.lastBuyingAssetID], let lastBuying = allTokens[id] {
                     token = lastBuying
                 } else if let firstToken = tokens.first {
                     token = firstToken
                 } else {
                     throw BuyingError.noAvailableAsset
                 }
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    self.currencies = currencies
-                    self.selectedCurrency = currency
-                    self.updateWithSelectedCurrency(currency)
-                    self.tokens = tokens
-                    self.selectedToken = token
-                    self.updateWithSelectedToken(token)
-                    self.reloadMinimalAmount()
-                    self.view.isUserInteractionEnabled = true
+                guard let self else {
+                    return
                 }
+                self.currencies = currencies
+                self.selectedCurrency = currency
+                self.updateWithSelectedCurrency(currency)
+                self.tokens = tokens
+                self.selectedToken = token
+                self.updateWithSelectedToken(token)
+                self.reloadMinimalAmount()
+                self.view.isUserInteractionEnabled = true
             } catch {
-                let worthRetrying = if let error = error as? MixinAPIError {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
+                }
+                let worthRetrying = switch error {
+                case let error as BotAPIError:
                     error.worthRetrying
-                } else {
+                case let error as HTTPClient.HTTPClientError:
+                    error.worthRetrying
+                case let error as MixinClientError:
+                    switch error {
+                    case let .http(httpError):
+                        httpError.worthRetrying
+                    case let .messaging(.http(httpError)):
+                        httpError.worthRetrying
+                    default:
+                        false
+                    }
+                default:
                     false
                 }
                 if worthRetrying {
@@ -327,24 +345,22 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
                         self?.reloadTradingPairs()
                     }
                 } else {
-                    await MainActor.run {
-                        guard let self else {
-                            return
-                        }
-                        let alert = UIAlertController(
-                            title: "Buying not available",
-                            message: error.localizedDescription,
-                            preferredStyle: .alert
-                        )
-                        let ok = UIAlertAction(
-                            title: R.string.localizable.ok(),
-                            style: .default
-                        ) { _ in
-                            self.navigationController?.popViewController(animated: true)
-                        }
-                        alert.addAction(ok)
-                        self.present(alert, animated: true)
+                    guard let self else {
+                        return
                     }
+                    let alert = UIAlertController(
+                        title: "Buying not available",
+                        message: error.localizedDescription,
+                        preferredStyle: .alert
+                    )
+                    let ok = UIAlertAction(
+                        title: R.string.localizable.ok(),
+                        style: .default
+                    ) { _ in
+                        self.navigationController?.popViewController(animated: true)
+                    }
+                    alert.addAction(ok)
+                    self.present(alert, animated: true)
                 }
             }
         }
@@ -356,7 +372,7 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
         var missingAssetIDs = Set(assetIDs)
         switch wallet {
         case .privacy:
-            let localItems = TokenDAO.shared.tokenItems(with: assetIDs).filter(\.isDisplayable)
+            let localItems = try await session.client.tokenItems(with: assetIDs).filter(\.isDisplayable)
             for item in localItems {
                 missingAssetIDs.remove(item.assetID)
             }
@@ -365,16 +381,16 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
             }
             
             if !missingAssetIDs.isEmpty {
-                let remoteTokens = try await SafeAPI.assets(ids: missingAssetIDs)
+                let remoteTokens = try await session.client.http.safeTokens(ids: missingAssetIDs)
                 for token in remoteTokens where token.isDisplayable {
-                    let chain = ChainDAO.shared.chain(chainId: token.chainID)
+                    let chain = try await session.client.chains.fetch(id: token.chainID)
                     let item = MixinTokenItem(token: token, balance: "0", isHidden: false, chain: chain)
                     allTokens[item.assetID] = item
                 }
             }
         case .common(let wallet):
             let walletID = wallet.walletID
-            let localItems = Web3TokenDAO.shared.tokenItems(walletID: walletID, ids: assetIDs)
+            let localItems = try await session.web3Store.tokens.tokenItems(walletID: walletID, ids: assetIDs)
             for item in localItems {
                 missingAssetIDs.remove(item.assetID)
             }
@@ -383,8 +399,8 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
             }
             
             if !missingAssetIDs.isEmpty {
-                let availableChainIDs = Web3AddressDAO.shared.chainIDs(walletID: walletID)
-                let remoteTokens = try await SafeAPI.assets(ids: missingAssetIDs)
+                let availableChainIDs = try await session.web3Store.addresses.chainIDs(walletID: walletID)
+                let remoteTokens = try await session.client.http.safeTokens(ids: missingAssetIDs)
                 for token in remoteTokens where availableChainIDs.contains(token.chainID) {
                     let web3Token = Web3Token(
                         walletID: walletID,
@@ -401,7 +417,7 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
                         usdChange: token.usdChange,
                         level: Web3Reputation.Level.verified.rawValue,
                     )
-                    let chain = Web3ChainDAO.shared.chain(chainID: token.chainID)
+                    let chain = try await session.web3Store.chains.chain(chainID: token.chainID)
                     let item = Web3TokenItem(token: web3Token, hidden: false, chain: chain)
                     allTokens[item.assetID] = item
                 }
@@ -412,7 +428,7 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
         return allTokens
     }
     
-    private func updateWithSelectedCurrency(_ currency: Currency) {
+    private func updateWithSelectedCurrency(_ currency: FiatCurrency) {
         payingSelectorView.load(currency: currency)
         fiatMoneyAmountRoudingHandler = NSDecimalNumberHandler(
             roundingMode: .plain,
@@ -469,12 +485,9 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
         } else {
             minimalAmount = nil
             minimalAmountLabel.alpha = 0
-            RouteAPI.quote(
-                currency: currency.code,
-                assetID: token.assetID
-            ) { [weak self, tokenAmountRoundingHandler] result in
-                switch result {
-                case .success(let quote):
+            Task { [weak self, session, tokenAmountRoundingHandler] in
+                do {
+                    let quote = try await session.route.buy.quote(currency: currency.code, assetID: token.assetID)
                     guard let self else {
                         return
                     }
@@ -492,11 +505,13 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
                         self.minimalAmount = minimalAmount
                         self.payingSelectorView.accessoryView = .disclosure
                         self.receivingSelectorView.accessoryView = .disclosure
-                        self.reloadViews(inputAmount: accumulator.decimal)
+                        self.reloadViews(inputAmount: self.accumulator.decimal)
                         self.updateMinimalLabel()
                     }
-                case .failure(let error):
-                    Logger.general.error(category: "Buy", message: "\(error)")
+                } catch {
+                    guard !MixinClientError.isLifecycleInterruption(error) else {
+                        return
+                    }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                         self?.reloadMinimalAmount()
                     }
@@ -520,10 +535,13 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
     }
     
     private func buyWithCard() {
-        LoginManager.shared.account?.checkBuyTokenEligibility {
-            reviewOrder()
-        } onVerificationNeeded: { popup in
-            present(popup, animated: true)
+        Task {
+            let account = await session.client.account
+            account.checkBuyTokenEligibility(session: session) {
+                reviewOrder()
+            } onVerificationNeeded: { popup in
+                present(popup, animated: true)
+            }
         }
     }
     
@@ -534,14 +552,14 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
         guard let amount = NumberFormatter.enUSPOSIXDecimal.string(decimal: fiatMoneyAmount) else {
             return
         }
-        reporter.report(event: .buyPreview)
+        EventReporting.report(event: .buyPreview)
         let currency = selectedCurrency.code
         reviewButton.isBusy = true
-        Task { [weak self] in
+        Task { [weak self, session] in
             do {
                 let destination: String
                 if let token = token as? Web3TokenItem {
-                    let address = Web3AddressDAO.shared.address(
+                    let address = try await session.web3Store.addresses.address(
                         walletID: token.walletID,
                         chainID: token.chainID
                     )
@@ -550,14 +568,12 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
                     }
                     destination = address.destination
                 } else {
-                    let entries = try await SafeAPI.depositEntries(
+                    let entries = try await session.client.http.depositEntries(
                         assetID: token.assetID,
-                        chainID: token.chainID
+                        chainID: token.chainID,
+                        amount: nil,
                     )
-                    DepositEntryDAO.shared.replace(
-                        entries: entries,
-                        forChainWith: token.chainID
-                    )
+                    try await session.client.replaceDepositEntries(entries, chainID: token.chainID)
                     let primaryEntry = entries.first { entry in
                         entry.chainID == token.chainID && entry.isPrimary
                     }
@@ -566,34 +582,27 @@ final class BuyTokenInputAmountViewController: InputAmountViewController {
                     }
                     destination = primaryEntry.destination
                 }
-                Logger.general.info(category: "Buy", message: "Buy \(amount) \(token.symbol) with \(currency), dst: \(destination)")
-                let account = LoginManager.shared.account
-                let url = try await RouteAPI.rampURL(
+                let account = await session.client.account
+                let url = try await session.route.buy.rampURL(
                     amount: amount,
                     assetID: token.assetID,
                     currency: currency,
                     destination: destination,
-                    phoneVerifiedAt: account?.phoneVerifiedAt,
-                    phone: account?.phone,
+                    phoneVerifiedAt: account.phoneVerifiedAt,
+                    phone: account.phone,
                 )
-                Logger.general.info(category: "Buy", message: "Redirect to \(url)")
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    self.reviewButton.isBusy = false
-                    let buy = BuyTokenWebViewController(tokenSymbol: token.symbol, url: url)
-                    self.present(buy, animated: true)
+                guard let self else {
+                    return
                 }
+                self.reviewButton.isBusy = false
+                let buy = BuyTokenWebViewController(session: session, currencyCode: currency, tokenSymbol: token.symbol, url: url)
+                self.present(buy, animated: true)
             } catch {
-                Logger.general.info(category: "Buy", message: "\(error)")
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    self.reviewButton.isBusy = false
-                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                guard let self else {
+                    return
                 }
+                self.reviewButton.isBusy = false
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }
@@ -618,10 +627,10 @@ extension BuyTokenInputAmountViewController {
         let regionCode: String?
         let inferredCurrencyCode: String?
         
-        init() {
+        init(phone: String?) {
             let utility = PhoneNumberUtility()
             guard
-                let phone = LoginManager.shared.account?.phone,
+                let phone,
                 let number = try? utility.parse(phone),
                 let regionCode = utility.getRegionCode(of: number)
             else {

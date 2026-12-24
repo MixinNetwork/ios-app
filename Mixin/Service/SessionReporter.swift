@@ -1,14 +1,17 @@
-import Foundation
+import UIKit
+import MixinFoundation
 import DeviceCheck
-import MixinServices
+import MixinClient
 
 final class SessionReporter {
     
+    private let client: MixinClient
     private let interval: TimeInterval = 6 * .hour
     
     private var lastReportDate: Date?
     
-    init() {
+    init(client: MixinClient) {
+        self.client = client
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reportIfOutdated),
@@ -22,7 +25,7 @@ final class SessionReporter {
     }
     
     @objc func reportIfOutdated() {
-        DispatchQueue.main.async { [interval] in
+        DispatchQueue.main.async { [interval, client] in
             let isOutdated = if let date = self.lastReportDate {
                 -date.timeIntervalSinceNow > interval
             } else {
@@ -34,18 +37,23 @@ final class SessionReporter {
             self.lastReportDate = Date()
             DCDevice.current.generateToken { (data, error) in
                 if let error {
-                    Logger.general.error(category: "SessionReporter", message: "\(error)")
+                    client.logs.general.error(category: "SessionReporter", message: "\(error)")
                 }
                 guard let token = data?.base64EncodedString() else {
-                    Logger.general.error(category: "SessionReporter", message: "Missing data")
+                    client.logs.general.error(category: "SessionReporter", message: "Missing data")
                     return
                 }
-                guard LoginManager.shared.isLoggedIn else {
-                    Logger.general.error(category: "SessionReporter", message: "Not logged in")
-                    return
+                Task {
+                    do {
+                        _ = try await client.http.updateSession(
+                            notificationToken: nil,
+                            voipToken: nil,
+                            deviceCheckToken: token,
+                        )
+                    } catch {
+                        client.logs.general.error(category: "SessionReporter", message: "Update session: \(error)")
+                    }
                 }
-                Logger.general.info(category: "SessionReporter", message: "Report at \(Date())")
-                AccountAPI.updateSession(deviceCheckToken: token, completion: nil)
             }
         }
     }

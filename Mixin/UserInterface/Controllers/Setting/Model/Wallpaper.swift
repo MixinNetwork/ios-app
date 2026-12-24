@@ -1,5 +1,5 @@
-import Foundation
-import MixinServices
+import UIKit
+import MixinClient
 
 enum Wallpaper {
     
@@ -55,15 +55,21 @@ enum Wallpaper {
         }
     }
     
-    static func save(_ wallpaper: Wallpaper, for scope: Scope) {
-        let url = AttachmentContainer.wallpaperURL(for: scope.key)
+    @MainActor
+    static func save(_ wallpaper: Wallpaper, for scope: Scope, client: MixinClient) {
+        guard let url = client.attachments.wallpaperURL(key: scope.key) else {
+            return
+        }
         switch wallpaper {
         case .custom(let image):
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             image.saveToFile(path: url)
         default:
             try? FileManager.default.removeItem(at: url)
         }
-        AppGroupUserDefaults.User.wallpapers[scope.key] = Storage(wallpaper: wallpaper).rawValue
+        client.userDefaults.user.modify(.wallpapers) { wallpapers in
+            wallpapers[scope.key] = Storage(wallpaper: wallpaper).rawValue
+        }
         if case let .conversation(id) = scope {
             NotificationCenter.default.post(onMainThread: Self.wallpaperDidChangeNotification,
                                             object: self,
@@ -71,12 +77,14 @@ enum Wallpaper {
         }
     }
     
-    static func wallpaper(for scope: Scope) -> Wallpaper {
+    @MainActor
+    static func wallpaper(for scope: Scope, client: MixinClient) -> Wallpaper {
+        let wallpapers = client.userDefaults.user[.wallpapers]
         let key: String
         let rawValue: String?
         switch scope {
         case .conversation:
-            if let string = AppGroupUserDefaults.User.wallpapers[scope.key] {
+            if let string = wallpapers[scope.key] {
                 key = scope.key
                 rawValue = string
             } else {
@@ -84,7 +92,7 @@ enum Wallpaper {
             }
         case .global:
             key = Scope.global.key
-            rawValue = AppGroupUserDefaults.User.wallpapers[key]
+            rawValue = wallpapers[key]
         }
         guard let rawValue = rawValue, let storage = Storage(rawValue: rawValue) else {
             return .default
@@ -99,8 +107,7 @@ enum Wallpaper {
         case .plant:
             return .plant
         case .custom:
-            let url = AttachmentContainer.wallpaperURL(for: key)
-            if let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
+            if let url = client.attachments.wallpaperURL(key: key), let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
                 return .custom(image)
             } else {
                 return .default

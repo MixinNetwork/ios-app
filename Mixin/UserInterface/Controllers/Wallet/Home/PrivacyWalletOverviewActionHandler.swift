@@ -1,17 +1,21 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class PrivacyWalletOverviewActionHandler {
+    
+    let session: SignedInSession
     
     private let tradeSource: UserOperationAnalytics.TradeSource
     
     private weak var responder: UIViewController?
     
     init(
+        session: SignedInSession,
         tradeSource: UserOperationAnalytics.TradeSource,
         responder: UIViewController?,
     ) {
         self.tradeSource = tradeSource
+        self.session = session
         self.responder = responder
     }
     
@@ -28,20 +32,20 @@ extension PrivacyWalletOverviewActionHandler: AssetChangeAccountRecoveryChecking
 extension PrivacyWalletOverviewActionHandler: WalletActionHandler {
     
     func buy() {
-        let buy = BuyTokenInputAmountViewController(wallet: .privacy)
+        let buy = BuyTokenInputAmountViewController(session: session, wallet: .privacy)
         responder?.navigationController?.pushViewController(buy, animated: true)
-        reporter.report(event: .buyStart, tags: ["wallet": "main", "source": tradeSource.rawValue])
+        EventReporting.report(event: .buyStart, tags: ["wallet": "main", "source": tradeSource.rawValue])
     }
     
     func receive() {
-        reporter.report(event: .receiveStart, tags: ["wallet": "main", "source": tradeSource.rawValue])
-        let selector = MixinTokenSelectorViewController(intent: .receive)
+        EventReporting.report(event: .receiveStart, tags: ["wallet": "main", "source": tradeSource.rawValue])
+        let selector = MixinTokenSelectorViewController(session: session, intent: .receive)
         selector.onSelected = { [weak responder] (token, location) in
-            reporter.report(event: .receiveTokenSelect, tags: ["method": location.asEventMethod])
-            let deposit = DepositViewController(token: token, switchingBetweenNetworks: true)
+            EventReporting.report(event: .receiveTokenSelect, tags: ["method": location.asEventMethod])
+            let deposit = DepositViewController(session: self.session, token: token, switchingBetweenNetworks: true)
             responder?.navigationController?.pushViewController(deposit, animated: true)
         }
-        withAccountRecoveryChecked { [weak responder] in
+        withAccountRecoveryChecked(session: session) { [weak responder] in
             responder?.present(selector, animated: true, completion: nil)
         }
     }
@@ -53,23 +57,26 @@ extension PrivacyWalletOverviewActionHandler: WalletOverviewCell.Delegate {
     func walletOverviewCell(_ cell: WalletOverviewCell, didSelectTokenAction action: TokenAction) {
         switch action {
         case .buy:
+            session.badges.markViewed(.buy)
             buy()
         case .send:
-            reporter.report(event: .sendStart, tags: ["wallet": "main", "source": tradeSource.rawValue])
-            let selector = MixinTokenSelectorViewController(intent: .send)
-            selector.onSelected = { [weak responder] (token, location) in
-                reporter.report(event: .sendTokenSelect, tags: ["method": location.asEventMethod])
-                let receiver = MixinTokenReceiverViewController(token: token)
+            EventReporting.report(event: .sendStart, tags: ["wallet": "main", "source": tradeSource.rawValue])
+            let selector = MixinTokenSelectorViewController(session: session, intent: .send)
+            selector.onSelected = { [session, weak responder] (token, location) in
+                EventReporting.report(event: .sendTokenSelect, tags: ["method": location.asEventMethod])
+                let receiver = MixinTokenReceiverViewController(session: session, token: token)
                 responder?.navigationController?.pushViewController(receiver, animated: true)
             }
-            withAccountRecoveryChecked { [weak responder] in
+            withAccountRecoveryChecked(session: session) { [weak responder] in
                 responder?.present(selector, animated: true, completion: nil)
             }
         case .receive:
             receive()
         case .trade:
+            session.badges.markViewed(.trade)
             UserOperationAnalytics.tradeSource = tradeSource
             let trade = TradeViewController(
+                session: session,
                 wallet: .privacy,
                 trading: nil,
                 sendAssetID: nil,
@@ -79,7 +86,7 @@ extension PrivacyWalletOverviewActionHandler: WalletOverviewCell.Delegate {
             guard let trade else {
                 return
             }
-            withAccountRecoveryChecked { [weak responder] in
+            withAccountRecoveryChecked(session: session) { [weak responder] in
                 responder?.navigationController?.pushViewController(trade, animated: true)
             }
         }
@@ -90,9 +97,9 @@ extension PrivacyWalletOverviewActionHandler: WalletOverviewCell.Delegate {
     }
     
     func walletOverviewCellDidSelectPendingDeposits(_ cell: WalletOverviewCell) {
-        let transactionHistory = MixinTransactionHistoryViewController(type: .pending)
+        let transactionHistory = MixinTransactionHistoryViewController(session: session, type: .pending)
         responder?.navigationController?.pushViewController(transactionHistory, animated: true)
-        reporter.report(event: .allTransactions, tags: ["source": tradeSource.rawValue])
+        EventReporting.report(event: .allTransactions, tags: ["source": tradeSource.rawValue])
     }
     
     func walletOverviewCellDidSelectPendingTransactions(_ cell: WalletOverviewCell) {

@@ -1,7 +1,8 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol HomeSearchViewController {
+    var session: SignedInSession { get }
     var searchTextField: UITextField! { get }
 }
 
@@ -30,13 +31,13 @@ extension HomeSearchViewController where Self: UIViewController {
     func pushViewController(keyword: String?, result: SearchResult) {
         switch result {
         case let result as UserSearchResult where result.user.isCreatedByMessenger:
-            let vc = ConversationViewController.instance(ownerUser: result.user)
+            let vc = ConversationViewController.instance(session: session, ownerUser: result.user)
             homeNavigationController?.pushViewController(vc, animated: true)
         case let result as ConversationSearchResult:
-            let vc = ConversationViewController.instance(conversation: result.conversation)
+            let vc = ConversationViewController.instance(session: session, conversation: result.conversation)
             homeNavigationController?.pushViewController(vc, animated: true)
         case let result as MessagesWithinConversationSearchResult:
-            let vc = SearchConversationViewController()
+            let vc = SearchConversationViewController(session: session)
             vc.load(searchResult: result)
             vc.inheritedKeyword = keyword
             navigationController?.pushViewController(vc, animated: true)
@@ -45,10 +46,41 @@ extension HomeSearchViewController where Self: UIViewController {
         }
     }
     
-    func pushTokenViewController(token: MixinTokenItem, source: String) {
-        let viewController = MixinTokenViewController(token: token)
-        homeNavigationController?.pushViewController(viewController, animated: true)
-        reporter.report(event: .assetDetail, tags: ["wallet": "main", "source": source])
+    func searchMessageConversations(
+        keyword: String,
+        limit: Int?,
+    ) async throws -> [MessagesWithinConversationSearchResult] {
+        let client = session.client
+        let matches = try await client.userStore { store in
+            try await store.messages.searchConversations(keyword: keyword, limit: limit)
+        }
+        try Task.checkCancellation()
+        return matches.compactMap { match in
+            switch ConversationCategory(rawValue: match.category) {
+            case .contact:
+                return MessagesWithUserSearchResult(
+                    conversationId: match.conversationID,
+                    name: match.name,
+                    iconUrl: match.iconURL,
+                    userId: match.userID ?? "",
+                    userIsVerified: match.isVerified,
+                    userIdentityNumber: match.identityNumber,
+                    userMembership: match.membership,
+                    relatedMessageCount: match.count,
+                    keyword: keyword,
+                )
+            case .group:
+                return MessagesWithGroupSearchResult(
+                    conversationId: match.conversationID,
+                    name: match.name,
+                    iconUrl: match.iconURL,
+                    relatedMessageCount: match.count,
+                    keyword: keyword,
+                )
+            default:
+                return nil
+            }
+        }
     }
     
 }

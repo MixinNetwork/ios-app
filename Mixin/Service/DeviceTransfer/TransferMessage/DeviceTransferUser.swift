@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct DeviceTransferUser {
     
@@ -19,15 +19,15 @@ struct DeviceTransferUser {
     let membership: User.Membership?
     
     init(user: User) {
-        userId = user.userId
+        userId = user.userID
         fullName = user.fullName
         biography = user.biography ?? ""
         identityNumber = user.identityNumber
-        avatarUrl = user.avatarUrl
+        avatarUrl = user.avatarURL
         phone = user.phone
         isVerified = user.isVerified
         muteUntil = user.muteUntil
-        appId = user.appId
+        appId = user.appID
         createdAt = user.createdAt
         relationship = user.relationship
         isScam = user.isScam
@@ -36,20 +36,22 @@ struct DeviceTransferUser {
     }
     
     func toUser() -> User {
-        User(userId: userId,
-             fullName: fullName,
-             biography: biography,
-             identityNumber: identityNumber,
-             avatarUrl: avatarUrl,
-             phone: phone,
-             isVerified: isVerified ?? false,
-             muteUntil: muteUntil,
-             appId: appId,
-             createdAt: createdAt,
-             relationship: relationship,
-             isScam: isScam ?? false,
-             isDeactivated: isDeactivated ?? false,
-             membership: membership)
+        User(
+            userID: userId,
+            fullName: fullName,
+            biography: biography,
+            identityNumber: identityNumber,
+            avatarURL: avatarUrl,
+            phone: phone,
+            isVerified: isVerified ?? false,
+            muteUntil: muteUntil,
+            appID: appId,
+            relationship: relationship,
+            createdAt: createdAt,
+            isScam: isScam ?? false,
+            isDeactivated: isDeactivated ?? false,
+            membership: membership,
+        )
     }
     
 }

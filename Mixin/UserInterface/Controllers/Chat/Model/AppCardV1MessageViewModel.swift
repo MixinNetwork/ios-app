@@ -1,5 +1,6 @@
+import UIKit
 import Foundation
-import MixinServices
+import MixinClient
 
 class AppCardV1MessageViewModel: DetailInfoMessageViewModel {
     
@@ -16,15 +17,16 @@ class AppCardV1MessageViewModel: DetailInfoMessageViewModel {
     let buttonsTrailingMargin: CGFloat = 0
     
     let content: AppCardData.V1Content
-    let buttonsViewModel = AppButtonGroupViewModel()
+    let buttonsViewModel: AppButtonGroupViewModel
     
     private(set) var leadingConstant: CGFloat = 0
     private(set) var trailingConstant: CGFloat = 0
     private(set) var previewFrame: CGRect = .zero
     
-    init(message: MessageItem, content: AppCardData.V1Content) {
+    init(message: MessageItem, fonts: MessageFontSet.Snapshot, content: AppCardData.V1Content) {
         self.content = content
-        super.init(message: message)
+        buttonsViewModel = AppButtonGroupViewModel(font: fonts.appButtonTitle)
+        super.init(message: message, fonts: fonts)
         self.thumbnail = content.cover?.thumbnail()
     }
     
@@ -40,7 +42,11 @@ class AppCardV1MessageViewModel: DetailInfoMessageViewModel {
         
         let contentWidth: CGFloat = min(340, max(240, round(width * 3 / 4)))
         let cardContentWidth = contentWidth - leadingConstant + trailingConstant
-        let cardMetrics = AppCardV1MessageCell.CardContentView.layoutMetrics(for: content, width: cardContentWidth)
+        let cardMetrics = AppCardV1MessageCell.CardContentView.layoutMetrics(
+            for: content,
+            width: cardContentWidth,
+            fonts: fonts,
+        )
         let fullnameHeight: CGFloat = style.contains(.fullname) ? fullnameFrame.height : 0
         let x: CGFloat
         if style.contains(.received) {
@@ -87,6 +93,19 @@ class AppCardV1MessageViewModel: DetailInfoMessageViewModel {
             buttonsFrame.origin = CGPoint(x: backgroundImageFrame.origin.x, y: backgroundImageFrame.maxY)
             return backgroundImageFrame.union(buttonsFrame)
         }()
+    }
+    
+}
+
+extension AppCardData.V1Content.Cover {
+    
+    func thumbnail() -> UIImage? {
+        switch self {
+        case .plain:
+            nil
+        case .rich(let cover):
+            UIImage(blurHash: cover.thumbnail, size: .blurHashThumbnail)
+        }
     }
     
 }

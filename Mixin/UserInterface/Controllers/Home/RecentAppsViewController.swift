@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class RecentAppsViewController: UIViewController {
     
@@ -13,29 +13,42 @@ class RecentAppsViewController: UIViewController {
     private let cellCountPerRow = 4
     private let maxRowCount = 2
     private let cellMinWidth: CGFloat = 60
-    private let queue = OperationQueue()
+    
+    var client: MixinClient?
+    
+    private var loadTask: Task<Void, Never>?
+    private var eventsTask: Task<Void, Never>?
+    private var loadedIDs: [String]?
     
     private var users = [UserItem]()
     private var needsReload = true
     
     deinit {
-        NotificationCenter.default.removeObserver(self)
+        eventsTask?.cancel()
+        loadTask?.cancel()
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        queue.maxConcurrentOperationCount = 1
         scrollView.delegate = self
         collectionView.dataSource = self
         collectionView.delegate = self
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(didChangeRecentlyUsedAppIds),
-                                               name: AppGroupUserDefaults.User.didChangeRecentlyUsedAppIdsNotification,
-                                               object: nil)
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(usersDidChange(_:)),
-                                               name: UserDAO.usersDidChangeNotification,
-                                               object: nil)
+        eventsTask = Task { [weak self] in
+            guard let client = self?.client else {
+                return
+            }
+            for await event in await client.events() {
+                switch event {
+                case .usersUpdated(let ids):
+                    if self?.loadedIDs?.contains(where: ids.contains) == true {
+                        self?.needsReload = true
+                        self?.reloadIfNeeded()
+                    }
+                default:
+                    break
+                }
+            }
+        }
         reloadIfNeeded()
     }
     
@@ -52,42 +65,28 @@ class RecentAppsViewController: UIViewController {
         (parent as? HomeAggregatedSearchViewController)?.homeViewController?.cancelSearching(self)
     }
     
-    @objc func didChangeRecentlyUsedAppIds() {
-        needsReload = true
-    }
-    
-    @objc func usersDidChange(_ notification: Notification) {
-        guard let responses = notification.userInfo?[UserDAO.UserInfoKey.users] as? [UserResponse], responses.count == 1 else {
-            return
-        }
-        let userId = responses[0].userId
-        if users.map(\.userId).contains(userId) {
-            needsReload = true
-        }
-    }
-    
     func reloadIfNeeded() {
-        guard needsReload else {
+        guard let client, isViewLoaded else {
             return
         }
+        let ids = Array(client.userDefaults.user[.recentlyUsedAppIDs].prefix(maxRowCount * cellCountPerRow))
+        guard needsReload || loadedIDs != ids else {
+            return
+        }
+        loadedIDs = ids
         needsReload = false
-        queue.cancelAllOperations()
-        let maxIdCount = maxRowCount * cellCountPerRow
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op, weak self] in
-            guard self != nil, !op.isCancelled, LoginManager.shared.isLoggedIn else {
-                return
-            }
-            let ids = AppGroupUserDefaults.User.recentlyUsedAppIds.prefix(maxIdCount)
-            let users = UserDAO.shared.appUsers(appIDs: ids)
-            DispatchQueue.main.sync {
-                guard let weakSelf = self, !op.isCancelled else {
-                    return
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            do {
+                let users = try await client.users.appUsers(ids: ids)
+                try Task.checkCancellation()
+                self?.reload(users: users)
+            } catch {
+                if !Task.isCancelled {
+                    self?.needsReload = true
                 }
-                weakSelf.reload(users: users)
             }
         }
-        queue.addOperation(op)
     }
     
     private func reload(users: [UserItem]) {
@@ -147,13 +146,7 @@ extension RecentAppsViewController: UICollectionViewDelegate {
         guard let parent = parent as? HomeAggregatedSearchViewController else {
             return
         }
-        let user = users[indexPath.row]
-        let vc = ConversationViewController.instance(ownerUser: user)
-        parent.searchTextField.resignFirstResponder()
-        parent.homeNavigationController?.pushViewController(vc, animated: true)
-        vc.transitionCoordinator?.animate(alongsideTransition: nil, completion: { (_) in
-            parent.homeViewController?.dismissSearch()
-        })
+        parent.openRecentApp(users[indexPath.row])
     }
     
 }

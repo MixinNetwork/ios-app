@@ -1,6 +1,7 @@
 import UIKit
+import MixinReporting
 import Combine
-import MixinServices
+import MixinClient
 
 class DeviceTransferProgressViewController: UIViewController, CheckSessionEnvironmentChild {
     
@@ -21,12 +22,15 @@ class DeviceTransferProgressViewController: UIViewController, CheckSessionEnviro
     @IBOutlet weak var progressView: UIProgressView!
     @IBOutlet weak var speedLabel: UILabel!
     
+    private let session: SignedInSession
     private let connection: Connection
     
     private var displayAwakeningToken: DisplayAwakener.Token?
     private var stateObserver: AnyCancellable?
+    private var keepAlive: ProcessKeepAliveToken?
     
-    init(connection: Connection) {
+    init(session: SignedInSession, connection: Connection) {
+        self.session = session
         self.connection = connection
         let nib = R.nib.deviceTransferProgressView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -44,10 +48,11 @@ class DeviceTransferProgressViewController: UIViewController, CheckSessionEnviro
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        Logger.general.info(category: "DeviceTransferProgress", message: "Start transfer: \(connection)")
+        session.client.logs.general.info(category: "DeviceTransferProgress", message: "Start transfer: \(connection)")
         view.isUserInteractionEnabled = false
         navigationController?.interactivePopGestureRecognizer?.isEnabled = false
         displayAwakeningToken = DisplayAwakener.shared.retain()
+        keepAlive = session.client.acquireDeviceTransferKeepAlive()
         titleLabel.font = .monospacedDigitSystemFont(ofSize: 18, weight: .medium)
         speedLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .regular)
         switch connection {
@@ -89,41 +94,47 @@ class DeviceTransferProgressViewController: UIViewController, CheckSessionEnviro
     }
     
     private func transferFailed(hint: String) {
+        keepAlive?.release()
         switch connection {
         case .server(_, .phone):
             navigationController?.interactivePopGestureRecognizer?.isEnabled = true
             alert(hint) { _ in
                 self.navigationController?.popViewController(animated: true)
-                Logger.general.info(category: "DeviceTransferProgress", message: "\(self.connection) failed and popped")
+                self.session.client.logs.general.info(category: "DeviceTransferProgress", message: "\(self.connection) failed and popped")
             }
         case .server(_, .desktop):
             navigationController?.interactivePopGestureRecognizer?.isEnabled = true
             alert(hint) { _ in
                 self.navigationController?.popViewController(animated: true)
-                Logger.general.info(category: "DeviceTransferProgress", message: "\(self.connection) failed and popped")
+                self.session.client.logs.general.info(category: "DeviceTransferProgress", message: "\(self.connection) failed and popped")
             }
-        case .client(_, .phone), .cloud:
+        case .client(_, .phone):
             alert(hint) { _ in
                 self.navigationController?.popToRootViewController(animated: true)
-                Logger.general.info(category: "DeviceTransferProgress", message: "\(self.connection) failed and popped")
+                self.session.client.logs.general.info(category: "DeviceTransferProgress", message: "\(self.connection) failed and popped")
+            }
+        case .cloud:
+            alert(hint) { _ in
+                // The databases may require an upgrade before trying again
+                self.checkSessionEnvironmentAgain()
             }
         case .client(_, .desktop):
             navigationController?.interactivePopGestureRecognizer?.isEnabled = true
-            NotificationCenter.default.post(onMainThread: MixinServices.conversationDidChangeNotification, object: nil)
             alert(hint) { _ in
                 self.navigationController?.popViewController(animated: true)
-                Logger.general.info(category: "DeviceTransferProgress", message: "\(self.connection) failed and popped")
+                self.session.client.logs.general.info(category: "DeviceTransferProgress", message: "\(self.connection) failed and popped")
             }
         }
     }
     
     private func transferSucceeded(hint: String = "") {
+        keepAlive?.release()
         switch connection {
         case .server(_, .phone):
             alert(hint) { _ in
-                LoginManager.shared.inDeviceTransfer = false
-                LoginManager.shared.loggedOutInDeviceTransfer = false
-                LoginManager.shared.logout(reason: "Device Transfer")
+                Task { @MainActor in
+                    try? await self.session.client.signOut(reason: .userInitiated)
+                }
             }
         case .server(_, .desktop):
             navigationController?.interactivePopGestureRecognizer?.isEnabled = true
@@ -132,25 +143,35 @@ class DeviceTransferProgressViewController: UIViewController, CheckSessionEnviro
             }
         case .client(_, .desktop):
             navigationController?.interactivePopGestureRecognizer?.isEnabled = true
-            NotificationCenter.default.post(onMainThread: MixinServices.conversationDidChangeNotification, object: nil)
             alert(hint) { _ in
                 self.navigationController?.popToRootViewController(animated: true)
             }
         case .client(_, .phone):
-            AppGroupUserDefaults.Account.canRestoreFromPhone = false
-            AppGroupUserDefaults.Database.isFTSInitialized = false
-            AppGroupUserDefaults.User.isCircleSynchronized = false
-            UserDatabase.reloadCurrent()
-            checkSessionEnvironmentAgain()
+            let client = session.client
+            client.userDefaults.account[.canRestoreFromPhone] = false
+            client.userDefaults.user[.isCircleSynchronized] = false
+            Task { @MainActor in
+                await self.setNeedsFTSInitialization()
+                self.checkSessionEnvironmentAgain()
+            }
         case .cloud:
-            AppGroupUserDefaults.Account.canRestoreFromPhone = false
-            AppGroupUserDefaults.Account.canRestoreMedia = true
-            AppGroupUserDefaults.Database.isFTSInitialized = false
-            AppGroupUserDefaults.User.needsRebuildDatabase = true
-            AppGroupUserDefaults.User.isCircleSynchronized = false
-            UserDatabase.reloadCurrent()
-            OutputDAO.shared.deleteAll()
+            let client = session.client
+            client.userDefaults.account[.canRestoreFromPhone] = false
+            client.userDefaults.account[.canRestoreMedia] = true
+            client.userDefaults.user[.isCircleSynchronized] = false
+            // Outputs in the backup are removed with other login states, after the upgrade
             checkSessionEnvironmentAgain()
+        }
+    }
+    
+    private func setNeedsFTSInitialization() async {
+        let client = session.client
+        do {
+            try await client.userStore { store in
+                try await store.setNeedsFTSInitialization()
+            }
+        } catch {
+            client.logs.general.error(category: "DeviceTransferProgress", message: "Failed to reset FTS: \(error)")
         }
     }
     
@@ -162,7 +183,7 @@ extension DeviceTransferProgressViewController {
     private func serverStateDidChange(_ state: DeviceTransferServer.State) {
         switch state {
         case .idle, .listening:
-            Logger.general.error(category: "DeviceTransferProgress", message: "Invalid state: \(state)")
+            session.client.logs.general.error(category: "DeviceTransferProgress", message: "Invalid state: \(state)")
         case let .transfer(progress, speed):
             updateTitleLabel(with: progress, speed: speed)
         case let .closed(reason):
@@ -173,7 +194,7 @@ extension DeviceTransferProgressViewController {
     private func clientStateDidChange(_ state: DeviceTransferClient.State) {
         switch state {
         case .idle:
-            Logger.general.warn(category: "DeviceTransferProgress", message: "Invalid state: \(state)")
+            session.client.logs.general.warning(category: "DeviceTransferProgress", message: "Invalid state: \(state)")
         case let .transfer(progress, speed):
             updateTitleLabel(with: progress, speed: speed)
         case let .closed(reason):
@@ -212,14 +233,14 @@ extension DeviceTransferProgressViewController {
             transferSucceeded(hint: hint)
             speedLabel.isHidden = true
             stateObserver?.cancel()
-            Logger.general.info(category: "DeviceTransferProgress", message: "Transfer succeeded")
+            session.client.logs.general.info(category: "DeviceTransferProgress", message: "Transfer succeeded")
         case .exception(let error):
             let hint = R.string.localizable.device_transfer_failed()
             titleLabel.text = hint
             transferFailed(hint: hint)
             speedLabel.isHidden = true
             stateObserver?.cancel()
-            Logger.general.error(category: "DeviceTransferProgress", message: "Transfer failed: \(error)")
+            session.client.logs.general.error(category: "DeviceTransferProgress", message: "Transfer failed: \(error)")
         }
     }
     
@@ -229,11 +250,13 @@ extension DeviceTransferProgressViewController {
 extension DeviceTransferProgressViewController {
     
     private func restoreFromCloud() {
+        let client = session.client
+        let identityNumber = client.identityNumber
         DispatchQueue.global().async {
             guard FileManager.default.ubiquityIdentityToken != nil else {
                 return
             }
-            guard let backupDir = backupUrl else {
+            guard let backupDir = backupURL(identityNumber: identityNumber) else {
                 return
             }
             var cloudURL = backupDir.appendingPathComponent(backupDatabaseName)
@@ -241,11 +264,10 @@ extension DeviceTransferProgressViewController {
                 cloudURL = backupDir.appendingPathComponent("mixin.backup.db")
             }
             guard cloudURL.isStoredCloud else {
-                Logger.general.info(category: "DeviceTransferProgress", message: "Restore from icloud, Missing file: \(cloudURL.suffix(base: backupDir))")
-                reporter.report(error: MixinError.missingBackup)
+                self.session.client.logs.general.info(category: "DeviceTransferProgress", message: "Restore from icloud, Missing file: \(cloudURL.suffix(base: backupDir))")
+                ErrorReporting.report(error: MixinError.missingBackup)
                 return
             }
-            let localURL = AppGroupContainer.userDatabaseUrl
             do {
                 if !cloudURL.isDownloaded {
                     try self.downloadFromCloud(cloudURL: cloudURL, progress: { (progress) in
@@ -253,29 +275,29 @@ extension DeviceTransferProgressViewController {
                         self.titleLabel.text = R.string.localizable.restoring_chat_progress(String(format: "%.1f", progress))
                     })
                 } else {
-                    Logger.general.info(category: "DeviceTransferProgress", message: "Restore from icloud, file not downloaded: \(cloudURL.suffix(base: backupDir))")
-                }
-                if FileManager.default.fileExists(atPath: localURL.path) {
-                    UserDatabase.closeCurrent()
-                    try FileManager.default.removeItem(at: localURL)
-                }
-                try FileManager.default.copyItem(at: cloudURL, to: localURL)
-                DispatchQueue.main.async {
-                    self.transferSucceeded()
+                    self.session.client.logs.general.info(category: "DeviceTransferProgress", message: "Restore from icloud, file not downloaded: \(cloudURL.suffix(base: backupDir))")
                 }
             } catch {
-                Logger.general.error(category: "DeviceTransferProgress", message: "Restore from icloud, restoration at: \(cloudURL.suffix(base: backupDir)), failed for: \(error)")
-                if FileManager.default.fileExists(atPath: localURL.path) {
-                    UserDatabase.closeCurrent()
-                    try? FileManager.default.removeItem(at: localURL)
+                self.restorationFromCloudFailed(error: error, cloudURL: cloudURL, backupDirectory: backupDir)
+                return
+            }
+            Task { @MainActor [cloudURL] in
+                do {
+                    try await client.replaceUserDatabase(withBackupAt: cloudURL)
+                    self.transferSucceeded()
+                } catch {
+                    self.restorationFromCloudFailed(error: error, cloudURL: cloudURL, backupDirectory: backupDir)
                 }
-                UserDatabase.reloadCurrent()
-                DispatchQueue.main.async {
-                    self.transferFailed(hint: R.string.localizable.restore_chat_history_failed())
-                }
-                reporter.report(error: error)
             }
         }
+    }
+    
+    private nonisolated func restorationFromCloudFailed(error: any Error, cloudURL: URL, backupDirectory: URL) {
+        DispatchQueue.main.async {
+            self.session.client.logs.general.error(category: "DeviceTransferProgress", message: "Restore from icloud, restoration at: \(cloudURL.suffix(base: backupDirectory)), failed for: \(error)")
+            self.transferFailed(hint: R.string.localizable.restore_chat_history_failed())
+        }
+        ErrorReporting.report(error: error)
     }
     
     private func downloadFromCloud(cloudURL: URL, progress: @escaping (Float) -> Void) throws {
@@ -321,7 +343,7 @@ extension DeviceTransferProgressViewController {
 extension DeviceTransferProgressViewController {
     
     @objc private func applicationDidEnterBackground() {
-        Logger.general.info(category: "DeviceTransferProgress", message: "Did enter background")
+        session.client.logs.general.info(category: "DeviceTransferProgress", message: "Did enter background")
     }
     
 }

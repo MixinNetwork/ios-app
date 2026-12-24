@@ -1,15 +1,18 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class WalletSearchViewController<ModelController: WalletSearchModelController>: UIViewController, SearchNavigationAnimating {
+    
+    let session: SignedInSession
     
     private let searchBoxView = SearchBoxView()
     private let recents: WalletSearchRecentsViewController<ModelController>
     private let searchResults: WalletSearchResultsViewController<ModelController>
     
-    init(modelController: ModelController) {
-        self.recents = WalletSearchRecentsViewController(modelController: modelController)
-        self.searchResults = WalletSearchResultsViewController(modelController: modelController)
+    init(session: SignedInSession, modelController: ModelController) {
+        self.session = session
+        self.recents = WalletSearchRecentsViewController(session: session, modelController: modelController)
+        self.searchResults = WalletSearchResultsViewController(session: session, modelController: modelController)
         super.init(nibName: nil, bundle: nil)
     }
     

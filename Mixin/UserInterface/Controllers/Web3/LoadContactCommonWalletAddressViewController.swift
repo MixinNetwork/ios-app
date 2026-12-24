@@ -1,8 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class LoadContactCommonWalletAddressViewController: IntroductionViewController {
     
+    private let session: SignedInSession
     private let payment: Web3SendingTokenPayment
     private let user: UserItem
     private let chainID: String
@@ -12,7 +13,13 @@ final class LoadContactCommonWalletAddressViewController: IntroductionViewContro
     
     private weak var errorDescriptionLabel: UILabel?
     
-    init(payment: Web3SendingTokenPayment, user: UserItem, chainID: String) {
+    init(
+        session: SignedInSession,
+        payment: Web3SendingTokenPayment,
+        user: UserItem,
+        chainID: String,
+    ) {
+        self.session = session
         self.payment = payment
         self.user = user
         self.chainID = chainID
@@ -114,22 +121,28 @@ final class LoadContactCommonWalletAddressViewController: IntroductionViewContro
     }
     
     private func fetchAddress(user: UserItem, chainID: String) {
-        RouteAPI.userAddressDestination(
-            userID: user.userId,
-            chainID: chainID
-        ) { [payment, weak self] result in
-            switch result {
-            case .success(let address):
+        Task { @MainActor [weak self, session, payment] in
+            do {
+                let address = try await session.route.web3.userAddressDestination(
+                    userID: user.userId,
+                    chainID: chainID,
+                )
+                guard let self else {
+                    return
+                }
                 let addressPayment = Web3SendingTokenToAddressPayment(
                     payment: payment,
                     toAddress: address,
-                    toAddressLabel: .contact(user)
+                    toAddressLabel: .contact(user),
                 )
-                let inputAmount = Web3TransferInputAmountViewController(payment: addressPayment)
-                self?.navigationController?.pushViewController(replacingCurrent: inputAmount, animated: true)
-            case .failure(.response(.notFound)):
+                let inputAmount = Web3TransferInputAmountViewController(
+                    session: session,
+                    payment: addressPayment,
+                )
+                self.navigationController?.pushViewController(replacingCurrent: inputAmount, animated: true)
+            } catch BotAPIError.response(.notFound) {
                 self?.showNotFound()
-            case .failure(let error):
+            } catch {
                 self?.showError(error.localizedDescription)
             }
         }

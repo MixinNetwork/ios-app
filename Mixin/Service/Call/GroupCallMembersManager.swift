@@ -1,227 +1,250 @@
 import Foundation
-import MixinServices
+import MixinClient
 
-// This is a global storage for group call's members
-// Members are first retrived when user opens a conversation or a KRAKEN_PUBLISH is received,
-// then they are in sync with corresponding Kraken messages
-// User himself is NOT stored here
+// Account-scoped storage for active group call members.
+// Members are first retrieved when a conversation opens or KRAKEN_PUBLISH is received,
+// then kept in sync with Kraken signals and 30-second peer polling.
+// The current user is NOT stored here.
 
-class GroupCallMembersManager {
+@MainActor
+final class GroupCallMembersManager {
     
     enum UserInfoKey {
-        static let userIds = "uids"
-        static let conversationId = "cid"
+        static let userIDs = "uids"
+        static let conversationID = "cid"
     }
     
     static let membersDidChangeNotification = Notification.Name("one.mixin.messenger.GroupCallMembersManager.MembersDidChange")
     
-    // Modification to memberIds will happen on this queue
-    private let messenger = KrakenMessageRetriever()
-    private let queue = Queue(label: "one.mixin.messenger.GroupCallMembersManager")
-    private let pollingInterval: TimeInterval = 30
-    private let pollingTimers = NSMapTable<NSString, Timer>(keyOptions: .copyIn, valueOptions: .weakMemory)
+    private let client: MixinClient
+    private let pollingInterval: Duration = .seconds(30)
     
-    // Access on main queue
-    private var memberIds = [String: [String]]()
+    private var memberIDsByConversation: [String: [String]] = [:]
+    private var loadTasks: [String: Task<[String], Never>] = [:]
+    private var pollingTasks: [String: Task<Void, Never>] = [:]
+    private var isInvalidated = false
     
-    init() {
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(participantDidChange(_:)),
-                                               name: ParticipantDAO.participantDidChangeNotification,
-                                               object: nil)
+    init(client: MixinClient) {
+        self.client = client
     }
     
-    func loadMembersAsynchornously(forConversationWith id: String) {
-        queue.async {
-            self.load(forConversationWith: id)
+    func invalidate() {
+        isInvalidated = true
+        for task in loadTasks.values {
+            task.cancel()
         }
+        loadTasks.removeAll()
+        for task in pollingTasks.values {
+            task.cancel()
+        }
+        pollingTasks.removeAll()
+        memberIDsByConversation.removeAll()
     }
     
-    func memberIds(forConversationWith id: String) -> [String] {
-        assert(Thread.isMainThread)
-        return memberIds[id] ?? []
+    func memberIDs(forConversationWith id: String) -> [String] {
+        memberIDsByConversation[id] ?? []
     }
     
-    func requestMemberIds(forConversationWith id: String) -> [String] {
-        assert(!Thread.isMainThread, "This function may blocks, call it on background queue")
-        
-        var savedMemberIds: [String]? {
-            Queue.main.autoSync { self.memberIds[id] }
-        }
-        
-        if let ids = savedMemberIds {
-            return ids
-        } else {
-            queue.autoSync {
-                load(forConversationWith: id)
-            }
-            return savedMemberIds ?? []
-        }
-    }
-    
-    private func load(forConversationWith id: String) {
-        assert(queue.isCurrent)
-        let isConversationLoaded = DispatchQueue.main.sync {
-            self.memberIds[id] != nil
-        }
-        guard !isConversationLoaded else {
+    func loadMembers(forConversationWith id: String) {
+        guard !isInvalidated else {
             return
         }
-        if ParticipantDAO.shared.userId(myUserId, isParticipantOfConversationId: id) {
-            guard let peers = messenger.requestPeers(forConversationWith: id) else {
-                Logger.call.info(category: "GroupCallMembersManager", message: "Load members failed for conversation: \(id)")
-                return
+        guard memberIDsByConversation[id] == nil else {
+            if let existing = memberIDsByConversation[id], !existing.isEmpty {
+                beginPolling(forConversationWith: id)
             }
-            Logger.call.info(category: "GroupCallMembersManager", message: "\(peers.count) members are loaded for conversation: \(id)")
-            let memberIds = peers.map(\.userId)
-            DispatchQueue.main.sync {
-                self.memberIds[id] = memberIds
-                let userInfo: [String: Any] = [
-                    Self.UserInfoKey.conversationId: id,
-                    Self.UserInfoKey.userIds: memberIds
-                ]
-                NotificationCenter.default.post(name: Self.membersDidChangeNotification,
-                                                object: self,
-                                                userInfo: userInfo)
-                if !memberIds.isEmpty {
+            return
+        }
+        _ = startLoadTask(forConversationWith: id)
+    }
+    
+    func requestMemberIDs(forConversationWith id: String) async -> [String] {
+        guard !isInvalidated else {
+            return []
+        }
+        if let cached = memberIDsByConversation[id] {
+            return cached
+        }
+        let task = startLoadTask(forConversationWith: id)
+        return await task.value
+    }
+    
+    func addMember(with userID: String, toConversationWith conversationID: String) {
+        guard !isInvalidated, userID != client.userID else {
+            return
+        }
+        client.logs.call.info(category: "GroupCallMembersManager", message: "Add member: \(userID), to: \(conversationID)")
+        var ids = memberIDsByConversation[conversationID] ?? []
+        if !ids.contains(userID) {
+            ids.append(userID)
+            memberIDsByConversation[conversationID] = ids
+            postMembersDidChange(conversationID: conversationID, userIDs: ids)
+        }
+        beginPolling(forConversationWith: conversationID)
+    }
+    
+    func removeMember(with userID: String, fromConversationWith conversationID: String) {
+        guard !isInvalidated, var members = memberIDsByConversation[conversationID] else {
+            return
+        }
+        client.logs.call.info(category: "GroupCallMembersManager", message: "Remove member: \(userID), from: \(conversationID)")
+        let countBefore = members.count
+        members.removeAll { $0 == userID }
+        if members.count != countBefore {
+            memberIDsByConversation[conversationID] = members
+            postMembersDidChange(conversationID: conversationID, userIDs: members)
+        }
+        if members.isEmpty {
+            endPolling(forConversationWith: conversationID)
+        }
+    }
+    
+    func handleParticipantsChanged(conversationID: String) {
+        guard !isInvalidated,
+              let members = memberIDsByConversation[conversationID],
+              !members.isEmpty
+        else {
+            return
+        }
+        let client = self.client
+        Task { @MainActor [weak self] in
+            do {
+                let participant = try await client.participants.fetch(
+                    conversationID: conversationID,
+                    userID: client.userID,
+                )
+                guard let self, !self.isInvalidated, participant == nil else {
+                    return
+                }
+                self.memberIDsByConversation[conversationID] = []
+                self.endPolling(forConversationWith: conversationID)
+                self.postMembersDidChange(conversationID: conversationID, userIDs: [])
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.call.error(category: "GroupCallMembersManager", message: "Failed to check participant: \(error)")
+                }
+            }
+        }
+    }
+    
+    @discardableResult
+    private func startLoadTask(forConversationWith id: String) -> Task<[String], Never> {
+        if let existing = loadTasks[id] {
+            return existing
+        }
+        let client = self.client
+        let task = Task<[String], Never> { @MainActor [weak self] in
+            defer {
+                self?.loadTasks.removeValue(forKey: id)
+            }
+            guard let self, !self.isInvalidated else {
+                return []
+            }
+            do {
+                let participant = try await client.participants.fetch(
+                    conversationID: id,
+                    userID: client.userID,
+                )
+                guard !Task.isCancelled, !self.isInvalidated else {
+                    return []
+                }
+                guard participant != nil else {
+                    let previous = self.memberIDsByConversation[id]
+                    self.memberIDsByConversation[id] = []
+                    self.endPolling(forConversationWith: id)
+                    if previous != [] {
+                        self.postMembersDidChange(conversationID: id, userIDs: [])
+                    }
+                    return []
+                }
+                let peers = try await client.listKrakenPeers(conversationID: id, timeout: .seconds(5))
+                guard !Task.isCancelled, !self.isInvalidated else {
+                    return []
+                }
+                let ids = peers.map(\.userID).filter { $0 != client.userID }
+                client.logs.call.info(category: "GroupCallMembersManager", message: "\(ids.count) members are loaded for conversation: \(id)")
+                self.memberIDsByConversation[id] = ids
+                self.postMembersDidChange(conversationID: id, userIDs: ids)
+                if !ids.isEmpty {
                     self.beginPolling(forConversationWith: id)
                 }
+                return ids
+            } catch {
+                if !Task.isCancelled && !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.call.info(category: "GroupCallMembersManager", message: "Load members failed for conversation: \(id), error: \(error)")
+                }
+                return self.memberIDsByConversation[id] ?? []
             }
-        } else {
-            DispatchQueue.main.sync {
-                guard self.memberIds[id] != [] else {
+        }
+        loadTasks[id] = task
+        return task
+    }
+    
+    private func beginPolling(forConversationWith conversationID: String) {
+        guard !isInvalidated, pollingTasks[conversationID] == nil else {
+            return
+        }
+        let client = self.client
+        let interval = self.pollingInterval
+        client.logs.call.info(category: "PeerPolling", message: "Begin polling members for \(conversationID)")
+        pollingTasks[conversationID] = Task { @MainActor [weak self] in
+            defer {
+                self?.pollingTasks.removeValue(forKey: conversationID)
+            }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: interval)
+                } catch {
                     return
                 }
-                self.memberIds[id] = []
-                let userInfo: [String: Any] = [
-                    Self.UserInfoKey.conversationId: id,
-                    Self.UserInfoKey.userIds: []
-                ]
-                NotificationCenter.default.post(name: Self.membersDidChangeNotification,
-                                                object: self,
-                                                userInfo: userInfo)
-            }
-        }
-    }
-    
-    @objc func participantDidChange(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[ParticipantDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard let memberIds = memberIds[conversationId], !memberIds.isEmpty else {
-            return
-        }
-        queue.async {
-            guard !ParticipantDAO.shared.userId(myUserId, isParticipantOfConversationId: conversationId) else {
-                return
-            }
-            self.memberIds[conversationId] = []
-            let userInfo: [String: Any] = [
-                Self.UserInfoKey.conversationId: conversationId,
-                Self.UserInfoKey.userIds: []
-            ]
-            NotificationCenter.default.post(onMainThread: Self.membersDidChangeNotification,
-                                            object: self,
-                                            userInfo: userInfo)
-        }
-    }
-    
-}
-
-// MARK: - Update
-extension GroupCallMembersManager {
-    
-    func addMember(with userId: String, toConversationWith conversationId: String) {
-        Logger.call.info(category: "GroupCallMembersManager", message: "Add member: \(userId), to: \(conversationId)")
-        Queue.main.autoSync {
-            var ids = self.memberIds[conversationId] ?? []
-            if !ids.contains(userId) {
-                ids.append(userId)
-                self.memberIds[conversationId] = ids
-                let userInfo: [String: Any] = [
-                    Self.UserInfoKey.conversationId: conversationId,
-                    Self.UserInfoKey.userIds: ids
-                ]
-                NotificationCenter.default.post(name: Self.membersDidChangeNotification, object: self, userInfo: userInfo)
-            }
-            self.beginPolling(forConversationWith: conversationId)
-        }
-    }
-    
-    func removeMember(with userId: String, fromConversationWith conversationId: String) {
-        Queue.main.autoSync {
-            guard var members = self.memberIds[conversationId] else {
-                return
-            }
-            Logger.call.info(category: "GroupCallMembersManager", message: "Remove member: \(userId), from: \(conversationId)")
-            let countBefore = members.count
-            members.removeAll(where: { $0 == userId })
-            if members.count != countBefore {
-                self.memberIds[conversationId] = members
-                let userInfo: [String: Any] = [
-                    Self.UserInfoKey.conversationId: conversationId,
-                    Self.UserInfoKey.userIds: members
-                ]
-                NotificationCenter.default.post(name: Self.membersDidChangeNotification, object: self, userInfo: userInfo)
-            }
-            if members.isEmpty {
-                endPolling(forConversationWith: conversationId)
-            }
-        }
-    }
-    
-}
-
-// MARK: - Polling
-extension GroupCallMembersManager {
-    
-    private func beginPolling(forConversationWith conversationId: String) {
-        assert(Thread.isMainThread)
-        let key = conversationId as NSString
-        guard self.pollingTimers.object(forKey: key) == nil else {
-            return
-        }
-        let timer = Timer.scheduledTimer(withTimeInterval: pollingInterval, repeats: true) { [weak self] (timer) in
-            guard let self = self else {
-                Logger.call.info(category: "PeerPolling", message: "manager of \(conversationId) is nil out")
-                timer.invalidate()
-                return
-            }
-            self.queue.async {
-                guard let peers = self.messenger.requestPeers(forConversationWith: conversationId) else {
-                    Logger.call.info(category: "PeerPolling", message: "Peer request failed. cid: \(conversationId)")
+                guard let self, !self.isInvalidated else {
                     return
                 }
-                let remoteUserIds = Set(peers.map(\.userId))
-                Logger.call.info(category: "PeerPolling", message: "cid: \(conversationId), remote id: \(remoteUserIds)")
-                var localUserIds = self.memberIds[conversationId] ?? []
-                Logger.call.info(category: "PeerPolling", message: "cid: \(conversationId), local id: \(localUserIds)")
-                localUserIds = localUserIds.filter(remoteUserIds.contains)
-                self.memberIds[conversationId] = localUserIds
-                if localUserIds.isEmpty {
-                    timer.invalidate()
-                    Logger.call.info(category: "PeerPolling", message: "Member polling for \(conversationId) ends")
+                do {
+                    let peers = try await client.listKrakenPeers(
+                        conversationID: conversationID,
+                        timeout: .seconds(5),
+                    )
+                    guard !Task.isCancelled, !self.isInvalidated else {
+                        return
+                    }
+                    let remoteUserIDs = Set(peers.map(\.userID).filter { $0 != client.userID })
+                    let localUserIDs = self.memberIDsByConversation[conversationID] ?? []
+                    client.logs.call.info(category: "PeerPolling", message: "cid: \(conversationID), remote id: \(remoteUserIDs), local id: \(localUserIDs)")
+                    let filtered = localUserIDs.filter(remoteUserIDs.contains)
+                    self.memberIDsByConversation[conversationID] = filtered
+                    self.postMembersDidChange(conversationID: conversationID, userIDs: filtered)
+                    if filtered.isEmpty {
+                        client.logs.call.info(category: "PeerPolling", message: "Member polling for \(conversationID) ends")
+                        return
+                    }
+                } catch {
+                    if !Task.isCancelled && !MixinClientError.isLifecycleInterruption(error) {
+                        client.logs.call.info(category: "PeerPolling", message: "Peer request failed. cid: \(conversationID), error: \(error)")
+                    }
                 }
-                let userInfo: [String: Any] = [
-                    Self.UserInfoKey.conversationId: conversationId,
-                    Self.UserInfoKey.userIds: localUserIds
-                ]
-                NotificationCenter.default.post(onMainThread: Self.membersDidChangeNotification,
-                                                object: self,
-                                                userInfo: userInfo)
             }
         }
-        pollingTimers.setObject(timer, forKey: key)
-        Logger.call.info(category: "PeerPolling", message: "Begin polling members for \(conversationId)")
     }
     
     private func endPolling(forConversationWith id: String) {
-        assert(Thread.isMainThread)
-        guard let timer = pollingTimers.object(forKey: id as NSString) else {
+        guard let task = pollingTasks.removeValue(forKey: id) else {
             return
         }
-        timer.invalidate()
-        Logger.call.info(category: "PeerPolling", message: "End polling members for \(id)")
+        task.cancel()
+        client.logs.call.info(category: "PeerPolling", message: "End polling members for \(id)")
+    }
+    
+    private func postMembersDidChange(conversationID: String, userIDs: [String]) {
+        let userInfo: [String: Any] = [
+            Self.UserInfoKey.conversationID: conversationID,
+            Self.UserInfoKey.userIDs: userIDs,
+        ]
+        NotificationCenter.default.post(
+            name: Self.membersDidChangeNotification,
+            object: self,
+            userInfo: userInfo,
+        )
     }
     
 }

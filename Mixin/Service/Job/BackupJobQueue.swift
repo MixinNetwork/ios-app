@@ -1,29 +1,68 @@
 import Foundation
-import MixinServices
+import MixinClient
+import MixinReporting
 
-class BackupJobQueue: JobQueue {
+@MainActor
+final class BackupJobQueue {
     
-    static let shared = BackupJobQueue()
+    private(set) var backupJob: BackupJob?
+    private(set) var restoreJob: RestoreJob?
     
-    var isBackingUp: Bool {
-        return backupJob != nil
-    }
-
-    var isRestoring: Bool {
-        return restoreJob != nil
-    }
+    private let client: MixinClient
+    private var task: Task<Void, Never>?
     
-    var backupJob: BackupJob? {
-        return findJobById(jodId: BackupJob.sharedId) as? BackupJob
-    }
-
-    var restoreJob: RestoreJob? {
-        return findJobById(jodId: RestoreJob.sharedId) as? RestoreJob
+    init(client: MixinClient) {
+        self.client = client
     }
     
-    init() {
-        super.init(maxConcurrentOperationCount: 1)
+    /// Restores pending media before backing up, since a backup removes cloud files that don't exist locally.
+    func start(immediately: Bool) {
+        guard task == nil else {
+            return
+        }
+        let backupJob = BackupJob(client: client)
+        let restoreJob: RestoreJob?
+        if client.userDefaults.account[.canRestoreMedia] {
+            restoreJob = RestoreJob(client: client)
+            self.restoreJob = restoreJob
+        } else {
+            restoreJob = nil
+            self.backupJob = backupJob
+        }
+        task = Task { [weak self] in
+            if let restoreJob {
+                do {
+                    try await restoreJob.run()
+                } catch {
+                    if !MixinClientError.isLifecycleInterruption(error) {
+                        ErrorReporting.report(error: error)
+                    }
+                }
+                guard let self else {
+                    return
+                }
+                self.restoreJob = nil
+                self.backupJob = backupJob
+                NotificationCenter.default.post(name: BackupJob.backupDidChangeNotification, object: self)
+            }
+            do {
+                try await backupJob.run(immediately: immediately)
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    ErrorReporting.report(error: error)
+                }
+            }
+            guard let self else {
+                return
+            }
+            self.backupJob = nil
+            self.task = nil
+            NotificationCenter.default.post(name: BackupJob.backupDidChangeNotification, object: self)
+        }
+    }
+    
+    func cancel() {
+        task?.cancel()
     }
     
 }
-

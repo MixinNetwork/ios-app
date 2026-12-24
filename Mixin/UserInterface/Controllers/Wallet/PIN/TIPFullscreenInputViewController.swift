@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TIPFullscreenInputViewController: UIViewController {
     
@@ -59,6 +59,8 @@ final class TIPFullscreenInputViewController: UIViewController {
     @IBOutlet weak var subtitleLabel: UILabel!
     @IBOutlet weak var continueButton: ConfigurationBasedBusyButton!
     
+    private let session: SignedInSession
+    private let logger: MixinLogger
     private let action: Action
     private let confirmationStepCount = 2
     
@@ -74,7 +76,9 @@ final class TIPFullscreenInputViewController: UIViewController {
         navigationController as? TIPNavigationController
     }
     
-    init(action: Action) {
+    init(session: SignedInSession, action: Action) {
+        self.session = session
+        logger = session.client.logs.tip
         self.action = action
         let nib = R.nib.tipFullscreenInputView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -97,7 +101,7 @@ final class TIPFullscreenInputViewController: UIViewController {
         let title: String
         switch action {
         case .create(.input):
-            reporter.report(event: .signUpPINSet)
+            EventReporting.report(event: .signUpPINSet)
             title = R.string.localizable.tip_create_pin_title()
             subtitleLabel.text = ""
         case .change(_, .verify):
@@ -155,7 +159,7 @@ final class TIPFullscreenInputViewController: UIViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        Logger.tip.info(category: "TIPFullscreenInput", message: "View did appear with action: \(action.debugDescription)")
+        logger.info(category: "TIPFullscreenInput", message: "View did appear with action: \(action.debugDescription)")
     }
     
     @IBAction func pinFieldEditingChanged(_ field: PinField) {
@@ -177,7 +181,10 @@ final class TIPFullscreenInputViewController: UIViewController {
         
         switch action {
         case .create(.input):
-            let next = TIPFullscreenInputViewController(action: .create(.confirmation(step: 0, previous: pin)))
+            let next = TIPFullscreenInputViewController(
+                session: session,
+                action: .create(.confirmation(step: 0, previous: pin)),
+            )
             navigationController?.pushViewController(next, animated: true)
         case let .create(.confirmation(step, previous)):
             guard pin == previous else {
@@ -187,34 +194,40 @@ final class TIPFullscreenInputViewController: UIViewController {
                 return
             }
             if step == confirmationStepCount - 1 {
-                let quiz = TIPQuizViewController(pin: pin)
+                let quiz = TIPQuizViewController(session: session, pin: pin)
                 navigationController?.pushViewController(replacingCurrent: quiz, animated: true)
             } else {
                 let next = TIPFullscreenInputViewController(
+                    session: session,
                     action: .create(.confirmation(step: step + 1, previous: pin))
                 )
                 navigationController?.pushViewController(replacingCurrent: next, animated: true)
             }
         case let .change(fromLegacy, .verify):
             isBusy = true
-            AccountAPI.verify(pin: pin) { result in
-                self.isBusy = false
-                switch result {
-                case .success:
-                    Logger.tip.info(category: "TIPFullscreenInput", message: "PIN verified")
-                    AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
-                    let next = TIPFullscreenInputViewController(action: .change(fromLegacy, .input(old: pin)))
+            Task { [session] in
+                defer { isBusy = false }
+                do {
+                    try await session.tip.verifyPIN(pin)
+                    self.logger.info(category: "TIPFullscreenInput", message: "PIN verified")
+                    session.client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
+                    let next = TIPFullscreenInputViewController(
+                        session: self.session,
+                        action: .change(fromLegacy, .input(old: pin)),
+                    )
                     self.navigationController?.pushViewController(next, animated: true)
-                case let .failure(error):
-                    Logger.tip.error(category: "TIPFullscreenInput", message: "PIN verification failed: \(error)")
+                } catch {
+                    self.logger.error(category: "TIPFullscreenInput", message: "PIN verification failed: \(error)")
                     self.pinField.clear()
-                    PINVerificationFailureHandler.handle(error: error) { (description) in
-                        self.alert(description)
-                    }
+                    let description = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+                    alert(description)
                 }
             }
         case let .change(fromLegacy, .input(old)):
-            let next = TIPFullscreenInputViewController(action: .change(fromLegacy, .confirmation(step: 0, old: old, new: pin)))
+            let next = TIPFullscreenInputViewController(
+                session: session,
+                action: .change(fromLegacy, .confirmation(step: 0, old: old, new: pin)),
+            )
             navigationController?.pushViewController(next, animated: true)
         case let .change(fromLegacy, .confirmation(step, old, new)):
             guard pin == new else {
@@ -230,10 +243,13 @@ final class TIPFullscreenInputViewController: UIViewController {
                 } else {
                     action = .change(old: .tip(old), new: new)
                 }
-                let viewController = TIPActionViewController(action: action)
+                let viewController = TIPActionViewController(session: session, action: action)
                 navigationController?.setViewControllers([viewController], animated: true)
             } else {
-                let next = TIPFullscreenInputViewController(action: .change(fromLegacy, .confirmation(step: step + 1, old: old, new: new)))
+                let next = TIPFullscreenInputViewController(
+                    session: session,
+                    action: .change(fromLegacy, .confirmation(step: step + 1, old: old, new: new)),
+                )
                 navigationController?.pushViewController(next, animated: true)
             }
         }
@@ -247,6 +263,7 @@ final class TIPFullscreenInputViewController: UIViewController {
     
     @objc func presentCustomerService(_ sender: Any) {
         CustomerServiceViewController.invoke(
+            session: session,
             presentLoginLogsOnLongPressingTitle: true,
             reportingTags: ["source": "tip_\(action.debugDescription)"],
         )

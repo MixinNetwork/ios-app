@@ -1,18 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TransferReceiverViewController: UserItemPeerViewController<PeerCell> {
     
     var onSelect: ((UserItem) -> Void)?
-    
-    init() {
-        let nib = R.nib.peerView
-        super.init(nibName: nib.name, bundle: nib.bundle)
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("Storyboard not supported")
-    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -22,7 +13,7 @@ final class TransferReceiverViewController: UserItemPeerViewController<PeerCell>
     override func catalog(users: [UserItem]) -> (titles: [String], models: [UserItem]) {
         let transferReceiver = users.filter({ (user) -> Bool in
             if user.isBot {
-                return user.appCreatorId == myUserId
+                return user.appCreatorId == client.userID
             } else {
                 return true
             }

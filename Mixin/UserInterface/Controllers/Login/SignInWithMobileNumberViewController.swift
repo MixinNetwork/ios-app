@@ -1,28 +1,25 @@
 import UIKit
+import MixinReporting
 import CoreTelephony
-import Alamofire
-import MixinServices
+import MixinClient
 
 final class SignInWithMobileNumberViewController: MobileNumberViewController {
     
     private let cellularData = CTCellularData()
+    private let client: OnboardingClient
     private let loginSource: String
     
     private weak var signUpButton: UIButton!
     private weak var actionStackViewToKeyboardConstraint: NSLayoutConstraint!
     private weak var actionStackViewToSignUpConstraint: NSLayoutConstraint!
     
-    private lazy var captcha = Captcha(viewController: self)
+    private lazy var captcha = Captcha(viewController: self, logger: client.logs.login)
     
     private var isViewAppearing = false
     private var isBusy = false
-    private var request: Request?
     
-    private var isNetworkPermissionRestricted: Bool {
-        cellularData.restrictedState == .restricted && !ReachabilityManger.shared.isReachable
-    }
-    
-    init(loginSource: String) {
+    init(client: OnboardingClient, loginSource: String) {
+        self.client = client
         self.loginSource = loginSource
         super.init(style: .secondary)
     }
@@ -91,7 +88,7 @@ final class SignInWithMobileNumberViewController: MobileNumberViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         
         textField.becomeFirstResponder()
-        reporter.report(
+        EventReporting.report(
             event: .loginStart,
             tags: [
                 "type": "phone_number",
@@ -116,7 +113,7 @@ final class SignInWithMobileNumberViewController: MobileNumberViewController {
         alert.addAction(UIAlertAction(title: R.string.localizable.change(), style: .cancel, handler: nil))
         alert.addAction(UIAlertAction(title: R.string.localizable.confirm(), style: .default, handler: { _ in
             self.requestVerificationCode(captchaToken: nil)
-            reporter.report(event: .loginSMSSendConfirmed)
+            EventReporting.report(event: .loginSMSSendConfirmed)
         }))
         present(alert, animated: true, completion: nil)
     }
@@ -129,7 +126,7 @@ final class SignInWithMobileNumberViewController: MobileNumberViewController {
     }
     
     @objc private func signup(_ sender: Any) {
-        let intro = CreateAccountIntroductionViewController(signUpSource: "login_phone_number")
+        let intro = CreateAccountIntroductionViewController(client: client, signUpSource: "login_phone_number")
         present(intro, animated: true)
     }
     
@@ -157,7 +154,7 @@ final class SignInWithMobileNumberViewController: MobileNumberViewController {
 
 extension SignInWithMobileNumberViewController: Captcha.Reporting {
     
-    var reportingContent: (event: Reporter.Event, type: String?) {
+    var reportingContent: (event: EventReporting.Event, type: String?) {
         (event: .loginCAPTCHA, type: "phone_number")
     }
     
@@ -173,76 +170,64 @@ extension SignInWithMobileNumberViewController {
     
     private func requestVerificationCode(captchaToken token: CaptchaToken?) {
         updateViews(isBusy: true)
-        Logger.login.info(category: "SignUpWithMobileNumber", message: "Request code")
+        client.logs.login.info(category: "SignUpWithMobileNumber", message: "Request code")
         let phoneNumber = fullNumber(withSpacing: false)
         let displayPhoneNumber = fullNumber(withSpacing: true)
-        self.request = AccountAPI.sessionVerifications(
-            phoneNumber: phoneNumber,
-            captchaToken: token
-        ) { [weak self] (result) in
-            guard let self else {
-                return
-            }
-            switch result {
-            case let .success(verification):
+        let parameters = token?.asVerificationParameters()
+        Task { [weak self, client] in
+            do {
+                let verification = try await client.http.verifications(
+                    phoneNumber: phoneNumber,
+                    captchaParameters: parameters,
+                )
+                guard let self else {
+                    return
+                }
                 let context = MobileNumberLoginContext(
+                    client: client,
                     phoneNumber: phoneNumber,
                     displayPhoneNumber: displayPhoneNumber,
-                    deactivation: verification.deactivation,
+                    deactivation: Deactivation(
+                        requestedAt: verification.deactivationRequestedAt,
+                        effectiveAt: verification.deactivationEffectiveAt,
+                    ),
                     verificationID: verification.id,
-                    hasEmergencyContact: verification.hasEmergencyContact
+                    hasEmergencyContact: verification.hasEmergencyContact,
                 )
                 let verify = PhoneNumberLoginVerificationCodeViewController(context: context)
-                self.navigationController?.pushViewController(verify, animated: true)
-                self.updateViews(isBusy: false)
-            case let .failure(.response(error)) where .requiresCaptcha ~= error:
-                self.captcha.validate(errorDescription: error.description) { [weak self] (result) in
+                navigationController?.pushViewController(verify, animated: true)
+                updateViews(isBusy: false)
+            } catch let HTTPClient.HTTPClientError.response(error) where error == .requiresCaptcha {
+                self?.captcha.validate(errorDescription: error.description) { [weak self] result in
                     switch result {
                     case .success(let token):
                         self?.requestVerificationCode(captchaToken: token)
-                    default:
+                    case .cancel, .timedOut:
                         self?.updateViews(isBusy: false)
                     }
                 }
-            case let .failure(error):
-                Logger.login.error(category: "SignUpWithMobileNumber", message: "Failed: \(error)")
-                switch error {
-                case let .httpTransport(error):
-                    guard let underlying = (error.underlyingError as NSError?), underlying.domain == NSURLErrorDomain else {
-                        fallthrough
-                    }
-                    if underlying.code == NSURLErrorNotConnectedToInternet && self.isNetworkPermissionRestricted {
-                        self.alertSettings(R.string.localizable.permission_denied_network_hint())
-                        self.updateViews(isBusy: false)
-                    } else {
-                        fallthrough
-                    }
-                default:
-                    var tags = ["type": "phone"]
-                    if error.isServerErrorResponse {
-                        tags["error_type"] = "server_error"
-                    } else if error.isClientErrorResponse {
-                        tags["error_type"] = "client_error"
-                    }
-                    if let statusCode = self.request?.response?.statusCode {
-                        tags["error_code"] = "\(statusCode)"
-                    }
-                    reporter.report(event: .errorSessionVerifications, tags: tags)
-                    var userInfo: [String: String] = [:]
-                    userInfo["error"] = "\(error)"
-                    if let requestId = self.request?.response?.value(forHTTPHeaderField: "x-request-id")  {
-                        userInfo["requestId"] = requestId
-                    }
-                    if error.isTransportTimedOut {
-                        userInfo["timeout"] = "yes"
-                    } else if let statusCode = self.request?.response?.statusCode {
-                        userInfo["statusCode"] = "\(statusCode)"
-                    }
-                    userInfo["phone"] = displayPhoneNumber
-                    reporter.report(error: MixinError.requestLoginVerificationCode(userInfo))
-                    self.alert(error.localizedDescription)
-                    self.updateViews(isBusy: false)
+            } catch {
+                client.logs.login.error(category: "SignUpWithMobileNumber", message: "Failed: \(error)")
+                guard let self else {
+                    return
                 }
+                updateViews(isBusy: false)
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
+                }
+                var tags = ["type": "phone"]
+                switch error {
+                case HTTPClient.HTTPClientError.transportFailed(NSURLErrorNotConnectedToInternet, _) where cellularData.restrictedState == .restricted:
+                    alertSettings(R.string.localizable.permission_denied_network_hint())
+                    return
+                case let HTTPClient.HTTPClientError.response(response):
+                    tags["error_code"] = String(response.code)
+                    tags["error_type"] = response.status >= 500 ? "server_error" : "client_error"
+                default:
+                    ErrorReporting.report(error: error)
+                }
+                EventReporting.report(event: .errorSessionVerifications, tags: tags)
+                alert(error.localizedDescription)
             }
         }
     }

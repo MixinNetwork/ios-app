@@ -1,8 +1,10 @@
 import UIKit
 import MediaPlayer
 import SDWebImage
-import MixinServices
+import MessagingEngine
+import MixinClient
 
+@MainActor
 protocol SharedMediaAudioMessagePlayingManagerDelegate: AnyObject {
     func sharedMediaAudioMessagePlayingManager(_ manager: SharedMediaAudioMessagePlayingManager, playableMessageNextTo message: MessageItem) -> MessageItem?
     func sharedMediaAudioMessagePlayingManager(_ manager: SharedMediaAudioMessagePlayingManager, playableMessagePreviousTo message: MessageItem) -> MessageItem?
@@ -18,7 +20,7 @@ class SharedMediaAudioMessagePlayingManager: AudioMessagePlayingManager {
     
     private var needsUpdatePlayingInfo = false
     
-    deinit {
+    isolated deinit {
         removePlayingInfoAndRemoteCommandTarget()
     }
     
@@ -29,19 +31,13 @@ class SharedMediaAudioMessagePlayingManager: AudioMessagePlayingManager {
         super.play(message: message)
     }
     
-    override func playableMessage(nextTo message: MessageItem) -> MessageItem? {
+    override func playableMessage(nextTo message: MessageItem) async -> MessageItem? {
         return delegate?.sharedMediaAudioMessagePlayingManager(self, playableMessageNextTo: message)
     }
     
-    override func preloadAudio(nextTo message: MessageItem) {
-        guard let next = delegate?.sharedMediaAudioMessagePlayingManager(self, playableMessageNextTo: message) else {
-            return
-        }
-        guard next.category.hasSuffix("_AUDIO"), next.mediaStatus == MediaStatus.CANCELED.rawValue || next.mediaStatus == MediaStatus.PENDING.rawValue else {
-            return
-        }
-        let job = AttachmentDownloadJob(messageId: next.messageId)
-        ConcurrentJobQueue.shared.addJob(job: job)
+    override func attachmentToPreload(nextTo message: MessageItem) async -> AttachmentID? {
+        let next = await playableMessage(nextTo: message)
+        return next?.audioAttachmentToPreload(transcriptID: transcriptID)
     }
     
     override func handleStatusChange(player: OggOpusPlayer) {
@@ -59,7 +55,7 @@ class SharedMediaAudioMessagePlayingManager: AudioMessagePlayingManager {
         }
     }
     
-    override func audioSessionDidBeganInterruption(_ audioSession: AudioSession, reason: AudioSession.InterruptionReason) {
+    override func handleInterruption(reason: AudioSession.InterruptionReason) {
         switch reason {
         case .appWasSuspended:
             updateNowPlayingInfoElapsedPlaybackTime()

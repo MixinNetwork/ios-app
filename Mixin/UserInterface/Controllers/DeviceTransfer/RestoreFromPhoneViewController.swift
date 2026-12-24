@@ -1,13 +1,24 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class RestoreFromPhoneViewController: DeviceTransferSettingViewController {
     
-    private let authorization = LocalNetworkAuthorization()
+    private let session: SignedInSession
+    private lazy var authorization = LocalNetworkAuthorization(logger: session.client.logs.general)
+    private let networkMonitor = NetworkPathMonitor()
     
     private lazy var dataSource = SettingsDataSource(sections: [
         SettingsSection(rows: [SettingsRow(title: R.string.localizable.scan_to_restore(), titleStyle: .highlighted)])
     ])
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -16,6 +27,7 @@ class RestoreFromPhoneViewController: DeviceTransferSettingViewController {
         tableHeaderView.label.attributedText = makeDescription()
         dataSource.tableViewDelegate = self
         dataSource.tableView = tableView
+        networkMonitor.start(onAvailabilityChange: { _ in })
     }
     
 }
@@ -24,8 +36,8 @@ extension RestoreFromPhoneViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard ReachabilityManger.shared.isReachableOnEthernetOrWiFi else {
-            Logger.general.info(category: "RestoreFromPhone", message: "Network is not reachable")
+        guard networkMonitor.currentStatus?.isWiFiOrEthernet == true else {
+            session.client.logs.general.info(category: "RestoreFromPhone", message: "Network is not reachable")
             alert(R.string.localizable.devices_on_same_network())
             return
         }
@@ -36,13 +48,50 @@ extension RestoreFromPhoneViewController: UITableViewDelegate {
             }
             self.tableView.isUserInteractionEnabled = true
             if isAuthorized {
-                let controller = QRCodeScannerViewController()
-                self.navigationController?.pushViewController(controller, animated: true)
+                let scanner = QRCodeScannerViewController()
+                scanner.delegate = self
+                self.navigationController?.pushViewController(scanner, animated: true)
             } else {
-                Logger.general.info(category: "RestoreFromPhone", message: "LocalNetwork is not authorized")
+                session.client.logs.general.info(category: "RestoreFromPhone", message: "LocalNetwork is not authorized")
                 self.alertSettings(R.string.localizable.local_network_unable_accessed())
             }
         }
+    }
+    
+}
+
+extension RestoreFromPhoneViewController: QRCodeScannerViewControllerDelegate {
+    
+    func qrCodeScannerViewController(
+        _ controller: QRCodeScannerViewController,
+        didScan string: String,
+    ) {
+        guard let url = URL(string: string), case let .deviceTransfer(command) = MixinURL(url: url) else {
+            alert(R.string.localizable.unrecognized_codes())
+            return
+        }
+        guard command.version == DeviceTransferCommand.localVersion, case let .push(context) = command.action else {
+            alert(R.string.localizable.transfer_protocol_version_not_matched())
+            return
+        }
+        guard context.userID == session.client.userID else {
+            alert(R.string.localizable.unable_synced_between_different_account())
+            return
+        }
+        let client = DeviceTransferClient(
+            client: session.client,
+            hostname: context.hostname,
+            port: context.port,
+            code: context.code,
+            key: context.key,
+            remotePlatform: command.platform,
+        )
+        let progress = DeviceTransferProgressViewController(
+            session: session,
+            connection: .client(client, .phone),
+        )
+        navigationController?.pushViewController(progress, animated: true)
+        client.start()
     }
     
 }

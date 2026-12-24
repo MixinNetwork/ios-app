@@ -1,6 +1,6 @@
 import UIKit
 import SDWebImage
-import MixinServices
+import MessagingEngine
 
 final class GalleryImageItemViewController: GalleryItemViewController {
     
@@ -27,25 +27,6 @@ final class GalleryImageItemViewController: GalleryItemViewController {
         let maxRelativeOffset = (scrollView.contentSize.height / scrollView.zoomScale - scrollView.frame.height) / (scrollView.contentSize.height / scrollView.zoomScale)
         let offset = scrollView.contentOffset.y / scrollView.contentSize.height
         return -min(maxRelativeOffset, offset)
-    }
-    
-    override var isDownloadingAttachment: Bool {
-        guard let item = item else {
-            return false
-        }
-        let jobId = AttachmentDownloadJob.jobId(transcriptId: item.transcriptId, messageId: item.messageId)
-        return ConcurrentJobQueue.shared.isExistJob(jodId: jobId)
-    }
-    
-    override var shouldDownloadAutomatically: Bool {
-        switch AppGroupUserDefaults.User.autoDownloadPhotos {
-        case .wifiAndCellular:
-            return true
-        case .wifi:
-            return ReachabilityManger.shared.isReachableOnEthernetOrWiFi
-        case .never:
-            return false
-        }
     }
     
     override var image: UIImage? {
@@ -128,24 +109,6 @@ final class GalleryImageItemViewController: GalleryItemViewController {
         imageView.image = nil
     }
     
-    override func beginDownload() {
-        guard let item = item else {
-            return
-        }
-        let job = AttachmentDownloadJob(transcriptId: item.transcriptId, messageId: item.messageId)
-        ConcurrentJobQueue.shared.addJob(job: job)
-        layout(mediaStatus: .PENDING)
-    }
-    
-    override func cancelDownload() {
-        guard let item = item else {
-            return
-        }
-        let jobId = AttachmentDownloadJob.jobId(transcriptId: item.transcriptId, messageId: item.messageId)
-        ConcurrentJobQueue.shared.cancelJob(jobId: jobId)
-        layout(mediaStatus: .CANCELED)
-    }
-    
     override func set(thumbnail: GalleryItem.Thumbnail) {
         switch thumbnail {
         case .image(let image):
@@ -170,7 +133,7 @@ final class GalleryImageItemViewController: GalleryItemViewController {
                 }
                 self.detectedUrl = QRCodeDetector.detectURL(image: image)
                 self.keepDisplayWakingUpIfNeeded(image: image)
-                self.imageView.startImageLiveTextAnalysisIfNeeded()
+                self.imageView.startImageLiveTextAnalysisIfNeeded(logger: self.client.logs.general)
             }
         }
         
@@ -214,7 +177,7 @@ final class GalleryImageItemViewController: GalleryItemViewController {
     
     override func layout(mediaStatus: MediaStatus) {
         super.layout(mediaStatus: mediaStatus)
-        scrollView.isScrollEnabled = mediaStatus == .DONE || mediaStatus == .READ
+        scrollView.isScrollEnabled = mediaStatus == .done || mediaStatus == .read
     }
     
     @objc func tapAction(_ recognizer: UITapGestureRecognizer) {

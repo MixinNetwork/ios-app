@@ -1,6 +1,7 @@
-import Foundation
+import UIKit
+import MixinClient
+import MixinFoundation
 import CryptoKit
-import MixinServices
 
 struct Invoice {
     
@@ -106,7 +107,7 @@ extension Invoice {
             let low = data[location]
             let high = data[location.advanced(by: 1)]
             self.location = nextLocation
-            return UInt16(data: [low, high], endianess: .big)
+            return UInt16(data: [low, high], endianness: .big)
         }
         
         func readBytes(count: Int) -> Data? {
@@ -124,7 +125,7 @@ extension Invoice {
         
         func readUUID() -> String? {
             if let data = readBytes(count: UUID.dataCount) {
-                UUID(data: data).uuidString.lowercased()
+                UUID(data: data)?.uuidString.lowercased()
             } else {
                 nil
             }
@@ -151,7 +152,7 @@ extension Invoice {
         let expectedChecksum = data.suffix(4)
         let checksum = try {
             let data = prefix.data(using: .utf8)! + payload
-            guard let digest = SHA3_256.hash(data: data) else {
+            guard let digest = try? SHA3.sha3_256(data) else {
                 throw InitError.sha3
             }
             return digest.prefix(4)
@@ -258,7 +259,7 @@ extension Invoice {
         case failure(Error)
     }
     
-    func checkBalanceSufficiency(tokens: [String: MixinTokenItem]) -> BalanceSufficiency {
+    func checkBalanceSufficiency(session: SignedInSession, tokens: [String: MixinTokenItem]) async -> BalanceSufficiency {
         var requiredAmounts: [String: Decimal] = [:] // Key is asset id
         for entry in entries {
             let amount = requiredAmounts[entry.assetID] ?? 0
@@ -272,14 +273,14 @@ extension Invoice {
                 requirements.append(requirement)
             } else {
                 do {
-                    let token = try SafeAPI.asset(id: assetID).get()
+                    let token = try await session.client.http.safeToken(id: assetID)
                     let chain: Chain
-                    if let localChain = ChainDAO.shared.chain(chainId: token.chainID) {
+                    if let localChain = try await session.client.chains.fetch(id: token.chainID) {
                         chain = localChain
                     } else {
-                        chain = try NetworkAPI.chain(id: token.chainID).get()
-                        ChainDAO.shared.save([chain])
-                        Web3ChainDAO.shared.save([chain])
+                        chain = try await Chain(session.client.http.networkChains(id: token.chainID))
+                        try await session.client.chains.save(chain)
+                        try await session.web3Store.chains.save([chain])
                     }
                     let item = MixinTokenItem(token: token, balance: "0", isHidden: false, chain: chain)
                     let requirement = BalanceRequirement(token: item, amount: amount)
@@ -305,7 +306,7 @@ extension Invoice: PaymentPreconditionChecker {
         let entries: [Entry]
         let tokens: [String: MixinTokenItem] // Key is asset id
         
-        func check() async -> PaymentPreconditionCheckingResult {
+        func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult {
             var amounts: [String: Decimal] = [:] // Key is kernel asset id
             for entry in entries {
                 guard let kernelAssetID = tokens[entry.assetID]?.kernelAssetID else {
@@ -318,25 +319,25 @@ extension Invoice: PaymentPreconditionChecker {
                 guard let amount = amounts[token.kernelAssetID] else {
                     continue
                 }
-                let result = UTXOService.shared.collectAvailableOutputs(
+                let result = try await session.utxoService.collectAvailableOutputs(
                     kernelAssetID: token.kernelAssetID,
                     amount: amount
                 )
                 switch result {
                 case .success:
-                    Logger.general.info(category: "Invoice", message: "Outputs ready for \(token.symbol)")
+                    session.client.logs.general.info(category: "Invoice", message: "Outputs ready for \(token.symbol)")
                 case .insufficientBalance:
-                    Logger.general.info(category: "Invoice", message: "Insufficient balance for \(token.symbol)")
+                    session.client.logs.general.info(category: "Invoice", message: "Insufficient balance for \(token.symbol)")
                     return .failed(.description(R.string.localizable.insufficient_balance()))
                 case .maxSpendingCountExceeded:
-                    Logger.general.info(category: "Invoice", message: "\(token.symbol) requires consolidation")
+                    session.client.logs.general.info(category: "Invoice", message: "\(token.symbol) requires consolidation")
                     let consolidationResult = await withCheckedContinuation { continuation in
                         DispatchQueue.main.async {
-                            let consolidation = ConsolidateOutputsViewController(token: token)
+                            let consolidation = ConsolidateOutputsViewController(session: session, token: token)
                             consolidation.onCompletion = { result in
                                 continuation.resume(with: .success(result))
                             }
-                            let auth = AuthenticationViewController(intent: consolidation)
+                            let auth = AuthenticationViewController(session: session, intent: consolidation)
                             UIApplication.shared.homeContainerViewController?.present(auth, animated: true)
                         }
                     }
@@ -354,6 +355,7 @@ extension Invoice: PaymentPreconditionChecker {
     }
     
     func checkPreconditions(
+        session: SignedInSession,
         transferTo destination: Payment.TransferDestination,
         tokens: [String: MixinTokenItem], // Key is asset id
         on parent: UIViewController,
@@ -377,7 +379,7 @@ extension Invoice: PaymentPreconditionChecker {
             let paidEntriesHash: [String]
             if sendingSameTokenMultipleTimes {
                 do {
-                    let hashes = try await SafeAPI.transactions(ids: entries.map(\.traceID))
+                    let hashes = try await session.client.http.transactions(ids: entries.map(\.traceID))
                         .reduce(into: [:]) { result, transaction in
                             result[transaction.requestID] = transaction.transactionHash
                         }
@@ -418,7 +420,7 @@ extension Invoice: PaymentPreconditionChecker {
                 let alreadyPaid = AlreadyPaidPrecondition(traceIDs: entries.map(\.traceID))
                 preconditions.append(alreadyPaid)
             }
-            switch await check(preconditions: preconditions) {
+            switch await check(session: session, preconditions: preconditions) {
             case .failed(let reason):
                 await MainActor.run {
                     onFailure(reason)
@@ -449,6 +451,7 @@ extension Invoice: PaymentPreconditionChecker {
                         transactions.append(.init(entry: entry, token: token))
                     }
                     let operation = NonAtomicInvoicePaymentOperation(
+                        session: session,
                         destination: destination,
                         transactions: transactions,
                         paidEntriesHash: paidEntriesHash,
@@ -467,7 +470,7 @@ extension Invoice: PaymentPreconditionChecker {
                             }
                             return
                         }
-                        let outputCollectionResult = await collectOutputs(token: token, amount: entry.decimalAmount, on: parent)
+                        let outputCollectionResult = await collectOutputs(session: session, token: token, amount: entry.decimalAmount, on: parent)
                         switch outputCollectionResult {
                         case .success(let collection):
                             let transaction = AtomicInvoicePaymentOperation.Transaction(
@@ -484,6 +487,7 @@ extension Invoice: PaymentPreconditionChecker {
                         }
                     }
                     let operation = AtomicInvoicePaymentOperation(
+                        session: session,
                         destination: destination,
                         transactions: transactions,
                         memo: memo,

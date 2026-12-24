@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AuthorizationWindow: UIViewController {
     
@@ -16,10 +16,12 @@ final class AuthorizationWindow: UIViewController {
     @IBOutlet weak var showScopeConfirmationViewConstraint: NSLayoutConstraint!
     
     private var dataSource: AuthorizationScopeDataSource!
+    private let session: SignedInSession
     private let authInfo: AuthorizationResponse
     private var loginSuccess = false
     
-    init(authInfo: AuthorizationResponse) {
+    init(session: SignedInSession, authInfo: AuthorizationResponse) {
+        self.session = session
         self.authInfo = authInfo
         let nib = R.nib.authorizationWindow
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -45,12 +47,15 @@ final class AuthorizationWindow: UIViewController {
         guard !loginSuccess else {
             return
         }
-        AuthorizeAPI.authorize(authorizationId: authInfo.authorizationId, scopes: [], pin: nil) { (result) in
-            switch result {
-            case let .success(response):
+        Task { [session, authInfo] in
+            do {
+                let request = AuthorizationRequest(authorizationId: authInfo.authorizationId, scopes: [], pin: nil)
+                let response = try await session.client.http.authorize(request)
                 UIApplication.shared.tryOpenThirdApp(response: response)
-            case let .failure(error):
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
             }
         }
     }
@@ -103,27 +108,27 @@ extension AuthorizationWindow: AuthorizationScopeConfirmationViewDelegate {
     
     func authorizationScopeConfirmationView(_ view: AuthorizationScopeConfirmationView, didConfirmWith pin: String) {
         let scopes = dataSource.selectedScopes.map(\.rawValue)
-        Logger.general.debug(category: "Authorization", message: "Will authorize scopes: \(scopes)")
-        AuthorizeAPI.authorize(authorizationId: authInfo.authorizationId, scopes: scopes, pin: pin) { [weak self] result in
-            guard let self = self else {
-                return
-            }
-            view.loadingIndicator.stopAnimating()
-            switch result {
-            case let .success(response):
-                AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
-                self.loginSuccess = true
+        Task {
+            defer { view.loadingIndicator.stopAnimating() }
+            do {
+                let id = authInfo.authorizationId
+                let body = try TIPBody.authorizeRequest(authorizationId: id)
+                let encryptedPIN = try await session.tip.encryptTIPPIN(pin: pin, body: body)
+                let request = AuthorizationRequest(authorizationId: id, scopes: scopes, pin: encryptedPIN)
+                let response = try await session.client.http.authorize(request)
+                session.client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
+                loginSuccess = true
                 showAutoHiddenHud(style: .notification, text: R.string.localizable.authorized())
-                self.dismiss(animated: true)
+                dismiss(animated: true)
                 if UIApplication.shared.homeNavigationController?.viewControllers.last is QRCodeScannerViewController {
                     UIApplication.shared.homeNavigationController?.popViewController(animated: true)
                 }
                 UIApplication.shared.tryOpenThirdApp(response: response)
-            case let .failure(error):
-                PINVerificationFailureHandler.handle(error: error) { description in
-                    self.alert(description)
-                }
+            } catch {
                 view.resetInput()
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    alert(await PINVerificationFailureHandler.handle(error: error, client: session.client))
+                }
             }
         }
     }

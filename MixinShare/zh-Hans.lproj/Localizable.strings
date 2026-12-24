@@ -1,7 +1,10 @@
 
 "action_cancel" = "取消";
+"done" = "完成";
 
 "chat_forward_chats" = "最近聊天";
 "chat_forward_contacts" = "联系人";
 
 "search_placeholder_contact" = "Mixin ID, 名称, 手机号码";
+
+"open_main_app_to_finish_sharing" = "打开 Mixin 以完成分享。";

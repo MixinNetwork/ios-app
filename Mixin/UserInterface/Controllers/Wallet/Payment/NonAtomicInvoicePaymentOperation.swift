@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinClient
+import MixinFoundation
 import TIP
 
 final class NonAtomicInvoicePaymentOperation: InvoicePaymentOperation {
@@ -26,17 +27,21 @@ final class NonAtomicInvoicePaymentOperation: InvoicePaymentOperation {
         
     }
     
+    let session: SignedInSession
+    
     let destination: Payment.TransferDestination
     let transactions: [Transaction]
     let paidEntriesHash: [String]
     let memo: TransferExtra?
     
     init(
+        session: SignedInSession,
         destination: Payment.TransferDestination,
         transactions: [Transaction],
         paidEntriesHash: [String],
         memo: TransferExtra?,
     ) {
+        self.session = session
         self.destination = destination
         self.transactions = transactions
         self.paidEntriesHash = paidEntriesHash
@@ -61,15 +66,15 @@ final class NonAtomicInvoicePaymentOperation: InvoicePaymentOperation {
         var hashes = paidEntriesHash
         for (index, transaction) in transactions.enumerated() {
             guard index > paidEntriesHash.count - 1 else {
-                Logger.general.info(category: "NonAtomicInvoicePayment", message: "Skip txn \(index), hash: \(hashes[index])")
+                session.client.logs.general.info(category: "NonAtomicInvoicePayment", message: "Skip txn \(index), hash: \(hashes[index])")
                 continue
             }
             let token = transaction.token
             let entry = transaction.entry
-            Logger.general.info(category: "NonAtomicInvoicePayment", message: "Start txn \(index), \(entry.amount) \(token.symbol)")
+            session.client.logs.general.info(category: "NonAtomicInvoicePayment", message: "Start txn \(index), \(entry.amount) \(token.symbol)")
             
             let spendingOutputs: UTXOService.OutputCollection
-            let collectingResult = UTXOService.shared.collectAvailableOutputs(
+            let collectingResult = try await session.utxoService.collectAvailableOutputs(
                 kernelAssetID: token.kernelAssetID,
                 amount: entry.decimalAmount
             )
@@ -81,7 +86,7 @@ final class NonAtomicInvoicePaymentOperation: InvoicePaymentOperation {
             case .maxSpendingCountExceeded:
                 throw OutputCollectingError.maxSpendingCountExceeded
             }
-            Logger.general.info(category: "NonAtomicInvoicePayment", message: "Output collected, states: \(spendingOutputs.outputs.map(\.state))")
+            session.client.logs.general.info(category: "NonAtomicInvoicePayment", message: "Output collected, states: \(spendingOutputs.outputs.map(\.state))")
             
             let reference = entry.references.map { reference in
                 switch reference {
@@ -91,9 +96,10 @@ final class NonAtomicInvoicePaymentOperation: InvoicePaymentOperation {
                     hash
                 }
             }.joined(separator: ",")
-            Logger.general.info(category: "NonAtomicInvoicePayment", message: "Ref: \(reference)")
+            session.client.logs.general.info(category: "NonAtomicInvoicePayment", message: "Ref: \(reference)")
             let destination = entry.isStorage ? .storageFeeReceiver : self.destination
             let operation: TransferPaymentOperation = .transfer(
+                session: session,
                 traceID: entry.traceID,
                 spendingOutputs: spendingOutputs,
                 destination: destination,
@@ -102,13 +108,13 @@ final class NonAtomicInvoicePaymentOperation: InvoicePaymentOperation {
                 extra: extras[index],
                 reference: reference
             )
-            Logger.general.info(category: "NonAtomicInvoicePayment", message: "Start sub-op")
+            session.client.logs.general.info(category: "NonAtomicInvoicePayment", message: "Start sub-op")
             try await operation.start(pin: pin)
             if let hash = operation.kernelTransactionHash {
-                Logger.general.info(category: "NonAtomicInvoicePayment", message: "Append hash: \(hash)")
+                session.client.logs.general.info(category: "NonAtomicInvoicePayment", message: "Append hash: \(hash)")
                 hashes.append(hash)
             } else {
-                Logger.general.info(category: "NonAtomicInvoicePayment", message: "Missing hash")
+                session.client.logs.general.info(category: "NonAtomicInvoicePayment", message: "Missing hash")
                 throw OperationError.missingHash
             }
         }

@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct AddressBookNetwork {
     let chainID: String
@@ -36,8 +36,8 @@ extension AddressBookNetwork {
             )
         }
         let cachedNetworks = chains.values
-            .filter { !pinnedChainIDs.contains($0.chainId) }
-            .map { AddressBookNetwork(chainID: $0.chainId, name: $0.name, chain: $0) }
+            .filter { !pinnedChainIDs.contains($0.chainID) }
+            .map { AddressBookNetwork(chainID: $0.chainID, name: $0.name, chain: $0) }
         let uncachedNetworks = Web3Chain.all
             .filter {
                 !pinnedChainIDs.contains($0.chainID)
@@ -54,13 +54,17 @@ extension AddressBookNetwork {
         }
     }
     
-    static func currentWalletChainIDs() -> Set<String>? {
-        switch AppGroupUserDefaults.Wallet.lastSelectedWallet {
+    static func currentWalletChainIDs(session: SignedInSession) async -> Set<String>? {
+        let rawValue = session.client.userDefaults.wallet[.lastSelectedWalletRawValue]
+        guard let identifier = Wallet.Identifier(rawValue: rawValue) else {
+            return nil
+        }
+        switch identifier {
         case let .common(id):
-            guard let wallet = Web3WalletDAO.shared.wallet(id: id) else {
+            guard let wallet = try? await session.web3Store.wallets.wallet(id: id) else {
                 return nil
             }
-            let addressChainIDs = Web3AddressDAO.shared.chainIDs(walletID: id)
+            let addressChainIDs = (try? await session.web3Store.addresses.chainIDs(walletID: id)) ?? []
             return walletChainIDs(
                 category: wallet.category.knownCase,
                 addressChainIDs: addressChainIDs,

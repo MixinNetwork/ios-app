@@ -2,7 +2,7 @@ import Foundation
 import GRDB
 import MixinFoundation
 
-final class TokenDigest: @unchecked Sendable {
+final class TokenDigest: Sendable {
     
     let assetID: String
     let symbol: String
@@ -10,11 +10,11 @@ final class TokenDigest: @unchecked Sendable {
     let usdPrice: String
     let balance: String
     
-    private(set) lazy var decimalValue: Decimal = {
+    var decimalValue: Decimal {
         let price = Decimal(string: usdPrice, locale: .enUSPOSIX) ?? 0
         let balance = Decimal(string: balance, locale: .enUSPOSIX) ?? 0
         return price * balance
-    }()
+    }
     
     init(token: Web3Token) {
         self.assetID = token.assetID

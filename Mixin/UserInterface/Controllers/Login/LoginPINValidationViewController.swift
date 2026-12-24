@@ -1,18 +1,7 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class LoginPINValidationViewController: FullscreenPINValidationViewController, CheckSessionEnvironmentChild {
-    
-    private let account: Account
-    
-    init(account: Account) {
-        self.account = account
-        super.init()
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("Storyboard not supported")
-    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -27,31 +16,62 @@ final class LoginPINValidationViewController: FullscreenPINValidationViewControl
                 action: #selector(presentCustomerService(_:))
             ),
         ]
-        reporter.report(event: .loginPINVerify, tags: ["type": "pin_verify"])
+        EventReporting.report(event: .loginPINVerify, tags: ["type": "pin_verify"])
     }
     
     override func continueAction(_ sender: Any) {
+        guard !isBusy else {
+            return
+        }
         isBusy = true
         let pin = pinField.text
-        AccountAPI.verify(pin: pin) { [weak self, account] result in
-            switch result {
-            case .success:
-                Logger.login.info(category: "LoginPINValidation", message: "Validated")
-                AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
-                AppGroupUserDefaults.User.loginPINValidated = true
-                self?.checkSessionEnvironmentAgain(pin: pin)
-            case .failure(.response(.malformedPin)):
-                Logger.login.error(category: "LoginPINValidation", message: "malformedPin...hasPIN:\(account.hasPIN)...hasSafe:\(account.hasSafe)")
-                self?.view.window?.rootViewController = LegacyPINViewController()
-            case .failure(let error):
-                Logger.login.error(category: "LoginPINValidation", message: "Failed: \(error)")
-                guard let self else {
-                    return
+        let client = session.client
+        let logger = client.logs.login
+        Task {
+            do {
+                try await session.tip.encrypt(pin: pin, body: .verify) { encryptedPIN, timestamp in
+                    try await client.http.verifyPIN(encryptedPIN: encryptedPIN, timestamp: timestamp)
                 }
-                self.pinField.clear()
-                self.isBusy = false
-                PINVerificationFailureHandler.handle(error: error) { (description) in
-                    self.alert(description)
+                client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
+                logger.info(category: "LoginPINValidation", message: "Validated")
+                client.userDefaults.user[.loginPINValidated] = true
+                sessionEnvironmentChecker?.check(pin: pin)
+            } catch HTTPClient.HTTPClientError.response(.malformedPin) {
+                let account = await client.account
+                logger.error(
+                    category: "LoginPINValidation",
+                    message: "malformedPin...hasPIN:\(account.hasPIN)...hasSafe:\(account.hasSafe)",
+                )
+                view.window?.rootViewController = LegacyPINViewController()
+            } catch {
+                logger.error(category: "LoginPINValidation", message: "Failed: \(error)")
+                pinField.clear()
+                defer {
+                    isBusy = false
+                }
+                switch error {
+                case HTTPClient.HTTPClientError.response(.tooManyRequests):
+                    alert(R.string.localizable.error_pin_check_too_many_request())
+                case HTTPClient.HTTPClientError.response(.incorrectPIN):
+                    client.userDefaults.wallet[.lastPINVerifiedDate] = nil
+                    do {
+                        let logs: [AccountLog] = try await client.http.request(
+                            method: .get,
+                            path: "/logs?category=PIN_INCORRECT&limit=5",
+                        )
+                        let attempts = logs.compactMap {
+                            DateFormatter.iso8601Full.date(from: $0.createdAt)
+                        }.filter { -$0.timeIntervalSinceNow < 86400 }.count
+                        if attempts >= 5 {
+                            alert(R.string.localizable.error_pin_check_too_many_request())
+                        } else {
+                            alert(R.string.localizable.transfer_error_pin_incorrect_with_times("\(5 - attempts)"))
+                        }
+                    } catch {
+                        alert(R.string.localizable.error_pin_incorrect())
+                    }
+                default:
+                    alert(error.localizedDescription)
                 }
             }
         }
@@ -67,7 +87,7 @@ final class LoginPINValidationViewController: FullscreenPINValidationViewControl
     @objc private func presentMoreActions(_ sender: Any) {
         let sheet = UIAlertController(title: R.string.localizable.help(), message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: R.string.localizable.logs(), style: .default, handler: { _ in
-            let logs = LogViewController(category: .all)
+            let logs = LogViewController(client: self.session.client, category: .all)
             let navigationController = GeneralAppearanceNavigationController(rootViewController: logs)
             self.present(navigationController, animated: true)
         }))
@@ -80,7 +100,13 @@ final class LoginPINValidationViewController: FullscreenPINValidationViewControl
             self.present(document, animated: true)
         }))
         sheet.addAction(UIAlertAction(title: R.string.localizable.switch_account(), style: .default, handler: { _ in
-            LoginManager.shared.logout(reason: "Switch Account")
+            Task {
+                do {
+                    try await self.session.client.signOut(reason: .userInitiated)
+                } catch {
+                    self.alert(error.localizedDescription)
+                }
+            }
         }))
         if #available(iOS 26.0, *), let source = sender as? UIBarButtonItem {
             sheet.popoverPresentationController?.sourceItem = source

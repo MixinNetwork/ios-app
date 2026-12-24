@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MessagingEngine
+import MixinClient
 
 final class ExpirationDurationMessageViewModel: SystemMessageViewModel {
     
@@ -10,9 +11,17 @@ final class ExpirationDurationMessageViewModel: SystemMessageViewModel {
     
     let expirationDuration: Int64
     
+    private let userID: String?
     private let kind: Kind
     
-    init(message: MessageItem, kind: Kind, canEditExpiration: Bool) {
+    init(
+        userID: String?,
+        message: MessageItem,
+        fonts: MessageFontSet.Snapshot,
+        kind: Kind,
+        canEditExpiration: Bool,
+    ) {
+        self.userID = userID
         self.kind = kind
         switch kind {
         case .conversationHint:
@@ -20,7 +29,7 @@ final class ExpirationDurationMessageViewModel: SystemMessageViewModel {
         case .settingChange:
             expirationDuration = message.content?.int64Value ?? 0
         }
-        super.init(message: message, text: "")
+        super.init(message: message, fonts: fonts, text: "")
         backgroundImage = expirationDuration > 0
             ? R.image.chat_bubble_purple()
             : R.image.chat_bubble_gray()
@@ -51,6 +60,7 @@ final class ExpirationDurationMessageViewModel: SystemMessageViewModel {
             message.content = text
         case .settingChange:
             text = SystemConversationAction.getSystemMessage(
+                currentUserID: userID,
                 actionName: message.actionName,
                 userId: message.userId,
                 userFullName: message.userFullName ?? "",

@@ -1,7 +1,10 @@
+import MessagingEngine
+import MixinClient
 import UIKit
-import MixinServices
 
 class GalleryItemViewController: UIViewController {
+    
+    let client: MixinClient
     
     struct Action: OptionSet {
         let rawValue: UInt
@@ -28,13 +31,8 @@ class GalleryItemViewController: UIViewController {
         return nil
     }
     
-    var isDownloadingAttachment: Bool {
-        return false
-    }
-    
-    var shouldDownloadAutomatically: Bool {
-        return false
-    }
+    private var transferObservation: AttachmentTransferObservation?
+    private var transferProgress: Double?
     
     weak var galleryViewController: GalleryViewController?
     
@@ -48,6 +46,15 @@ class GalleryItemViewController: UIViewController {
     
     var canPerformInteractiveDismissal: Bool {
         return true
+    }
+    
+    init(client: MixinClient) {
+        self.client = client
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -70,17 +77,11 @@ class GalleryItemViewController: UIViewController {
     }
     
     func prepareForReuse() {
+        transferObservation = nil
+        transferProgress = nil
         mediaStatusView.isHidden = true
         expiredHintLabel.isHidden = true
         operationButton.style = .finished(showPlayIcon: false)
-    }
-    
-    func beginDownload() {
-        
-    }
-    
-    func cancelDownload() {
-        
     }
     
     func set(thumbnail: GalleryItem.Thumbnail) {
@@ -88,15 +89,42 @@ class GalleryItemViewController: UIViewController {
     }
     
     func load(item: GalleryItem?) {
-        guard let item = item else {
+        transferObservation = nil
+        transferProgress = nil
+        guard let item else {
             return
         }
         set(thumbnail: item.thumbnail)
         if let mediaStatus = item.mediaStatus {
             layout(mediaStatus: mediaStatus)
         }
-        if item.mediaStatus == .PENDING && shouldDownloadAutomatically {
-            beginDownload()
+        guard item.category != .live, item.mediaStatus == .pending || item.mediaStatus == .canceled else {
+            return
+        }
+        let id = AttachmentID(transcriptID: item.transcriptId, messageID: item.messageId)
+        let request = AttachmentTransferRequest(
+            id: id,
+            directory: item.category == .image ? .photos : .videos,
+            status: item.mediaStatus,
+        )
+        transferObservation = client.attachmentTransfers.observe(
+            request,
+            automatic: true,
+        ) { [weak self] state in
+            guard let self, self.item?.messageId == id.messageID, self.item?.transcriptId == id.transcriptID else {
+                return
+            }
+            switch state {
+            case .queued:
+                transferProgress = 0
+            case let .downloading(progress):
+                transferProgress = progress
+            case .idle, .cancelled, .failed:
+                transferProgress = nil
+            case .completed, .expired, .uploading:
+                return
+            }
+            layout(mediaStatus: .pending)
         }
     }
     
@@ -110,23 +138,23 @@ class GalleryItemViewController: UIViewController {
     
     func layout(mediaStatus: MediaStatus) {
         switch mediaStatus {
-        case .PENDING:
-            if isDownloadingAttachment {
+        case .pending:
+            if let transferProgress {
                 mediaStatusView.isHidden = false
                 expiredHintLabel.isHidden = true
-                operationButton.style = .busy(progress: 0)
+                operationButton.style = .busy(progress: transferProgress)
             } else {
                 fallthrough
             }
-        case .CANCELED:
+        case .canceled:
             mediaStatusView.isHidden = false
             expiredHintLabel.isHidden = true
             operationButton.style = .download
-        case .DONE, .READ:
+        case .done, .read:
             mediaStatusView.isHidden = true
             expiredHintLabel.isHidden = true
             operationButton.style = .finished(showPlayIcon: false)
-        case .EXPIRED:
+        case .expired:
             mediaStatusView.isHidden = false
             expiredHintLabel.isHidden = false
             operationButton.style = .expired
@@ -142,10 +170,22 @@ class GalleryItemViewController: UIViewController {
     }
     
     @objc func attachmentAction(_ sender: Any) {
-        if isDownloadingAttachment {
-            cancelDownload()
+        guard let item, item.category != .live else {
+            return
+        }
+        let id = AttachmentID(transcriptID: item.transcriptId, messageID: item.messageId)
+        if transferProgress != nil {
+            transferProgress = nil
+            client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client] in
+                try await client.attachmentTransfers.cancel(id)
+            }
+            layout(mediaStatus: .canceled)
         } else {
-            beginDownload()
+            transferProgress = 0
+            client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client] in
+                try await client.attachmentTransfers.startDownload(id, priority: .userInitiated)
+            }
+            layout(mediaStatus: .pending)
         }
     }
     

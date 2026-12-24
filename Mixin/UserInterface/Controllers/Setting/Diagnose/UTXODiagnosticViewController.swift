@@ -1,7 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class UTXODiagnosticViewController: SettingsTableViewController {
+    
+    private let session: SignedInSession
     
     private let dataSource = SettingsDataSource(sections: [
         SettingsSection(rows: [
@@ -14,6 +16,15 @@ final class UTXODiagnosticViewController: SettingsTableViewController {
             SettingsRow(title: "Delete Salt", titleStyle: .destructive, accessory: .none),
         ]),
     ])
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -29,7 +40,7 @@ extension UTXODiagnosticViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         switch (indexPath.section, indexPath.row) {
         case (0, 0):
-            let reveal = RevealPublicSpendKeyIntent()
+            let reveal = RevealPublicSpendKeyIntent(tip: session.tip)
             reveal.onReveal = { (publicKey) in
                 let alert = UIAlertController(title: "Copy Public SpendKey", message: publicKey, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: R.string.localizable.copy(), style: .default, handler: { _ in
@@ -38,15 +49,22 @@ extension UTXODiagnosticViewController: UITableViewDelegate {
                 alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel))
                 self.present(alert, animated: true)
             }
-            let authentication = AuthenticationViewController(intent: reveal)
+            let authentication = AuthenticationViewController(session: session, intent: reveal)
             present(authentication, animated: true)
         case (1, 0):
-            let outputs = OutputsViewController(token: nil)
+            let outputs = OutputsViewController(session: session, kernelAssetID: nil)
             navigationController?.pushViewController(outputs, animated: true)
         case (2, 0):
-            AppGroupKeychain.encryptedSalt = nil
-            Logger.general.warn(category: "UTXO", message: "Encrypted salt removed")
-            showAutoHiddenHud(style: .notification, text: R.string.localizable.done())
+            Task {
+                do {
+                    try await session.client.secrets { store in
+                        try store.removeData(for: .tipEncryptedSalt)
+                    }
+                    showAutoHiddenHud(style: .notification, text: R.string.localizable.done())
+                } catch {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
+            }
         default:
             break
         }

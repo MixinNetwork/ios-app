@@ -14,31 +14,32 @@ class QuotedMessageViewModel {
     static let avatarImageMargin: CGFloat = 8
     
     let quote: Quote
+    let titleFont: UIFont
+    let subtitleFont: UIFont
     
     private(set) var contentSize: CGSize = .zero
     private(set) var backgroundFrame: CGRect = .zero
     private(set) var titleFrame: CGRect = .zero
     private(set) var iconFrame: CGRect = .zero
     private(set) var subtitleFrame: CGRect = .zero
-    private(set) var subtitleFont = MessageFontSet.normalQuoteSubtitle.scaled
     private(set) var imageFrame: CGRect = .zero
     
     private var paddedQuoteIconWidth: CGFloat = 0
     private var titleSize: CGSize = .zero
     private var subtitleSize: CGSize = .zero
     
-    init(quote: Quote) {
+    init(quote: Quote, fonts: MessageFontSet.Snapshot) {
         self.quote = quote
+        titleFont = fonts.quoteTitle
+        switch quote.category {
+        case .normal:
+            subtitleFont = fonts.normalQuoteSubtitle
+        case .recalled:
+            subtitleFont = fonts.recalledQuoteSubtitle
+        }
     }
     
     func ensureContentSize(width: CGFloat) {
-        switch quote.category {
-        case .normal:
-            subtitleFont = MessageFontSet.normalQuoteSubtitle.scaled
-        case .recalled:
-            subtitleFont = MessageFontSet.recalledQuoteSubtitle.scaled
-        }
-        
         paddedQuoteIconWidth = quote.icon == nil ? 0 : Self.iconSize.width + Self.iconTrailingMargin
         let quoteImageWidth = quote.image == nil ? 0 : Self.imageSize.width
         let maxTitleWidth = width - quoteImageWidth
@@ -47,9 +48,9 @@ class QuotedMessageViewModel {
         if quote == .notFound {
             titleSize = .zero
         } else {
-            let titleHeight = MessageFontSet.quoteTitle.scaled.lineHeight
+            let titleHeight = titleFont.lineHeight
             var titleWidth = (quote.title as NSString)
-                .size(withAttributes: [.font: MessageFontSet.quoteTitle.scaled])
+                .size(withAttributes: [.font: titleFont])
                 .width
             titleWidth = ceil(titleWidth)
             titleWidth = min(maxTitleWidth, titleWidth)

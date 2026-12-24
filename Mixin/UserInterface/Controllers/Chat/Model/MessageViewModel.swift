@@ -1,5 +1,6 @@
+import MixinClient
 import UIKit
-import MixinServices
+import MixinFoundation
 import SDWebImage
 
 class MessageViewModel: CustomDebugStringConvertible {
@@ -15,11 +16,34 @@ class MessageViewModel: CustomDebugStringConvertible {
     }
     
     let message: MessageItem
+    let fonts: MessageFontSet.Snapshot
     let isEncrypted: Bool
     let isPinned: Bool
     let time: String
-    let quotedMessageViewModel: QuotedMessageViewModel?
     
+    private(set) lazy var quotedMessageViewModel: QuotedMessageViewModel? = {
+        var quoteIfExist: Quote? = nil
+        if Self.supportsQuoting, let id = message.quoteMessageId, !id.isEmpty {
+            if let quoteContent = message.quoteContent {
+                if let message = try? JSONDecoder.default.decode(MessageItem.self, from: quoteContent) {
+                    quoteIfExist = Quote(
+                        quotedMessage: message,
+                        attachments: client?.attachments,
+                        currentUserID: client?.userID,
+                    )
+                }
+            } else {
+                quoteIfExist = .notFound
+            }
+        }
+        if let quote = quoteIfExist {
+            return QuotedMessageViewModel(quote: quote, fonts: fonts)
+        } else {
+            return nil
+        }
+    }()
+    
+    var client: MixinClient?
     private(set) var layoutWidth: CGFloat = 414
     
     var thumbnail: UIImage?
@@ -59,28 +83,13 @@ class MessageViewModel: CustomDebugStringConvertible {
     
     private var _style: Style = []
     
-    init(message: MessageItem) {
+    init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
         self.message = message
+        self.fonts = fonts
         self.isEncrypted = message.category.hasPrefix("SIGNAL_") || message.category.hasPrefix("ENCRYPTED_")
         self.isPinned = message.isPinned ?? false
         self.time = message.createdAt.toUTCDate().timeHoursAndMinutes()
         thumbnail = UIImage(thumbnailString: message.thumbImage)
-        
-        var quoteIfExist: Quote? = nil
-        if Self.supportsQuoting, let id = message.quoteMessageId, !id.isEmpty {
-            if let quoteContent = message.quoteContent {
-                if let message = try? JSONDecoder.default.decode(MessageItem.self, from: quoteContent) {
-                    quoteIfExist = Quote(quotedMessage: message)
-                }
-            } else {
-                quoteIfExist = .notFound
-            }
-        }
-        if let quote = quoteIfExist {
-            quotedMessageViewModel = QuotedMessageViewModel(quote: quote)
-        } else {
-            quotedMessageViewModel = nil
-        }
     }
     
     func layout(width: CGFloat, style: Style) {

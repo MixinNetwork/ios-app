@@ -1,5 +1,6 @@
+import MixinClient
 import Foundation
-import MixinServices
+import MessagingEngine
 
 protocol MessageViewModelFactoryDelegate: AnyObject {
     func messageViewModelFactory(_ factory: MessageViewModelFactory, showUsernameForMessageIfNeeded message: MessageItem) -> Bool
@@ -12,7 +13,15 @@ class MessageViewModelFactory {
     
     typealias CategorizedViewModels = (dates: [String], viewModels: [String: [MessageViewModel]])
     
+    let client: MixinClient
+    let messageFonts: MessageFontSet
+    
     weak var delegate: MessageViewModelFactoryDelegate?
+    
+    init(client: MixinClient, messageFonts: MessageFontSet) {
+        self.client = client
+        self.messageFonts = messageFonts
+    }
     
     func viewModels(with messages: [MessageItem], fits layoutWidth: CGFloat) -> CategorizedViewModels {
         var dates = [String]()
@@ -66,7 +75,7 @@ class MessageViewModelFactory {
     ) -> MessageViewModel.Style {
         let message = messageAtIndex(index)
         var style: MessageViewModel.Style = []
-        if message.userId != myUserId {
+        if message.userId != client.userID {
             style = .received
         }
         if isLastMessage
@@ -75,7 +84,7 @@ class MessageViewModelFactory {
             || messageAtIndex(index + 1).isSystemMessage {
             style.insert(.tail)
         }
-        if message.category == MessageCategory.EXT_ENCRYPTION.rawValue {
+        if message.category == MessageCategory.extEncryption.rawValue {
             style.insert(.bottomSeparator)
         } else if !isLastMessage && (message.isSystemMessage
                                         || messageAtIndex(index + 1).userId != message.userId
@@ -108,77 +117,84 @@ class MessageViewModelFactory {
         style: MessageViewModel.Style,
         fits layoutWidth: CGFloat
     ) -> MessageViewModel {
+        let fonts = messageFonts.current
         let viewModel: MessageViewModel
-        if message.status == MessageStatus.FAILED.rawValue {
-            viewModel = DecryptionFailedMessageViewModel(message: message)
-        } else if message.status == MessageStatus.UNKNOWN.rawValue {
-            viewModel = UnknownMessageViewModel(message: message)
+        if message.status == MessageStatus.failed.rawValue {
+            viewModel = DecryptionFailedMessageViewModel(message: message, fonts: fonts)
+        } else if message.status == MessageStatus.unknown.rawValue {
+            viewModel = UnknownMessageViewModel(message: message, fonts: fonts)
         } else {
             if message.category.hasSuffix("_TEXT") {
-                viewModel = TextMessageViewModel(message: message)
+                viewModel = TextMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasSuffix("_IMAGE") {
-                viewModel = PhotoMessageViewModel(message: message)
+                viewModel = PhotoMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasSuffix("_STICKER") {
-                viewModel = StickerMessageViewModel(message: message)
+                viewModel = StickerMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasSuffix("_DATA") {
-                viewModel = DataMessageViewModel(message: message)
+                viewModel = DataMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasSuffix("_VIDEO") {
-                viewModel = VideoMessageViewModel(message: message)
+                viewModel = VideoMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasSuffix("_AUDIO") {
-                viewModel = AudioMessageViewModel(message: message)
+                viewModel = AudioMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasSuffix("_CONTACT") {
-                viewModel = ContactMessageViewModel(message: message)
+                viewModel = ContactMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasSuffix("_LIVE") {
-                viewModel = LiveMessageViewModel(message: message)
+                viewModel = LiveMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasSuffix("_POST") {
-                viewModel = PostMessageViewModel(message: message)
+                viewModel = PostMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasSuffix("_LOCATION") {
-                viewModel = LocationMessageViewModel(message: message)
+                viewModel = LocationMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasSuffix("_TRANSCRIPT") {
-                viewModel = TranscriptMessageViewModel(message: message)
+                viewModel = TranscriptMessageViewModel(message: message, fonts: fonts)
             } else if message.category.hasPrefix("WEBRTC_") {
-                viewModel = CallMessageViewModel(message: message)
-            } else if message.category == MessageCategory.SYSTEM_ACCOUNT_SNAPSHOT.rawValue {
-                viewModel = TransferMessageViewModel(message: message)
-            } else if message.category == MessageCategory.SYSTEM_SAFE_SNAPSHOT.rawValue {
-                viewModel = SnapshotMessageViewModel(message: message)
-            } else if message.category == MessageCategory.SYSTEM_SAFE_INSCRIPTION.rawValue {
-                viewModel = InscriptionMessageViewModel(message: message)
-            } else if message.category == MessageCategory.SYSTEM_CONVERSATION.rawValue {
-                if message.actionName == SystemConversationAction.EXPIRE.rawValue {
+                viewModel = CallMessageViewModel(message: message, fonts: fonts)
+            } else if message.category == MessageCategory.systemAccountSnapshot.rawValue {
+                viewModel = TransferMessageViewModel(message: message, fonts: fonts)
+            } else if message.category == MessageCategory.systemSafeSnapshot.rawValue {
+                viewModel = SnapshotMessageViewModel(message: message, fonts: fonts)
+            } else if message.category == MessageCategory.systemSafeInscription.rawValue {
+                viewModel = InscriptionMessageViewModel(message: message, fonts: fonts)
+            } else if message.category == MessageCategory.systemConversation.rawValue {
+                if message.actionName == SystemConversationAction.expire.rawValue {
                     viewModel = ExpirationDurationMessageViewModel(
+                        userID: client.userID,
                         message: message,
+                        fonts: fonts,
                         kind: .settingChange,
                         canEditExpiration: delegate?.messageViewModelFactoryCanEditExpiration(self) ?? false,
                     )
                 } else {
-                    viewModel = SystemMessageViewModel(message: message)
+                    viewModel = SystemMessageViewModel(message: message, fonts: fonts, userID: client.userID)
                 }
-            } else if message.category == MessageCategory.APP_BUTTON_GROUP.rawValue {
-                viewModel = AppButtonGroupMessageViewModel(message: message)
-            } else if message.category == MessageCategory.APP_CARD.rawValue {
+            } else if message.category == MessageCategory.appButtonGroup.rawValue {
+                viewModel = AppButtonGroupMessageViewModel(message: message, fonts: fonts)
+            } else if message.category == MessageCategory.appCard.rawValue {
                 switch message.appCard {
                 case let .v1(content):
-                    viewModel = AppCardV1MessageViewModel(message: message, content: content)
+                    viewModel = AppCardV1MessageViewModel(message: message, fonts: fonts, content: content)
                 case let .v0(content):
-                    viewModel = AppCardV0MessageViewModel(message: message, content: content)
+                    viewModel = AppCardV0MessageViewModel(message: message, fonts: fonts, content: content)
                 case .none:
-                    viewModel = AppCardV0MessageViewModel(message: message, content: nil)
+                    viewModel = AppCardV0MessageViewModel(message: message, fonts: fonts, content: nil)
                 }
-            } else if message.category == MessageCategory.MESSAGE_RECALL.rawValue {
-                viewModel = RecalledMessageViewModel(message: message)
-            } else if message.category == MessageCategory.MESSAGE_PIN.rawValue {
-                viewModel = PinMessageViewModel(message: message)
-            } else if message.category == MessageCategory.EXT_UNREAD.rawValue {
-                viewModel = MessageViewModel(message: message)
+            } else if message.category == MessageCategory.messageRecall.rawValue {
+                viewModel = RecalledMessageViewModel(message: message, fonts: fonts)
+            } else if message.category == MessageCategory.messagePin.rawValue {
+                viewModel = PinMessageViewModel(message: message, fonts: fonts, userID: client.userID)
+            } else if message.category == MessageCategory.extUnread.rawValue {
+                viewModel = MessageViewModel(message: message, fonts: fonts)
                 viewModel.cellHeight = 38
-            } else if message.category == MessageCategory.EXT_ENCRYPTION.rawValue {
-                viewModel = EncryptionHintViewModel(message: message)
-            } else if MessageCategory.krakenCategories.contains(message.category) {
-                viewModel = SystemMessageViewModel(message: message)
+            } else if message.category == MessageCategory.extEncryption.rawValue {
+                viewModel = EncryptionHintViewModel(message: message, fonts: fonts)
+            } else if MessageCategory(rawValue: message.category)?.isKraken == true {
+                viewModel = SystemMessageViewModel(message: message, fonts: fonts, userID: client.userID)
             } else {
-                viewModel = UnknownMessageViewModel(message: message)
+                viewModel = UnknownMessageViewModel(message: message, fonts: fonts)
             }
+        }
+        viewModel.client = client
+        if let attachment = viewModel as? AttachmentLoadingViewModel {
+            attachment.mediaStatus = message.mediaStatus
         }
         viewModel.layout(width: layoutWidth, style: style)
         delegate?.messageViewModelFactory(self, updateViewModelForPresentation: viewModel)

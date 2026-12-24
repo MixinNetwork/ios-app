@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class SafeSnapshotViewController: TransactionViewController {
     
@@ -7,13 +7,15 @@ final class SafeSnapshotViewController: TransactionViewController {
         URL(string: "https://mixin.space/tx/\(snapshot.transactionHash)")
     }
     
-    private let messageID: String?
+    private let opponent: UserItem?
     private let tableHeaderView = R.nib.snapshotTableHeaderView(withOwner: nil)!
     
     private var token: MixinTokenItem
-    private var snapshot: SafeSnapshotItem
+    private var snapshotItem: SafeSnapshotItem
     private var inscription: InscriptionItem?
     private var rows: [Row] = []
+    
+    private var snapshot: SafeSnapshot { snapshotItem.snapshot }
     
     private var iconView: BadgeIconView {
         tableHeaderView.iconView
@@ -31,26 +33,28 @@ final class SafeSnapshotViewController: TransactionViewController {
         tableHeaderView.fiatMoneyValueLabel
     }
     
-    init(token: MixinTokenItem, snapshot: SafeSnapshotItem, messageID: String?, inscription: InscriptionItem?) {
+    init(
+        session: SignedInSession,
+        token: MixinTokenItem,
+        snapshot snapshotItem: SafeSnapshotItem,
+    ) async throws {
+        let inscriptionItem: InscriptionItem?
+        if let hash = snapshotItem.snapshot.inscriptionHash {
+            inscriptionItem = try await session.client.inscriptions.item(hash: hash)
+        } else {
+            inscriptionItem = nil
+        }
+        if let id = snapshotItem.opponentUserID, !id.isEmpty {
+            self.opponent = try await session.client.users.fetchItem(id: id)
+        } else {
+            self.opponent = nil
+        }
         self.token = token
-        self.snapshot = snapshot
-        self.messageID = messageID
-        self.inscription = inscription
-        super.init(nibName: nil, bundle: nil)
+        self.snapshotItem = snapshotItem
+        self.inscription = inscriptionItem
+        super.init(session: session)
         self.modalPresentationStyle = .custom
         self.transitioningDelegate = BackgroundDismissablePopupPresentationManager.shared
-    }
-    
-    convenience init?(snapshot: SafeSnapshotItem) {
-        guard let token = TokenDAO.shared.tokenItem(assetID: snapshot.assetID) else {
-            return nil
-        }
-        let inscriptionItem: InscriptionItem? = if let hash = snapshot.inscriptionHash {
-            InscriptionDAO.shared.inscriptionItem(with: hash)
-        } else {
-            nil
-        }
-        self.init(token: token, snapshot: snapshot, messageID: nil, inscription: inscriptionItem)
     }
     
     required init?(coder: NSCoder) {
@@ -91,7 +95,7 @@ final class SafeSnapshotViewController: TransactionViewController {
                                                textContentURL: textContentURL)
                 }
             } else {
-                iconView.setIcon(content: snapshot)
+                iconView.setIcon(content: snapshotItem)
             }
             let amount: Decimal = snapshot.decimalAmount > 0 ? 1 : -1
             amountLabel.text = CurrencyFormatter.localizedString(from: amount, format: .precision, sign: .always)
@@ -111,30 +115,53 @@ final class SafeSnapshotViewController: TransactionViewController {
         updateTableViewContentInsetBottom()
         if let hash = snapshot.inscriptionHash {
             if inscription == nil {
-                let job = RefreshInscriptionJob(inscriptionHash: hash)
-                job.messageID = messageID
-                job.snapshotID = snapshot.id
-                NotificationCenter.default.addObserver(self,
-                                                       selector: #selector(reloadInscription(_:)),
-                                                       name: RefreshInscriptionJob.didFinishNotification,
-                                                       object: job)
-                ConcurrentJobQueue.shared.addJob(job: job)
+                Task { [weak self, session, snapshot] in
+                    do {
+                        let client = session.client
+                        try await client.withMessaging { engine in
+                            try await engine.refreshInscription(hash: hash)
+                        }
+                        guard let inscription = try await client.inscriptions.item(hash: hash) else {
+                            return
+                        }
+                        // The transaction list needs this even if the user has left this page
+                        NotificationCenter.default.post(
+                            name: RefreshInscriptionTask.didFinishNotification,
+                            object: client,
+                            userInfo: [
+                                RefreshInscriptionTask.UserInfoKey.item: inscription,
+                                RefreshInscriptionTask.UserInfoKey.snapshotID: snapshot.snapshotID,
+                            ],
+                        )
+                        guard let self else {
+                            return
+                        }
+                        self.inscription = inscription
+                        iconView.setIcon(content: inscription)
+                        reloadRows()
+                    } catch {
+                        session.client.logs.reportWalletError(error, category: "SafeSnapshotViewController")
+                    }
+                }
             }
             iconView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(revealInscription(_:))))
         } else {
-            AssetAPI.ticker(asset: snapshot.assetID, offset: snapshot.createdAt) { [weak self] (result) in
-                guard let self = self else {
-                    return
-                }
-                switch result {
-                case var .success(ticker):
-                    let nowValue = self.fiatMoneyValue(amount: snapshot.decimalAmount, usdPrice: self.token.decimalUSDPrice)
+            Task { [weak self, session, snapshot] in
+                do {
+                    let price = try await session.client.http.historicalUSDPrice(
+                        assetID: snapshot.assetID,
+                        offset: snapshot.createdAt,
+                    )
+                    guard let self else {
+                        return
+                    }
+                    let nowValue = fiatMoneyValue(amount: snapshot.decimalAmount, usdPrice: token.decimalUSDPrice)
                     let thenValue = token.decimalUSDPrice > 0
-                        ? self.fiatMoneyValue(amount: snapshot.decimalAmount, usdPrice: ticker.decimalUSDPrice)
+                        ? fiatMoneyValue(amount: snapshot.decimalAmount, usdPrice: price)
                         : R.string.localizable.na()
-                    self.fiatMoneyValueLabel.text = R.string.localizable.value_now(nowValue) + "\n" + R.string.localizable.value_then(thenValue)
-                case .failure:
-                    break
+                    fiatMoneyValueLabel.text = R.string.localizable.value_now(nowValue) + "\n" + R.string.localizable.value_then(thenValue)
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "SafeSnapshotViewController")
                 }
             }
             iconView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(revealToken(_:))))
@@ -161,9 +188,9 @@ final class SafeSnapshotViewController: TransactionViewController {
         {
             navigationController?.popToViewController(viewController, animated: true)
         } else {
-            let viewController = MixinTokenViewController(token: token)
+            let viewController = MixinTokenViewController(session: session, token: token)
             navigationController?.pushViewController(viewController, animated: true)
-            reporter.report(event: .assetDetail, tags: ["wallet": "main", "source": "transaction_detail"])
+            EventReporting.report(event: .assetDetail, tags: ["wallet": "main", "source": "transaction_detail"])
         }
     }
     
@@ -171,22 +198,24 @@ final class SafeSnapshotViewController: TransactionViewController {
         guard let inscription else {
             return
         }
-        let preview: InscriptionViewController
-        if let output = InscriptionDAO.shared.inscriptionOutput(inscriptionHash: inscription.inscriptionHash) {
-            preview = InscriptionViewController(output: output)
-        } else {
-            preview = InscriptionViewController(inscription: inscription)
+        Task { [session] in
+            do {
+                let outputs: [InscriptionOutput] = try await session.client.inscriptionOutputs(
+                    hash: inscription.inscriptionHash,
+                    keyword: nil,
+                    limit: 1,
+                )
+                let preview: InscriptionViewController
+                if let output = outputs.first {
+                    preview = InscriptionViewController(session: session, output: output)
+                } else {
+                    preview = InscriptionViewController(session: session, inscription: inscription)
+                }
+                navigationController?.pushViewController(preview, animated: true)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "SafeSnapshotViewController")
+            }
         }
-        navigationController?.pushViewController(preview, animated: true)
-    }
-    
-    @objc private func reloadInscription(_ notification: Notification) {
-        guard let item = notification.userInfo?[RefreshInscriptionJob.UserInfoKey.item] as? InscriptionItem else {
-            return
-        }
-        self.inscription = item
-        iconView.setIcon(content: item)
-        reloadRows()
     }
     
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -334,16 +363,16 @@ extension SafeSnapshotViewController: UITableViewDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         switch rows[indexPath.row].key {
         case .sender, .receiver:
-            guard let id = snapshot.opponentUserID, !id.isEmpty else {
+            guard let id = snapshotItem.opponentUserID, !id.isEmpty else {
                 return
             }
-            DispatchQueue.global().async {
-                guard let user = UserDAO.shared.getUser(userId: id) else {
-                    return
-                }
-                DispatchQueue.main.async { [weak self] in
-                    let profile = UserProfileViewController(user: user)
-                    self?.present(profile, animated: true, completion: nil)
+            Task { [session] in
+                do {
+                    let user = try await session.client.localOrRemoteUser(id: id)
+                    let profile = UserProfileViewController(session: session, user: user)
+                    present(profile, animated: true)
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "SafeSnapshotViewController")
                 }
             }
         case .memo:
@@ -389,42 +418,33 @@ extension SafeSnapshotViewController {
         } else {
             needsReloadWithdrawalInfo = false
         }
-        if needsReloadWithdrawalInfo {
-            SafeAPI.snapshot(with: snapshot.id, queue: .global()) { [weak self] result in
-                switch result {
-                case let .success(snapshot):
-                    self?.reloadData(with: snapshot)
-                case .failure:
-                    break
-                }
-            }
-        } else if type == .pending {
-            Task { [weak self, token, snapshotID=snapshot.id] in
-                let deposits = try await SafeAPI.deposits(assetID: token.assetID)
-                let myDeposits = DepositFilter.myDeposits(from: deposits, chainID: token.chainID)
-                SafeSnapshotDAO.shared.replacePendingSnapshots(
-                    assetID: token.assetID,
-                    pendingDeposits: myDeposits
-                )
-                if let deposit = myDeposits.first(where: { $0.id == snapshotID }) {
-                    let snapshot = SafeSnapshot(pendingDeposit: deposit)
-                    await MainActor.run {
-                        self?.reloadData(with: snapshot)
-                    }
-                }
-            }
+        guard needsReloadWithdrawalInfo || type == .pending else {
+            return
         }
-    }
-    
-    private func reloadData(with snapshot: SafeSnapshot) {
-        SafeSnapshotDAO.shared.save(snapshot: snapshot) { item in
-            guard let item else {
-                return
-            }
-            DispatchQueue.main.async {
-                self.snapshot = item
-                self.amountLabel.textColor = item.amountColor()
-                self.reloadRows()
+        Task { [weak self, session, token, id = snapshot.snapshotID] in
+            do {
+                let client = session.client
+                if needsReloadWithdrawalInfo {
+                    let updated = try await client.http.safeSnapshot(id: id)
+                    try await client.safeSnapshots.save(updated)
+                } else {
+                    let deposits = try await client.http.safePendingDeposits(assetID: token.assetID)
+                    try Task.checkCancellation()
+                    let snapshots = try await client.pendingSnapshots(
+                        from: deposits,
+                        token: token.token,
+                        userID: client.userID,
+                    )
+                    try await client.replaceSnapshots(pendingFor: token.assetID, with: snapshots)
+                }
+                guard let self, let item: SafeSnapshotItem = try await client.snapshotItem(id: id) else {
+                    return
+                }
+                snapshotItem = item
+                amountLabel.textColor = snapshot.amountColor()
+                reloadRows()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "SafeSnapshotViewController")
             }
         }
     }
@@ -439,7 +459,7 @@ extension SafeSnapshotViewController {
                 rows.append(Row(key: .depositProgress, value: .plain(value)))
             }
         } else {
-            rows.append(Row(key: .transactionID, value: .plain(snapshot.id)))
+            rows.append(Row(key: .transactionID, value: .plain(snapshot.snapshotID)))
             rows.append(Row(key: .transactionHash, value: .plain(snapshot.transactionHash)))
         }
         
@@ -474,12 +494,9 @@ extension SafeSnapshotViewController {
                 }
             }
             let key: SnapshotKey = snapshot.amount.hasMinusPrefix ? .receiver : .sender
-            if let userID = snapshot.opponentUserID,
-               !userID.isEmpty,
-               let user = UserDAO.shared.getUser(userId: userID)
-            {
+            if let user = opponent {
                 rows.append(Row(key: key, value: .user(user)))
-            } else if let name = snapshot.opponentFullname {
+            } else if let name = snapshotItem.opponentFullname {
                 rows.append(Row(key: key, value: .plain(name)))
             } else {
                 rows.append(Row(key: key, value: .unavailable(.notApplicable)))

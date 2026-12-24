@@ -1549,6 +1549,9 @@
 "rename_wallet" = "ウォレットの名前を変更";
 "renew_plan" = "プランを更新する";
 "reply" = "返信";
+"reply_failed" = "返信を送信できませんでした。Mixinを開いてもう一度お試しください。";
+"reply_not_sent" = "返信はまだ送信されていません。Mixinを開いて送信してください。";
+"reply_unconfirmed" = "返信が送信されていない可能性があります。Mixinを開いて確認してください。";
 "report" = "報告";
 "report_and_block" = "報告してブロックしますか?";
 "report_title" = "Mixinの開発者へ会話記録を送信しますか?";

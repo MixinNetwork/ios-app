@@ -60,6 +60,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             UITableView.appearance().sectionHeaderTopPadding = 0
         }
         
+        if UIDevice.isJailbreak {
+            Keychain.shared.clearPIN()
+        }
+        
         return true
     }
     

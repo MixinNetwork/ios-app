@@ -1,6 +1,6 @@
 import UIKit
+import MixinClient
 import SafariServices
-import MixinServices
 
 final class EditPerpClosingConditionViewController: UIViewController {
     
@@ -53,6 +53,8 @@ final class EditPerpClosingConditionViewController: UIViewController {
     @IBOutlet weak var cancelButton: UIButton!
     @IBOutlet weak var confirmButton: UIButton!
     
+    let session: SignedInSession
+    
     var onSet: ((Decimal?) -> ())?
     
     private let side: PerpetualOrderSide
@@ -67,7 +69,7 @@ final class EditPerpClosingConditionViewController: UIViewController {
     
     private var inputContent: InputContent {
         didSet {
-            AppGroupUserDefaults.Wallet.perpsClosingConditionInputContent = inputContent.rawValue
+            session.client.userDefaults.wallet[.perpsClosingConditionInputContent] = inputContent.rawValue
         }
     }
     
@@ -82,6 +84,7 @@ final class EditPerpClosingConditionViewController: UIViewController {
         .sign(strategy: .never)
     
     init(
+        session: SignedInSession,
         viewModel: PerpetualMarketViewModel,
         side: PerpetualOrderSide,
         margin: Decimal,
@@ -91,6 +94,7 @@ final class EditPerpClosingConditionViewController: UIViewController {
         liquidationPrice: Decimal,
         currentAutoClosingPrice: Decimal?,
     ) {
+        self.session = session
         self.side = side
         self.margin = margin
         self.orderState = orderState
@@ -117,7 +121,7 @@ final class EditPerpClosingConditionViewController: UIViewController {
             liquidationPrice: liquidationPrice,
         )
         self.inputContent = InputContent(
-            rawValue: AppGroupUserDefaults.Wallet.perpsClosingConditionInputContent
+            rawValue: session.client.userDefaults.wallet[.perpsClosingConditionInputContent]
         ) ?? .percentage
         let nib = R.nib.editPerpClosingConditionView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -253,10 +257,8 @@ final class EditPerpClosingConditionViewController: UIViewController {
                 viewModel.market.tokenSymbol,
             )
             inputTitleLabel.text = R.string.localizable.take_profit_when()
-            if BadgeManager.shared.hasViewed(identifier: .perpsTakeProfit) {
-                introSectionView.isHidden = true
-            } else {
-                introSectionView.isHidden = false
+            introSectionView.isHidden = session.badges.hasViewed(.perpsTakeProfit)
+            if !introSectionView.isHidden {
                 introTitleLabel.text = R.string.localizable.take_profit_intro_title()
                 introDescriptionLabel.text = R.string.localizable.take_profit_intro_description()
                 introImageView.image = R.image.take_profit_intro()
@@ -268,10 +270,8 @@ final class EditPerpClosingConditionViewController: UIViewController {
                 viewModel.market.tokenSymbol,
             )
             inputTitleLabel.text = R.string.localizable.stop_loss_when()
-            if BadgeManager.shared.hasViewed(identifier: .perpsStopLoss) {
-                introSectionView.isHidden = true
-            } else {
-                introSectionView.isHidden = false
+            introSectionView.isHidden = session.badges.hasViewed(.perpsStopLoss)
+            if !introSectionView.isHidden {
                 introTitleLabel.text = R.string.localizable.stop_loss_intro_title()
                 introDescriptionLabel.text = R.string.localizable.stop_loss_intro_description()
                 introImageView.image = R.image.stop_loss_intro()
@@ -336,9 +336,9 @@ final class EditPerpClosingConditionViewController: UIViewController {
     @IBAction func dismissIntro(_ sender: Any) {
         switch condition.behavior {
         case .takeProfit:
-            BadgeManager.shared.setHasViewed(identifier: .perpsTakeProfit)
+            session.badges.markViewed(.perpsTakeProfit)
         case .stopLoss:
-            BadgeManager.shared.setHasViewed(identifier: .perpsStopLoss)
+            session.badges.markViewed(.perpsStopLoss)
         }
         introSectionView.isHidden = true
     }
@@ -365,12 +365,12 @@ final class EditPerpClosingConditionViewController: UIViewController {
     
     @objc private func reloadMarkets(_ notification: Notification) {
         let marketID = viewModel.market.marketID
-        DispatchQueue.global().async { [weak self] in
-            guard let market = PerpsMarketDAO.shared.market(marketID: marketID) else {
-                return
-            }
-            let viewModel = PerpetualMarketViewModel(market: market)
-            DispatchQueue.main.async {
+        Task { [session, weak self] in
+            do {
+                guard let market = try await session.perpsStore.markets.market(marketID: marketID) else {
+                    return
+                }
+                let viewModel = PerpetualMarketViewModel(market: market)
                 guard let self else {
                     return
                 }
@@ -393,6 +393,8 @@ final class EditPerpClosingConditionViewController: UIViewController {
                 default:
                     break
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "EditPerpClosingConditionViewController")
             }
         }
     }

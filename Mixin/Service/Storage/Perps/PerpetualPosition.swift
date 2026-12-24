@@ -59,16 +59,16 @@ class PerpetualPosition: Codable, DatabaseColumnConvertible, FetchableRecord, @u
     let fundingAmount: String
     let maxDecreaseMargin: String
     
-    private(set) lazy var decimalMarkPrice = Decimal(string: markPrice, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var decimalUnrealizedPnL = Decimal(string: unrealizedPnL, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var decimalMaxDecreaseMargin: Decimal = Decimal(string: maxDecreaseMargin, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var decimalFundingAmount: Decimal? = {
+    var decimalMarkPrice: Decimal { Decimal(string: markPrice, locale: .enUSPOSIX) ?? 0 }
+    var decimalUnrealizedPnL: Decimal { Decimal(string: unrealizedPnL, locale: .enUSPOSIX) ?? 0 }
+    var decimalMaxDecreaseMargin: Decimal { Decimal(string: maxDecreaseMargin, locale: .enUSPOSIX) ?? 0 }
+    var decimalFundingAmount: Decimal? {
         if fundingAmount.isEmpty {
             nil
         } else {
             Decimal(string: fundingAmount, locale: .enUSPOSIX)
         }
-    }()
+    }
     
 }
 

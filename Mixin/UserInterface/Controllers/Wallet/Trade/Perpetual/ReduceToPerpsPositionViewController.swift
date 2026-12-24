@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class ReduceToPerpsPositionViewController: UIViewController {
     
@@ -22,6 +22,8 @@ class ReduceToPerpsPositionViewController: UIViewController {
     @IBOutlet weak var actionWrapperView: UIView!
     @IBOutlet weak var cancelButton: UIButton!
     @IBOutlet weak var confirmButton: UIButton!
+    
+    let session: SignedInSession
     
     let wallet: Wallet
     
@@ -80,17 +82,19 @@ class ReduceToPerpsPositionViewController: UIViewController {
     }
     
     init(
+        session: SignedInSession,
         wallet: Wallet,
         marketViewModel: PerpetualMarketViewModel,
         positionViewModel: PerpetualPositionViewModel,
         initialPercentage: Decimal,
     ) {
+        self.session = session
         self.wallet = wallet
         self.input = Input(mode: .byPercentage, value: initialPercentage)
         self.marketViewModel = marketViewModel
         self.positionViewModel = positionViewModel
         self.markingPercentages = [0, 0.25, 0.5, 0.75, 1]
-        self.amountDisplay = AppGroupUserDefaults.Wallet.reducePerpsPositionAmountDisplay
+        self.amountDisplay = session.client.userDefaults.wallet[.reducePerpsPositionAmountDisplay]
             .flatMap(AmountDisplay.init(rawValue:))
         ?? .byPercentage
         let nib = R.nib.reduceToPerpsPositionView
@@ -422,17 +426,19 @@ class ReduceToPerpsPositionViewController: UIViewController {
     
     @objc private func reloadPosition() {
         let positionID = positionViewModel.position.positionID
-        DispatchQueue.global().async { [weak self, wallet] in
-            guard let position = PerpsPositionDAO.shared.position(positionID: positionID) else {
-                return
-            }
-            let viewModel = PerpetualPositionViewModel(wallet: wallet, position: position)
-            DispatchQueue.main.async { [weak self] in
+        Task { [session, weak self, wallet] in
+            do {
+                guard let position = try await session.perpsStore.positions.position(positionID: positionID) else {
+                    return
+                }
+                let viewModel = PerpetualPositionViewModel(wallet: wallet, position: position)
                 guard let self else {
                     return
                 }
                 self.positionViewModel = viewModel
                 self.updateSubtitle()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "ReduceToPerpsPositionViewController")
             }
         }
     }
@@ -444,7 +450,7 @@ class ReduceToPerpsPositionViewController: UIViewController {
         case .byPercentage:
                 .byAmount
         }
-        AppGroupUserDefaults.Wallet.reducePerpsPositionAmountDisplay = amountDisplay.rawValue
+        session.client.userDefaults.wallet[.reducePerpsPositionAmountDisplay] = amountDisplay.rawValue
         updateValueTextFieldAccessories()
         updateValueViews(updatingValueTextField: true)
     }

@@ -1,14 +1,18 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class TradeOrderViewController: UITableViewController {
+    
+    let session: SignedInSession
     
     private var viewModel: TradeOrderViewModel
     private var actions: [Action] = []
     private var infoRows: [InfoRow] = []
     private var loader: PendingTradeOrderLoader?
     
-    init(viewModel: TradeOrderViewModel) {
+    init(session: SignedInSession, viewModel: TradeOrderViewModel) {
+        self.session = session
         self.viewModel = viewModel
         super.init(style: .insetGrouped)
     }
@@ -41,7 +45,7 @@ final class TradeOrderViewController: UITableViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadOrderIfContains(_:)),
-            name: Web3OrderDAO.didSaveNotification,
+            name: Web3Store.Orders.didSaveNotification,
             object: nil
         )
         reloadData(viewModel: viewModel)
@@ -49,6 +53,7 @@ final class TradeOrderViewController: UITableViewController {
         case .created, .pending:
             if let type = viewModel.type.knownCase {
                 loader = PendingTradeOrderLoader(
+                    session: session,
                     behavior: .watchOrder(id: viewModel.orderID, type: type)
                 )
             }
@@ -56,7 +61,7 @@ final class TradeOrderViewController: UITableViewController {
             break
         }
         
-        reporter.report(event: .tradeSpotOrderDetail)
+        EventReporting.report(event: .tradeSpotOrderDetail)
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -197,11 +202,11 @@ final class TradeOrderViewController: UITableViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: ["source": "trade_detail"])
+        CustomerServiceViewController.invoke(session: session, reportingTags: ["source": "trade_detail"])
     }
     
     @objc private func reloadOrderIfContains(_ notification: Notification) {
-        guard let orders = notification.userInfo?[Web3OrderDAO.ordersUserInfoKey] as? [TradeOrder] else {
+        guard let orders = notification.userInfo?[Web3Store.Orders.ordersUserInfoKey] as? [TradeOrder] else {
             return
         }
         guard let order = orders.first(where: { $0.orderID == viewModel.orderID }) else {
@@ -254,6 +259,7 @@ extension TradeOrderViewController: PillActionView.Delegate {
                 }
                 UserOperationAnalytics.tradeSource = .tradeDetail
                 let trade = TradeViewController(
+                    session: session,
                     wallet: viewModel.wallet,
                     trading: trading,
                     sendAssetID: viewModel.payAssetID,
@@ -268,14 +274,12 @@ extension TradeOrderViewController: PillActionView.Delegate {
         case .cancelOrder:
             let hud = Hud()
             hud.show(style: .busy, text: "")
-            RouteAPI.cancelLimitOrder(id: viewModel.orderID) { result in
-                switch result {
-                case .success(let order):
+            Task { [session, viewModel] in
+                do {
+                    let order = try await session.route.spot.cancelLimitOrder(id: viewModel.orderID)
+                    try await session.web3Store.orders.save(orders: [order], alongsideTransaction: nil)
                     hud.hide()
-                    DispatchQueue.global().async {
-                        Web3OrderDAO.shared.save(orders: [order])
-                    }
-                case .failure(let error):
+                } catch {
                     hud.set(style: .error, text: error.localizedDescription)
                     hud.scheduleAutoHidden()
                 }
@@ -299,18 +303,19 @@ extension TradeOrderViewController: PillActionView.Delegate {
                 buyAction = "mixin://mixin.one/trade?type=\(viewModel.type.rawValue)&input=\(viewModel.payAssetID)&output=\(viewModel.receiveAssetID)"
                 sellAction = "mixin://mixin.one/trade?type=\(viewModel.type.rawValue)&input=\(viewModel.receiveAssetID)&output=\(viewModel.payAssetID)"
             }
-            RouteAPI.markets(id: focusAssetID, queue: .main) { [viewModel] result in
+            Task { [session, viewModel] in
+                let market = try? await session.route.markets.market(id: focusAssetID)
                 hud.hide()
-                let description: String? = switch result {
-                case let .success(market):
+                let currency = session.client.fiatCurrency
+                let description: String? = if let market {
                     """
                     🔥 \(market.name) (\(market.symbol))
-
-                    📈 \(R.string.localizable.market_cap()): \(market.localizedMarketCap ?? "")
-                    🏷️ \(R.string.localizable.price()): \(market.localizedPrice)
+                    
+                    📈 \(R.string.localizable.market_cap()): \(market.localizedMarketCap(currency: currency))
+                    🏷️ \(R.string.localizable.price()): \(market.localizedPrice(currency: currency))
                     💰 \(R.string.localizable.price_change_24h()): \(market.localizedPriceChangePercentage24H)
                     """
-                case .failure:
+                } else {
                     """
                     🏷️ \(R.string.localizable.price()): \(viewModel.receivePrice ?? "Unknown")
                     """
@@ -341,7 +346,7 @@ extension TradeOrderViewController: PillActionView.Delegate {
                     updatedAt: nil,
                     isShareable: true
                 )
-                let receiverSelector = MessageReceiverViewController.instance(content: .appCard(.v1(content)))
+                let receiverSelector = MessageReceiverViewController(session: session, content: .appCard(.v1(content)))
                 navigationController.pushViewController(receiverSelector, animated: true)
             }
         }
@@ -390,12 +395,18 @@ extension TradeOrderViewController: MultipleAssetChangeCell.Delegate {
                     viewControllers.removeLast()
                 }
             }
-            guard let token = TokenDAO.shared.tokenItem(assetID: assetID) else {
-                return
+            Task { [session] in
+                do {
+                    guard let token = try await session.client.tokenItem(assetID: assetID) else {
+                        return
+                    }
+                    let viewController = MixinTokenViewController(session: session, token: token)
+                    viewControllers.append(viewController)
+                    navigationController.setViewControllers(viewControllers, animated: true)
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "TradeOrderViewController")
+                }
             }
-            let viewController = MixinTokenViewController(token: token)
-            viewControllers.append(viewController)
-            navigationController.setViewControllers(viewControllers, animated: true)
         case .common(let wallet):
             var viewControllers = navigationController.viewControllers
             if let index = viewControllers.firstIndex(where: { $0 is Web3TokenViewController }) {
@@ -410,25 +421,32 @@ extension TradeOrderViewController: MultipleAssetChangeCell.Delegate {
                     viewControllers.removeLast()
                 }
             }
-            guard let token = Web3TokenDAO.shared.token(walletID: wallet.walletID, assetID: assetID) else {
-                return
+            Task { [session] in
+                do {
+                    guard let token = try await session.web3Store.tokens.token(walletID: wallet.walletID, assetID: assetID) else {
+                        return
+                    }
+                    let availability: Web3Wallet.Availability = if try await wallet.hasSecret(client: session.client) {
+                        .always
+                    } else {
+                        Web3Wallet.Availability(
+                            wallet: wallet,
+                            importedSecret: nil,
+                            supportedChainIDs: try await session.web3Store.addresses.chainIDs(walletID: wallet.walletID),
+                        )
+                    }
+                    let viewController = Web3TokenViewController(
+                        session: session,
+                        wallet: wallet,
+                        token: token,
+                        availability: availability,
+                    )
+                    viewControllers.append(viewController)
+                    navigationController.setViewControllers(viewControllers, animated: true)
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "TradeOrderViewController")
+                }
             }
-            let availability: Web3Wallet.Availability = if wallet.hasSecret() {
-                .always
-            } else {
-                Web3Wallet.Availability(
-                    wallet: wallet,
-                    importedSecret: nil,
-                    supportedChainIDs: Web3AddressDAO.shared.chainIDs(walletID: wallet.walletID),
-                )
-            }
-            let viewController = Web3TokenViewController(
-                wallet: wallet,
-                token: token,
-                availability: availability,
-            )
-            viewControllers.append(viewController)
-            navigationController.setViewControllers(viewControllers, animated: true)
         }
     }
     

@@ -1,13 +1,16 @@
 import UIKit
+import MixinClient
 import Combine
 import OrderedCollections
-import MixinServices
+import MixinFoundation
+import GRDB
 
 final class PrivacyWalletViewController: WalletViewController {
     
     private let dataLoadingQueue = DispatchQueue(label: "one.mixin.messenger.PrivacyWallet")
-    private let positionDiscoveryLoader = PerpetualPositionLoader(
-        walletID: Wallet.privacy.tradingWalletID
+    private lazy var positionDiscoveryLoader = PerpetualPositionLoader(
+        session: session,
+        walletID: session.client.userID
     )
     
     private var hasAssetInLegacyNetwork = false
@@ -31,7 +34,7 @@ final class PrivacyWalletViewController: WalletViewController {
         titleLabel.text = R.string.localizable.privacy_wallet()
         titleInfoStackView.setCustomSpacing(6, after: titleLabel)
         addIconIntoTitleView(image: R.image.privacy_wallet())
-        if !BadgeManager.shared.hasViewed(identifier: .walletSwitch) {
+        if !session.badges.hasViewed(.walletSwitch) {
             let badge = BadgeDotView()
             titleView.addSubview(badge)
             badge.snp.makeConstraints { make in
@@ -43,24 +46,25 @@ final class PrivacyWalletViewController: WalletViewController {
         
         overviewAction = .general
         self.walletActionHandler = PrivacyWalletOverviewActionHandler(
+            session: self.session,
             tradeSource: .walletHome,
             responder: self
         )
-        let pendingDepositObserver = PrivacyWalletPendingDepositObserver(delegationQueue: dataLoadingQueue)
+        let pendingDepositObserver = PrivacyWalletPendingDepositObserver(client: session.client)
         pendingDepositObserver.delegate = self
         self.pendingDepositObserver = pendingDepositObserver
         collectionView.delegate = self
         
         let reloadingPublishers = [
-            TokenDAO.tokensDidChangeNotification,
-            ChainDAO.chainsDidChangeNotification,
-            TokenExtraDAO.tokenVisibilityDidChangeNotification,
+            UserStore.Tokens.didChangeNotification,
+            UserStore.Chains.didChangeNotification,
+            UserStore.Tokens.visibilityDidChangeNotification,
             UTXOService.balanceDidUpdateNotification,
-            SafeSnapshotDAO.snapshotDidSaveNotification,
-            InscriptionDAO.didSaveCollectionNotification,
-            RefreshInscriptionJob.didFinishNotification,
-            OutputDAO.didSignOutputNotification,
-            OutputDAO.didInsertInscriptionOutputsNotification,
+            UserStore.SafeSnapshots.didSaveNotification,
+            UserStore.Inscriptions.didSaveCollectionNotification,
+            RefreshInscriptionTask.didFinishNotification,
+            UserStore.Outputs.didSignOutputNotification,
+            UserStore.Outputs.didInsertInscriptionOutputsNotification,
         ].map { name in
             NotificationCenter.default.publisher(for: name)
         }
@@ -85,7 +89,7 @@ final class PrivacyWalletViewController: WalletViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadEarnAccount(_:)),
-            name: RefreshEarnProductJob.earnProductsDidUpdateNotification,
+            name: RefreshEarnProductTask.didUpdateNotification,
             object: nil
         )
         
@@ -94,21 +98,18 @@ final class PrivacyWalletViewController: WalletViewController {
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        let jobs = [
-            RefreshAssetsJob(request: .allAssets),
-            RefreshAllTokensJob(),
-            SyncSafeSnapshotJob(),
-            SyncOutputsJob()
-        ]
-        for job in jobs {
-            ConcurrentJobQueue.shared.addJob(job: job)
-        }
-        DispatchQueue.global().async {
-            let hasAssetInLegacyNetwork = AssetDAO.shared.hasPositiveBalancedAssets()
-            DispatchQueue.main.async {
-                self.hasAssetInLegacyNetwork = hasAssetInLegacyNetwork
+        session.managedTasks.submit(RefreshAllTokensTask())
+        session.managedTasks.submit(SyncSafeSnapshotTask())
+        Task {
+            do {
+                hasAssetInLegacyNetwork = try await session.client.read { db in
+                    try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM assets WHERE CAST(balance AS REAL) > 0)") ?? false
+                }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PrivacyWalletViewController")
             }
         }
+        session.managedTasks.submit(SyncOutputsTask())
         pendingDepositObserver?.reloadPendingDeposits()
         if let loader = perpsPositionLoader {
             loader.start()
@@ -130,21 +131,21 @@ final class PrivacyWalletViewController: WalletViewController {
     }
     
     override func searchAction(_ sender: Any) {
-        let modelController = PrivacyWalletSearchModelController()
+        let modelController = PrivacyWalletSearchModelController(session: session)
         modelController.delegate = self
-        let search = WalletSearchViewController(modelController: modelController)
+        let search = WalletSearchViewController(session: session, modelController: modelController)
         navigationController?.pushViewController(search, animated: true)
     }
     
     override func moreAction(_ sender: Any) {
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: R.string.localizable.all_transactions(), style: .default, handler: { (_) in
-            let history = MixinTransactionHistoryViewController(type: nil)
+            let history = MixinTransactionHistoryViewController(session: self.session, type: nil)
             self.navigationController?.pushViewController(history, animated: true)
-            reporter.report(event: .allTransactions, tags: ["source": "wallet_home"])
+            EventReporting.report(event: .allTransactions, tags: ["source": "wallet_home"])
         }))
         sheet.addAction(UIAlertAction(title: R.string.localizable.hidden_assets(), style: .default, handler: { (_) in
-            self.navigationController?.pushViewController(HiddenMixinTokensViewController(), animated: true)
+            self.navigationController?.pushViewController(HiddenMixinTokensViewController(session: self.session), animated: true)
         }))
         if hasAssetInLegacyNetwork {
             sheet.addAction(UIAlertAction(title: R.string.localizable.legacy_network(), style: .default, handler: performAssetMigration(_:)))
@@ -162,7 +163,7 @@ final class PrivacyWalletViewController: WalletViewController {
             return
         }
         let availableForEarning = earningAvailableAssetIDs.contains(assetID)
-        tokenCell.load(token: token, availableForEarning: availableForEarning)
+        tokenCell.load(token: token, availableForEarning: availableForEarning, currency: session.client.fiatCurrency)
     }
     
     override func configure(collectibleCell: WalletCollectibleCell, withCollectibleOf outputID: String) {
@@ -230,24 +231,25 @@ final class PrivacyWalletViewController: WalletViewController {
     }
     
     override func viewAllTokens() {
-        let tokens = MixinTokensViewController()
+        let tokens = MixinTokensViewController(session: session)
         navigationController?.pushViewController(tokens, animated: true)
     }
     
     override func viewAllCollectibles() {
-        let collectibles = CollectiblesViewController()
+        let collectibles = CollectiblesViewController(session: session)
         navigationController?.pushViewController(collectibles, animated: true)
     }
     
     override func viewAllTransactions() {
-        let transactionHistory = MixinTransactionHistoryViewController(type: nil)
+        let transactionHistory = MixinTransactionHistoryViewController(session: session, type: nil)
         navigationController?.pushViewController(transactionHistory, animated: true)
-        reporter.report(event: .allTransactions, tags: ["source": "wallet_home"])
+        EventReporting.report(event: .allTransactions, tags: ["source": "wallet_home"])
     }
     
     override func viewPerps() {
         UserOperationAnalytics.tradeSource = .walletHome
         let trade = TradeViewController(
+            session: session,
             wallet: .privacy,
             trading: .perpetualFutures,
             sendAssetID: nil,
@@ -257,169 +259,171 @@ final class PrivacyWalletViewController: WalletViewController {
         guard let trade else {
             return
         }
-        withAccountRecoveryChecked { [weak self] in
+        withAccountRecoveryChecked(session: session) { [weak self] in
             self?.navigationController?.pushViewController(trade, animated: true)
         }
     }
     
     @objc private func reloadEarnAccount(_ notification: Notification) {
-        guard let products = notification.userInfo?[RefreshEarnProductJob.UserInfoKey.products] as? [EarnProduct] else {
+        guard let products = notification.userInfo?[RefreshEarnProductTask.UserInfoKey.products] as? [EarnProduct] else {
             return
         }
-        let account = EarnAccount(products: products)
-        DispatchQueue.main.async {
-            self.reload(earnAccount: account)
+        Task {
+            do {
+                let account = try await EarnAccount(client: session.client, products: products)
+                self.reload(earnAccount: account)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PrivacyWalletViewController")
+            }
         }
     }
     
     @objc private func reloadData() {
         let displayItemsCount = itemsCount
         let hasMoreDeterminatingItemsCount = itemsCount + 1
-        dataLoadingQueue.async { [weak self, perpsTopMoversCount] in
-            var snapshot = DataSourceSnapshot()
-            
-            let tokensValue = TokenDAO.shared.usdBalanceSum(includesHiddenTokens: false)
-            let formattedTokensValue = CurrencyFormatter.localizedString(
-                from: tokensValue * Currency.current.decimalRate,
-                format: .fiatMoneyPrecision,
-                sign: .never,
-                symbol: .currencySymbol
-            )
-            let perpsValue = PerpsPositionDAO.shared.positionValue()
-            let btcPrice = TokenDAO.shared.usdPrice(assetID: AssetID.btc)
-            let cashAccount = PropertiesDAO.shared.jsonObject(
-                forKey: .cashAccount,
-                type: CashAccount.self
-            )
-            let earnProducts = PropertiesDAO.shared.jsonObject(
-                forKey: .earnProducts,
-                type: [EarnProduct].self
-            )
-            let earnAccount = EarnAccount(products: earnProducts ?? [])
-            let overview = WalletOverview(
-                tokensValue: tokensValue,
-                perpsValue: perpsValue.decimalValue,
-                cashValue: cashAccount?.decimalBalance ?? 0,
-                earnValue: earnAccount.usdBalance,
-                btcPrice: btcPrice
-            )
-            
-            let remoteBanners = AppBanner.loadFromCache(
-                placement: .wallet,
-                chainIDs: nil,
-            )
-            
-            let tokens = TokenDAO.shared.notHiddenTokens(
-                includesZeroBalanceItems: true,
-                limit: hasMoreDeterminatingItemsCount,
-            )
-            let hasMoreToken = tokens.count > displayItemsCount
-            let hasPositiveBalanceToken = tokens.contains { item in
-                item.decimalBalance > 0
-            }
-            let displayTokens = tokens
-                .prefix(displayItemsCount)
-                .reduce(into: OrderedDictionary()) { result, item in
-                    result[item.assetID] = item
+        Task { [session, weak self, perpsTopMoversCount] in
+            do {
+                var snapshot = DataSourceSnapshot()
+                
+                let tokensValue = try await session.client.visibleUSDBalance()
+                let currency = session.client.fiatCurrency
+                let formattedTokensValue = CurrencyFormatter.localizedString(
+                    from: tokensValue * currency.decimalRate,
+                    format: .fiatMoneyPrecision,
+                    sign: .never,
+                    symbol: .currencySymbol(currency)
+                )
+                let perpsValue = try await session.perpsStore.positions.positionValue()
+                let btcPrice = try await session.client.usdPrice(assetID: AssetID.btc)
+                let cashAccount: CashAccount? = try await session.client.properties.jsonObject(forKey: .cashAccount)
+                let earnProducts: [EarnProduct]? = try await session.client.properties.jsonObject(forKey: .earnProducts)
+                let earnAccount = try await EarnAccount(client: session.client, products: earnProducts ?? [])
+                let overview = WalletOverview(
+                    currency: currency,
+                    tokensValue: tokensValue,
+                    perpsValue: perpsValue.decimalValue,
+                    cashValue: cashAccount?.decimalBalance ?? 0,
+                    earnValue: earnAccount.usdBalance,
+                    btcPrice: btcPrice
+                )
+                
+                let remoteBanners = try await AppBanner.loadFromCache(
+                    client: session.client,
+                    placement: .wallet,
+                    chainIDs: nil,
+                )
+                
+                let tokens = try await session.client.tokenItems(
+                    hidden: false,
+                    includesZeroBalanceItems: true,
+                    limit: hasMoreDeterminatingItemsCount,
+                )
+                let hasMoreToken = tokens.count > displayItemsCount
+                let hasPositiveBalanceToken = tokens.contains { item in
+                    item.decimalBalance > 0
                 }
-            
-            let collectibles = InscriptionDAO.shared.allInscriptionOutputs(
-                collectionHash: nil,
-                sortedBy: .recent,
-                limit: hasMoreDeterminatingItemsCount,
-            )
-            let hasMoreCollectibles = collectibles.count > displayItemsCount
-            let displayCollectibles = collectibles
-                .prefix(displayItemsCount)
-                .reduce(into: OrderedDictionary()) { result, item in
-                    result[item.output.id] = item
+                let displayTokens = tokens
+                    .prefix(displayItemsCount)
+                    .reduce(into: OrderedDictionary()) { result, item in
+                        result[item.assetID] = item
+                    }
+                
+                let collectibles: [InscriptionOutput] = try await session.client.inscriptionOutputs(
+                    hash: nil,
+                    keyword: nil,
+                    limit: hasMoreDeterminatingItemsCount,
+                )
+                let hasMoreCollectibles = collectibles.count > displayItemsCount
+                let displayCollectibles = collectibles
+                    .prefix(displayItemsCount)
+                    .reduce(into: OrderedDictionary()) { result, item in
+                        result[item.output.id] = item
+                    }
+                
+                let transactions: [SafeSnapshotItem] = try await session.client.recentSnapshots(
+                    assetID: nil,
+                    pending: nil,
+                    limit: hasMoreDeterminatingItemsCount,
+                )
+                let displayTransactions = transactions
+                    .prefix(displayItemsCount)
+                    .reduce(into: OrderedDictionary()) { result, item in
+                        result[item.id] = item
+                    }
+                let hasTransaction = !transactions.isEmpty
+                let hasMoreTransactions = transactions.count > displayItemsCount
+                
+                let perpsPositions = try await session.perpsStore.positions.positionItems()
+                let hasMorePerpsPositions = perpsPositions.count > displayItemsCount
+                let displayPerpsPositions = perpsPositions
+                    .prefix(displayItemsCount)
+                    .reduce(into: OrderedDictionary()) { result, position in
+                        result[position.positionID] = PerpetualPositionViewModel(
+                            wallet: .privacy,
+                            position: position
+                        )
+                    }
+                let perpsTopMovers: OrderedDictionary<String, PerpetualMarketViewModel>
+                if hasPositiveBalanceToken || !collectibles.isEmpty || hasTransaction {
+                    snapshot.appendSections([.overview])
+                    snapshot.appendItems([.overview], toSection: .overview)
+                } else {
+                    snapshot.appendSections([.emptyWalletInstruction])
+                    snapshot.appendItems([.emptyWalletInstruction], toSection: .emptyWalletInstruction)
                 }
-            
-            let transactions = SafeSnapshotDAO.shared.snapshots(
-                filter: .init(),
-                order: .newest,
-                limit: hasMoreDeterminatingItemsCount
-            )
-            let displayTransactions = transactions
-                .prefix(displayItemsCount)
-                .reduce(into: OrderedDictionary()) { result, item in
-                    result[item.id] = item
-                }
-            let hasTransaction = !transactions.isEmpty
-            let hasMoreTransactions = transactions.count > displayItemsCount
-            
-            let perpsPositions = PerpsPositionDAO.shared.positionItems()
-            let hasMorePerpsPositions = perpsPositions.count > displayItemsCount
-            let displayPerpsPositions = perpsPositions
-                .prefix(displayItemsCount)
-                .reduce(into: OrderedDictionary()) { result, position in
-                    result[position.positionID] = PerpetualPositionViewModel(
-                        wallet: .privacy,
-                        position: position
+                if perpsPositions.isEmpty {
+                    perpsTopMovers = try await session.perpsStore.markets.availableTopMovers(
+                        count: perpsTopMoversCount
+                    ).reduce(into: OrderedDictionary()) { result, market in
+                        result[market.marketID] = PerpetualMarketViewModel(market: market)
+                    }
+                } else {
+                    perpsTopMovers = [:]
+                    snapshot.appendSections([.perpsPositions])
+                    snapshot.appendItems(
+                        displayPerpsPositions.values.map({ Item.perpsPosition(positionID: $0.position.positionID) }),
+                        toSection: .perpsPositions
                     )
                 }
-            let perpsTopMovers: OrderedDictionary<String, PerpetualMarketViewModel>
-            if hasPositiveBalanceToken || !collectibles.isEmpty || hasTransaction {
-                snapshot.appendSections([.overview])
-                snapshot.appendItems([.overview], toSection: .overview)
-            } else {
-                snapshot.appendSections([.emptyWalletInstruction])
-                snapshot.appendItems([.emptyWalletInstruction], toSection: .emptyWalletInstruction)
-            }
-            if perpsPositions.isEmpty {
-                perpsTopMovers = PerpsMarketDAO.shared.availableTopMovers(
-                    count: perpsTopMoversCount
-                ).reduce(into: OrderedDictionary()) { result, market in
-                    result[market.marketID] = PerpetualMarketViewModel(market: market)
+                if !tokens.isEmpty {
+                    snapshot.appendSections([.tokens])
+                    snapshot.appendItems(
+                        displayTokens.values.map({ Item.token(assetID: $0.assetID) }),
+                        toSection: .tokens
+                    )
                 }
-            } else {
-                perpsTopMovers = [:]
-                snapshot.appendSections([.perpsPositions])
+                if hasTransaction {
+                    snapshot.appendSections([.transactions])
+                    snapshot.appendItems(
+                        displayTransactions.values.map({ Item.transaction(id: $0.id) }),
+                        toSection: .transactions
+                    )
+                }
+                if !perpsTopMovers.isEmpty {
+                    snapshot.appendSections([.perpsTopMovers])
+                    snapshot.appendItems(
+                        perpsTopMovers.values.map({ Item.perpsTopMover(marketID: $0.market.marketID) }),
+                        toSection: .perpsTopMovers
+                    )
+                }
+                if !displayCollectibles.isEmpty {
+                    snapshot.appendSections([.collectibles])
+                    snapshot.appendItems(
+                        displayCollectibles.values.map({ Item.collectible(outputID: $0.output.id) }),
+                        toSection: .collectibles
+                    )
+                }
+                
+                snapshot.appendSections([.support, .benefit])
                 snapshot.appendItems(
-                    displayPerpsPositions.values.map({ Item.perpsPosition(positionID: $0.position.positionID) }),
-                    toSection: .perpsPositions
+                    [.support(.contactUs), .support(.helpCenter)],
+                    toSection: .support
                 )
-            }
-            if !tokens.isEmpty {
-                snapshot.appendSections([.tokens])
                 snapshot.appendItems(
-                    displayTokens.values.map({ Item.token(assetID: $0.assetID) }),
-                    toSection: .tokens
+                    [.benefit(.privacyWallet)],
+                    toSection: .benefit
                 )
-            }
-            if hasTransaction {
-                snapshot.appendSections([.transactions])
-                snapshot.appendItems(
-                    displayTransactions.values.map({ Item.transaction(id: $0.id) }),
-                    toSection: .transactions
-                )
-            }
-            if !perpsTopMovers.isEmpty {
-                snapshot.appendSections([.perpsTopMovers])
-                snapshot.appendItems(
-                    perpsTopMovers.values.map({ Item.perpsTopMover(marketID: $0.market.marketID) }),
-                    toSection: .perpsTopMovers
-                )
-            }
-            if !displayCollectibles.isEmpty {
-                snapshot.appendSections([.collectibles])
-                snapshot.appendItems(
-                    displayCollectibles.values.map({ Item.collectible(outputID: $0.output.id) }),
-                    toSection: .collectibles
-                )
-            }
-            
-            snapshot.appendSections([.support, .benefit])
-            snapshot.appendItems(
-                [.support(.contactUs), .support(.helpCenter)],
-                toSection: .support
-            )
-            snapshot.appendItems(
-                [.benefit(.privacyWallet)],
-                toSection: .benefit
-            )
-            
-            DispatchQueue.main.async {
+                
                 guard let self = self else {
                     return
                 }
@@ -453,16 +457,14 @@ final class PrivacyWalletViewController: WalletViewController {
                 
                 self.reloadBannersIfAllowed(chainIDs: nil)
                 self.reloadCashAccount()
-                ConcurrentJobQueue.shared.addJob(
-                    job: RefreshEarnProductJob(notificationQueue: .global())
-                )
+                session.managedTasks.submit(RefreshEarnProductTask())
                 
                 if !perpsPositions.isEmpty {
                     let positionLoader: PerpetualPositionLoader
                     if let loader = self.perpsPositionLoader {
                         positionLoader = loader
                     } else {
-                        positionLoader = PerpetualPositionLoader(walletID: Wallet.privacy.tradingWalletID)
+                        positionLoader = PerpetualPositionLoader(session: self.session, walletID: self.session.client.userID)
                         self.perpsPositionLoader = positionLoader
                     }
                     if self.isViewAppearing {
@@ -476,6 +478,7 @@ final class PrivacyWalletViewController: WalletViewController {
                         topMoverLoader = loader
                     } else {
                         topMoverLoader = PerpetualMarketLoader(
+                            session: self.session,
                             request: .multiple(.all),
                             timeInterval: 3
                         )
@@ -492,6 +495,8 @@ final class PrivacyWalletViewController: WalletViewController {
                     self.perpsTopMoverLoader?.stop()
                     self.perpsTopMoverLoader = nil
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PrivacyWalletViewController")
             }
         }
     }
@@ -504,25 +509,23 @@ final class PrivacyWalletViewController: WalletViewController {
             return
         }
         let displayItemsCount = itemsCount
-        dataLoadingQueue.async { [weak self] in
-            let perpsPositions = PerpsPositionDAO.shared.positionItems()
-            guard !perpsPositions.isEmpty else {
-                DispatchQueue.main.async {
+        Task { [session, weak self] in
+            do {
+                let perpsPositions = try await session.perpsStore.positions.positionItems()
+                guard !perpsPositions.isEmpty else {
                     self?.reloadData()
+                    return
                 }
-                return
-            }
-            let perpsValue = PerpsPositionDAO.shared.positionValue()            
-            let hasMorePerpsPositions = perpsPositions.count > displayItemsCount
-            let displayPerpsPositions = perpsPositions
-                .prefix(displayItemsCount)
-                .reduce(into: OrderedDictionary()) { result, position in
-                    result[position.positionID] = PerpetualPositionViewModel(
-                        wallet: .privacy,
-                        position: position
-                    )
-                }
-            DispatchQueue.main.async {
+                let perpsValue = try await session.perpsStore.positions.positionValue()
+                let hasMorePerpsPositions = perpsPositions.count > displayItemsCount
+                let displayPerpsPositions = perpsPositions
+                    .prefix(displayItemsCount)
+                    .reduce(into: OrderedDictionary()) { result, position in
+                        result[position.positionID] = PerpetualPositionViewModel(
+                            wallet: .privacy,
+                            position: position
+                        )
+                    }
                 guard let self else {
                     return
                 }
@@ -545,10 +548,12 @@ final class PrivacyWalletViewController: WalletViewController {
                     snapshot.appendItems(newItems, toSection: .perpsPositions)
                     snapshot.reloadItems(newItems)
                     snapshot.reloadSections([.perpsPositions])
-                    self.dataSource.apply(snapshot, animatingDifferences: false)
+                    self.dataSource.apply(snapshot, animatingDifferences: false, completion: nil)
                 } else {
                     self.reloadData()
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PrivacyWalletViewController")
             }
         }
     }
@@ -558,13 +563,13 @@ final class PrivacyWalletViewController: WalletViewController {
         guard snapshot.sectionIdentifiers.contains(.perpsTopMovers) else {
             return
         }
-        dataLoadingQueue.async { [perpsTopMoversCount, weak self] in
-            let perpsTopMovers = PerpsMarketDAO.shared.availableTopMovers(
-                count: perpsTopMoversCount
-            ).reduce(into: OrderedDictionary()) { result, market in
-                result[market.marketID] = PerpetualMarketViewModel(market: market)
-            }
-            DispatchQueue.main.async {
+        Task { [session, perpsTopMoversCount, weak self] in
+            do {
+                let perpsTopMovers = try await session.perpsStore.markets.availableTopMovers(
+                    count: perpsTopMoversCount
+                ).reduce(into: OrderedDictionary()) { result, market in
+                    result[market.marketID] = PerpetualMarketViewModel(market: market)
+                }
                 guard let self else {
                     return
                 }
@@ -581,29 +586,30 @@ final class PrivacyWalletViewController: WalletViewController {
                 }
                 snapshot.appendItems(newItems, toSection: .perpsTopMovers)
                 snapshot.reconfigureItems(newItems)
-                self.dataSource.apply(snapshot, animatingDifferences: false)
+                self.dataSource.apply(snapshot, animatingDifferences: false, completion: nil)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PrivacyWalletViewController")
             }
         }
     }
     
     private func performAssetMigration(_ sender: Any) {
         let botUserID = "84c9dfb1-bfcf-4cb4-8404-cc5a1354005b"
-        let conversationID = ConversationDAO.shared.makeConversationId(userId: myUserId, ownerUserId: botUserID)
+        let conversationID = UUID.uniqueObjectIDString(sorting: [session.client.userID, botUserID])
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        UserAPI.showUser(userId: botUserID) { response in
-            switch response {
-            case let .success(response):
+        Task {
+            do {
+                let response = try await session.client.refreshUserProfile(id: botUserID)
                 hud.hide()
-                UserDAO.shared.updateUsers(users: [response])
-                if let app = response.app,
+                if let app = try await session.client.apps.fetch(userID: botUserID),
                    let navigationController = UIApplication.shared.homeNavigationController
                 {
                     navigationController.pushWebViewController(
                         context: .init(conversationID: conversationID, app: app, isAppVerified: response.isVerified)
                     )
                 }
-            case .failure:
+            } catch {
                 hud.set(style: .error, text: R.string.localizable.network_connection_lost())
                 hud.scheduleAutoHidden()
             }
@@ -625,10 +631,7 @@ extension PrivacyWalletViewController: UICollectionViewDelegate {
            collectible.inscription == nil,
            !collectible.inscriptionHash.isEmpty
         {
-            let refreshInscription = RefreshInscriptionJob(
-                inscriptionHash: collectible.inscriptionHash
-            )
-            ConcurrentJobQueue.shared.addJob(job: refreshInscription)
+            session.managedTasks.submit(RefreshInscriptionTask(hash: collectible.inscriptionHash))
         }
     }
     
@@ -647,45 +650,66 @@ extension PrivacyWalletViewController: UICollectionViewDelegate {
         case .earn:
             UIApplication.shared.homeNavigationController?.presentEarnPage()
         case .perpsPosition(let positionID):
-            if let viewModel = perpsPositions[positionID],
-               let market = PerpsMarketDAO.shared.market(marketID: viewModel.position.marketID)
-            {
-                let viewModel = PerpetualMarketViewModel(market: market)
-                let market = PerpetualMarketViewController(
-                    wallet: .privacy,
-                    viewModel: viewModel,
-                )
-                reporter.report(
-                    event: .marketDetail,
-                    tags: ["type": "perps", "source": "wallet_home"]
-                )
-                navigationController?.pushViewController(market, animated: true)
+            Task {
+                do {
+                    if let viewModel = perpsPositions[positionID],
+                       let market = try await session.perpsStore.markets.market(marketID: viewModel.position.marketID)
+                    {
+                        let viewModel = PerpetualMarketViewModel(market: market)
+                        let market = PerpetualMarketViewController(
+                            session: session,
+                            wallet: .privacy,
+                            viewModel: viewModel,
+                        )
+                        EventReporting.report(
+                            event: .marketDetail,
+                            tags: ["type": "perps", "source": "wallet_home"]
+                        )
+                        navigationController?.pushViewController(market, animated: true)
+                    }
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "PrivacyWalletViewController")
+                }
             }
         case .token(let assetID):
             if let token = tokens[assetID] {
-                let viewController = MixinTokenViewController(token: token)
+                let viewController = MixinTokenViewController(session: session, token: token)
                 navigationController?.pushViewController(viewController, animated: true)
-                reporter.report(event: .assetDetail, tags: ["wallet": "main", "source": "wallet_home"])
+                EventReporting.report(event: .assetDetail, tags: ["wallet": "main", "source": "wallet_home"])
             }
         case .collectible(let outputID):
             if let collectible = collectibles[outputID] {
-                let preview = InscriptionViewController(output: collectible)
+                let preview = InscriptionViewController(session: session, output: collectible)
                 navigationController?.pushViewController(preview, animated: true)
             }
         case .transaction(let id):
-            if let transaction = transactions[id],
-               let viewController = SafeSnapshotViewController(snapshot: transaction)
-            {
-                navigationController?.pushViewController(viewController, animated: true)
-                reporter.report(event: .transactionDetail, tags: ["source": "wallet_home"])
+            guard let transaction = transactions[id] else {
+                return
+            }
+            Task { [session] in
+                do {
+                    guard let token = try await session.client.tokenItem(assetID: transaction.snapshot.assetID) else {
+                        return
+                    }
+                    let viewController = try await SafeSnapshotViewController(
+                        session: session,
+                        token: token,
+                        snapshot: transaction,
+                    )
+                    navigationController?.pushViewController(viewController, animated: true)
+                    EventReporting.report(event: .transactionDetail, tags: ["source": "wallet_home"])
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "PrivacyWalletViewController")
+                }
             }
         case .perpsTopMover(let marketID):
             if let viewModel = perpsTopMovers[marketID] {
                 let market = PerpetualMarketViewController(
+                    session: session,
                     wallet: .privacy,
                     viewModel: viewModel,
                 )
-                reporter.report(
+                EventReporting.report(
                     event: .marketDetail,
                     tags: ["type": "perps", "source": "wallet_home"]
                 )
@@ -705,22 +729,17 @@ extension PrivacyWalletViewController: PrivacyWalletPendingDepositObserver.Deleg
         didUpdateWith tokens: [MixinToken],
         snapshots: [SafeSnapshot]
     ) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else {
-                return
-            }
-            if snapshots.isEmpty {
-                self.overviewTray = nil
-            } else {
-                self.overviewTray = .pendingDeposits(tokens: tokens, snapshots: snapshots)
-            }
-            var snapshot = self.dataSource.snapshot()
-            if snapshot.itemIdentifiers.contains(.overview) {
-                snapshot.reconfigureItems([.overview])
-                self.dataSource.apply(snapshot, animatingDifferences: false)
-            } else {
-                self.reloadData()
-            }
+        if snapshots.isEmpty {
+            overviewTray = nil
+        } else {
+            overviewTray = .pendingDeposits(tokens: tokens, snapshots: snapshots)
+        }
+        var snapshot = dataSource.snapshot()
+        if snapshot.itemIdentifiers.contains(.overview) {
+            snapshot.reconfigureItems([.overview])
+            dataSource.apply(snapshot, animatingDifferences: false)
+        } else {
+            reloadData()
         }
     }
     
@@ -733,13 +752,20 @@ extension PrivacyWalletViewController: TransactionCell.Delegate {
             let indexPath = collectionView.indexPath(for: cell),
             let item = dataSource.itemIdentifier(for: indexPath),
             case let .transaction(id) = item,
-            let userID = transactions[id]?.opponentUserID,
-            let user = UserDAO.shared.getUser(userId: userID)
+            let userID = transactions[id]?.opponentUserID
         else {
             return
         }
-        let profile = UserProfileViewController(user: user)
-        present(profile, animated: true, completion: nil)
+        Task {
+            do {
+                if let user = try await session.client.users.fetchItem(id: userID) {
+                    let profile = UserProfileViewController(session: session, user: user)
+                    present(profile, animated: true, completion: nil)
+                }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PrivacyWalletViewController")
+            }
+        }
     }
     
 }
@@ -753,12 +779,16 @@ extension PrivacyWalletViewController: PrivacyWalletSearchModelController.Delega
         guard token.isDisplayable else {
             return
         }
-        let controller = MixinTokenViewController(token: token)
+        let controller = MixinTokenViewController(session: session, token: token)
         navigationController?.pushViewController(controller, animated: true)
-        DispatchQueue.global().async {
-            TokenDAO.shared.save(assets: [token])
+        Task { [session] in
+            do {
+                try await session.client.tokens.save(token.token)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PrivacyWalletViewController")
+            }
         }
-        reporter.report(event: .assetDetail, tags: ["wallet": "main", "source": "wallet_search"])
+        EventReporting.report(event: .assetDetail, tags: ["wallet": "main", "source": "wallet_search"])
     }
     
 }

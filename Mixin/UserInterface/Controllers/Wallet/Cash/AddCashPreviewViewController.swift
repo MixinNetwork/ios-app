@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddCashPreviewViewController: UIViewController {
     
@@ -59,7 +59,7 @@ final class AddCashPreviewViewController: UIViewController {
             from: addingAmount,
             format: .fiatMoneyPrecision,
             sign: .always,
-            symbol: .custom(Currency.usd.code)
+            symbol: .custom(FiatCurrency.usd.code)
         )
         amountLabel.text = additionalValue
         descriptionLabel.attributedText = {
@@ -67,7 +67,7 @@ final class AddCashPreviewViewController: UIViewController {
                 from: account.decimalBalance + addingAmount,
                 format: .fiatMoneyPrecision,
                 sign: .never,
-                symbol: .custom(Currency.usd.code)
+                symbol: .custom(FiatCurrency.usd.code)
             )
             let text = NSMutableAttributedString(
                 string: R.string.localizable.cash_account_preview_description(additionalValue, afterValue),
@@ -107,7 +107,7 @@ final class AddCashPreviewViewController: UIViewController {
             "",
             addingAmount.formatted(
                 Decimal.FormatStyle.Currency
-                    .currency(code: Currency.usd.code)
+                    .currency(code: FiatCurrency.usd.code)
                     .presentation(.narrow)
                     .rounded(rule: .towardZero)
             )
@@ -115,7 +115,7 @@ final class AddCashPreviewViewController: UIViewController {
         feeTitleLabel.text = R.string.localizable.fee()
         feeContentLabel.text = Decimal(0).formatted(
             Decimal.FormatStyle.Currency
-                .currency(code: Currency.usd.code)
+                .currency(code: FiatCurrency.usd.code)
                 .presentation(.narrow)
                 .rounded(rule: .towardZero)
         )
@@ -152,7 +152,7 @@ final class AddCashPreviewViewController: UIViewController {
     
     @objc private func confirm(_ sender: Any) {
         let intent = PreviewedAuthenticationIntent(onInput: pay(with:))
-        let authentication = AuthenticationViewController(intent: intent)
+        let authentication = AuthenticationViewController(session: operation.session, intent: intent)
         present(authentication, animated: true)
     }
     
@@ -182,32 +182,24 @@ final class AddCashPreviewViewController: UIViewController {
             do {
                 try await operation.start(pin: pin)
                 UIDevice.current.playPaymentSuccess()
-                await MainActor.run {
-                    titleView.closeButton.alpha = 1
-                    activityIndicatorView.stopAnimating()
-                    doubleButtonTrayView?.removeFromSuperview()
-                    let doneTrayView = AuthenticationPreviewSingleButtonTrayView()
-                    doneTrayView.backgroundColor = R.color.background_quaternary()
-                    doneTrayView.button.configuration?.title = R.string.localizable.done()
-                    trayWrapperView.addSubview(doneTrayView)
-                    doneTrayView.button.addTarget(self, action: #selector(done(_:)), for: .touchUpInside)
-                    doneTrayView.snp.makeEdgesEqualToSuperview()
-                    updatePreferredContentSizeHeight()
-                }
+                titleView.closeButton.alpha = 1
+                activityIndicatorView.stopAnimating()
+                doubleButtonTrayView?.removeFromSuperview()
+                let doneTrayView = AuthenticationPreviewSingleButtonTrayView()
+                doneTrayView.backgroundColor = R.color.background_quaternary()
+                doneTrayView.button.configuration?.title = R.string.localizable.done()
+                trayWrapperView.addSubview(doneTrayView)
+                doneTrayView.button.addTarget(self, action: #selector(done(_:)), for: .touchUpInside)
+                doneTrayView.snp.makeEdgesEqualToSuperview()
+                updatePreferredContentSizeHeight()
             } catch {
-                let errorDescription = if let error = error as? MixinAPIError, PINVerificationFailureHandler.canHandle(error: error) {
-                    await PINVerificationFailureHandler.handle(error: error)
-                } else {
-                    error.localizedDescription
-                }
-                await MainActor.run {
-                    titleView.closeButton.alpha = 1
-                    activityIndicatorView.stopAnimating()
-                    errorDescriptionLabel.text = errorDescription
-                    doubleButtonTrayView?.rightButton.setTitle(R.string.localizable.retry(), for: .normal)
-                    doubleButtonTrayView?.alpha = 1
-                    updatePreferredContentSizeHeight()
-                }
+                let errorDescription = await PINVerificationFailureHandler.handle(error: error, client: operation.session.client)
+                titleView.closeButton.alpha = 1
+                activityIndicatorView.stopAnimating()
+                errorDescriptionLabel.text = errorDescription
+                doubleButtonTrayView?.rightButton.setTitle(R.string.localizable.retry(), for: .normal)
+                doubleButtonTrayView?.alpha = 1
+                updatePreferredContentSizeHeight()
             }
         }
     }

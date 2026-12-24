@@ -41,23 +41,19 @@ struct PerpetualPositionValue: Sendable {
         self.state = state
     }
     
-    static func open(margin: String, pnl: String) -> PerpetualPositionValue {
-        let decimalMargin = Decimal(string: margin, locale: .enUSPOSIX) ?? 0
-        let decimalPnL = Decimal(string: pnl, locale: .enUSPOSIX) ?? 0
-        
-        let decimalValue = decimalMargin
+    static func open(margin: Decimal, pnl: Decimal) -> PerpetualPositionValue {
         let value = CurrencyFormatter.localizedString(
-            from: decimalValue,
+            from: margin,
             format: .fiatMoneyPretty,
             sign: .never,
             symbol: .dollarSign
         )
         
-        let changeValue = if decimalPnL == 0 {
-            FiatCurrency.current.symbol + zeroWith2Fractions
+        let changeValue = if pnl == 0 {
+            "$" + zeroWith2Fractions
         } else {
             CurrencyFormatter.localizedString(
-                from: decimalPnL,
+                from: pnl,
                 format: .fiatMoneyPretty,
                 sign: .always,
                 symbol: .dollarSign
@@ -65,9 +61,9 @@ struct PerpetualPositionValue: Sendable {
         }
         
         var change = changeValue
-        if decimalMargin != 0 {
+        if margin != 0 {
             let changeInPercent = PercentageFormatter.string(
-                from: decimalPnL / decimalMargin,
+                from: pnl / margin,
                 format: .pretty,
                 sign: .never,
                 options: .keepOneFractionDigitForZero
@@ -75,9 +71,9 @@ struct PerpetualPositionValue: Sendable {
             change += " (" + changeInPercent + ")"
         }
         
-        let state = State(value: decimalPnL)
+        let state = State(value: pnl)
         return PerpetualPositionValue(
-            decimalValue: decimalValue,
+            decimalValue: margin,
             value: value,
             changeValue: changeValue,
             change: change,

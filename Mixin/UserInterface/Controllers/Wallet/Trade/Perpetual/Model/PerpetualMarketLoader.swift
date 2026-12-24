@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinFoundation
 
 final class PerpetualMarketLoader {
     
@@ -23,6 +23,8 @@ final class PerpetualMarketLoader {
         case multiple(PerpetualMarket.RequestCategory)
     }
     
+    let session: SignedInSession
+    
     weak var delegate: Delegate?
     
     private let request: Request
@@ -30,7 +32,8 @@ final class PerpetualMarketLoader {
     
     private weak var timer: Timer?
     
-    init(request: Request, timeInterval: TimeInterval) {
+    init(session: SignedInSession, request: Request, timeInterval: TimeInterval) {
+        self.session = session
         self.request = request
         self.timeInterval = timeInterval
     }
@@ -43,53 +46,45 @@ final class PerpetualMarketLoader {
         guard timer == nil else {
             return
         }
-        let timer: Timer
-        switch request {
-        case .single(let marketID):
-            timer = .scheduledTimer(
-                withTimeInterval: timeInterval,
-                repeats: true
-            ) { (timer) in
-                RouteAPI.perpsMarket(marketID: marketID, queue: .global()) { result in
-                    switch result {
-                    case .failure:
-                        break
-                    case .success(let market):
-                        PerpsMarketDAO.shared.save(market: market)
+        let timer = Timer.scheduledTimer(
+            withTimeInterval: timeInterval,
+            repeats: true,
+        ) { [weak self, request, session] timer in
+            Task { @MainActor [weak self] in
+                do {
+                    guard timer.isValid else {
+                        return
+                    }
+                    switch request {
+                    case .single(let marketID):
+                        let market = try await session.route.perps.market(marketID: marketID)
+                        guard timer.isValid else {
+                            return
+                        }
+                        try await session.perpsStore.markets.save(market: market)
                         let volume = Decimal(string: market.volume, locale: .enUSPOSIX) ?? 0
                         if volume.isZero {
                             timer.invalidate()
                         }
-                    }
-                }
-            }
-        case .multiple(let category):
-            timer = .scheduledTimer(
-                withTimeInterval: timeInterval,
-                repeats: true
-            ) { [weak self] (timer) in
-                RouteAPI.perpsMarkets(category: category, queue: .global()) { result in
-                    switch result {
-                    case .failure:
-                        break
-                    case .success(let markets):
-                        PerpsMarketDAO.shared.save(markets: markets, dataSource: category)
-                        let decision: NextRequestDecision = if let self, let delegate = self.delegate {
-                            delegate.perpetualMarketLoader(
+                    case .multiple(let category):
+                        let markets = try await session.route.perps.markets(category: category)
+                        guard timer.isValid else {
+                            return
+                        }
+                        try await session.perpsStore.markets.save(markets: markets, dataSource: category)
+                        if let self, timer.isValid, let delegate = self.delegate {
+                            let decision = delegate.perpetualMarketLoader(
                                 self,
                                 decideNextRequestAfterLoadingMultipleMarketsIn: category,
-                                markets: markets
+                                markets: markets,
                             )
-                        } else {
-                            .allow
-                        }
-                        switch decision {
-                        case .allow:
-                            break
-                        case .cancel:
-                            DispatchQueue.main.async(execute: timer.invalidate)
+                            if decision == .cancel {
+                                timer.invalidate()
+                            }
                         }
                     }
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "PerpetualMarketLoader")
                 }
             }
         }

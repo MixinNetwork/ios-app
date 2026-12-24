@@ -1,6 +1,5 @@
-import Foundation
-import Alamofire
-import MixinServices
+import UIKit
+import MixinClient
 
 final class QuickAccessSearchResult {
     
@@ -15,7 +14,7 @@ final class QuickAccessSearchResult {
     
     @Published private(set) var isBusy: Bool = false
     
-    private var searchNumberRequest: Request? {
+    private var searchNumberRequest: Task<Void, Never>? {
         didSet {
             isBusy = searchNumberRequest != nil
         }
@@ -64,28 +63,42 @@ final class QuickAccessSearchResult {
         }
     }
     
-    func performQuickAccess(completion: @escaping (UserItem?) -> Void) {
+    @MainActor
+    func performQuickAccess(session: SignedInSession, completion: @escaping (UserItem?) -> Void) {
         switch content {
         case let .number(number):
-            searchNumberRequest = UserAPI.search(keyword: number) { [weak self] (result) in
-                switch result {
-                case let .success(user):
-                    UserDAO.shared.updateUsers(users: [user])
-                    let userItem = UserItem.createUser(from: user)
-                    if userItem.isCreatedByMessenger {
-                        completion(userItem)
-                    } else {
-                        completion(nil)
+            let client = session.client
+            cancelPreviousPerformRequest()
+            searchNumberRequest = Task { [weak self] in
+                defer {
+                    if !Task.isCancelled {
+                        self?.searchNumberRequest = nil
                     }
-                case let .failure(error):
-                    let text = error.localizedDescription(overridingNotFoundDescriptionWith: R.string.localizable.user_not_found())
+                }
+                do {
+                    let response = try await client.http.searchUser(keyword: number)
+                    try Task.checkCancellation()
+                    try await client.users.upsertProfiles([response])
+                    let user = try await client.users.fetchItem(id: response.userID)
+                    try Task.checkCancellation()
+                    completion(user?.isCreatedByMessenger == true ? user : nil)
+                } catch {
+                    guard !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) else {
+                        return
+                    }
+                    let text: String
+                    switch error {
+                    case HTTPClient.HTTPClientError.response(.notFound):
+                        text = R.string.localizable.user_not_found()
+                    default:
+                        text = error.localizedDescription
+                    }
                     showAutoHiddenHud(style: .error, text: text)
                     completion(nil)
                 }
-                self?.searchNumberRequest = nil
             }
         case let .link(url, _):
-            let isOpened = UrlWindow.checkUrl(url: url)
+            let isOpened = session.urlRouter.open(url, from: .other)
             if !isOpened, let navigationController = UIApplication.shared.homeNavigationController {
                 let context = MixinWebContext(
                     conversationID: "",

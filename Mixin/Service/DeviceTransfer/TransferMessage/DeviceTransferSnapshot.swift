@@ -1,7 +1,10 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import GRDB
 
-struct DeviceTransferSnapshot {
+struct DeviceTransferSnapshot: FetchableRecord, PersistableRecord, Sendable {
+    
+    static let databaseTableName = "snapshots"
     
     let snapshotId: String
     let type: String
@@ -19,40 +22,22 @@ struct DeviceTransferSnapshot {
     let openingBalance: String?
     let closingBalance: String?
     
-    init(snapshot: Snapshot) {
-        snapshotId = snapshot.snapshotId
-        type = snapshot.type
-        assetId = snapshot.assetId
-        amount = snapshot.amount
-        opponentId = snapshot.opponentId
-        transactionHash = snapshot.transactionHash
-        sender = snapshot.sender
-        receiver = snapshot.receiver
-        memo = snapshot.memo
-        confirmations = snapshot.confirmations
-        traceId = snapshot.traceId
-        createdAt = snapshot.createdAt
-        snapshotHash = snapshot.snapshotHash
-        openingBalance = snapshot.openingBalance
-        closingBalance = snapshot.closingBalance
-    }
-    
-    func toSnapshot() -> Snapshot {
-        Snapshot(snapshotId: snapshotId,
-                 type: type,
-                 assetId: assetId,
-                 amount: amount,
-                 transactionHash: transactionHash,
-                 sender: sender,
-                 opponentId: opponentId,
-                 memo: memo,
-                 receiver: receiver,
-                 confirmations: confirmations,
-                 traceId: traceId,
-                 createdAt: createdAt,
-                 snapshotHash: snapshotHash,
-                 openingBalance: openingBalance ?? "",
-                 closingBalance: closingBalance ?? "")
+    func encode(to container: inout PersistenceContainer) throws {
+        container["snapshot_id"] = snapshotId
+        container["type"] = type
+        container["asset_id"] = assetId
+        container["amount"] = amount
+        container["opponent_id"] = opponentId
+        container["transaction_hash"] = transactionHash
+        container["sender"] = sender
+        container["receiver"] = receiver
+        container["memo"] = memo
+        container["confirmations"] = confirmations
+        container["trace_id"] = traceId
+        container["created_at"] = createdAt
+        container["snapshot_hash"] = snapshotHash
+        container["opening_balance"] = openingBalance ?? ""
+        container["closing_balance"] = closingBalance ?? ""
     }
     
 }

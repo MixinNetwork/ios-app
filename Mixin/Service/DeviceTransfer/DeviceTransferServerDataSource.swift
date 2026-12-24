@@ -1,16 +1,25 @@
 import Foundation
 import CommonCrypto
-import MixinServices
+import GRDB
+import MixinClient
 
 final class DeviceTransferServerDataSource {
     
     private let limit = 100
     private let fileChunkSize = 600000 * kCCBlockSizeAES128 // About 9.1 MiB
+    private let client: MixinClient
     private let key: DeviceTransferKey
     private let remotePlatform: DeviceTransferPlatform
     private let fileContentBuffer: UnsafeMutablePointer<UInt8>
     
-    init(key: DeviceTransferKey, remotePlatform: DeviceTransferPlatform) {
+    private var storageError: (any Error)?
+    
+    init(
+        client: MixinClient,
+        key: DeviceTransferKey,
+        remotePlatform: DeviceTransferPlatform,
+    ) {
+        self.client = client
         self.key = key
         self.remotePlatform = remotePlatform
         self.fileContentBuffer = .allocate(capacity: fileChunkSize)
@@ -26,32 +35,63 @@ final class DeviceTransferServerDataSource {
 extension DeviceTransferServerDataSource {
     
     func totalCount() -> Int {
-        assert(!Queue.main.isCurrent)
-        let messagesCount = MessageDAO.shared.messagesCount()
-        let attachmentsCount = attachmentsCount()
-        let total = ConversationDAO.shared.conversationsCount()
-            + ParticipantDAO.shared.participantsCount()
-            + UserDAO.shared.usersCount()
-            + AppDAO.shared.appsCount()
-            + AssetDAO.shared.assetsCount()
-            + TokenDAO.shared.tokensCount()
-            + SnapshotDAO.shared.snapshotsCount()
-            + SafeSnapshotDAO.shared.safeSnapshotsCount()
-            + StickerDAO.shared.stickersCount()
-            + PinMessageDAO.shared.pinMessagesCount()
-            + TranscriptMessageDAO.shared.transcriptMessagesCount()
-            + messagesCount
-            + MessageMentionDAO.shared.messageMentionsCount()
-            + ExpiredMessageDAO.shared.expiredMessagesCount()
-            + attachmentsCount
-        Logger.general.info(category: "DeviceTransferServerDataSource", message: "Total: \(total), Messages: \(messagesCount), attachments: \(attachmentsCount)")
+        assert(!Thread.isMainThread)
+        let messagesCount = blocking(client) { try await $0.deviceTransferRowCount(table: "messages") } ?? 0
+        let attachmentsCount = attachmentsCount(attachments: client.attachments)
+        let tables = [
+            "conversations",
+            "participants",
+            "users",
+            "apps",
+            "assets",
+            "tokens",
+            "snapshots",
+            "safe_snapshots",
+            "stickers",
+            "pin_messages",
+            "transcript_messages",
+            "message_mentions",
+            "expired_messages",
+        ]
+        var total = messagesCount + attachmentsCount
+        for table in tables {
+            total += blocking(client) { try await $0.deviceTransferRowCount(table: table) } ?? 0
+        }
+        client.logs.general.info(category: "DeviceTransferServerDataSource", message: "Total: \(total), Messages: \(messagesCount), attachments: \(attachmentsCount)")
         return total
     }
     
-    private func attachmentsCount() -> Int {
-        let folders = AttachmentContainer.Category.allCases.map(\.pathComponent) + ["Transcript"]
+    private final class Box<T>: @unchecked Sendable {
+        var value: T?
+        var error: (any Error)?
+    }
+    
+    private func blocking<T: Sendable>(
+        _ client: MixinClient,
+        _ operation: @Sendable @escaping (MixinClient) async throws -> T,
+    ) -> T? {
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = Box<T>()
+        Task.detached {
+            do {
+                box.value = try await operation(client)
+            } catch {
+                client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to read database: \(error)")
+                box.error = error
+            }
+            semaphore.signal()
+        }
+        semaphore.wait()
+        if let error = box.error, DeviceTransferError.isStorageUnavailable(error) {
+            storageError = error
+        }
+        return box.value
+    }
+    
+    private func attachmentsCount(attachments: AttachmentStorageLocation) -> Int {
+        let folders = AttachmentStorageDirectory.allCases.map(\.rawValue) + ["Transcript"]
         let count = folders.reduce(0) { previousCount, folder in
-            let folderURL = AttachmentContainer.url.appendingPathComponent(folder)
+            let folderURL = attachments.chatDirectoryURL.appendingPathComponent(folder)
             let count = validFileCount(in: folderURL)
             return previousCount + count
         }
@@ -64,7 +104,7 @@ extension DeviceTransferServerDataSource {
             return 0
         }
         for case let fileURL as URL in fileEnumerator {
-            if url.lastPathComponent == AttachmentContainer.Category.videos.pathComponent, fileURL.lastPathComponent.contains(ExtensionName.jpeg.withDot) {
+            if url.lastPathComponent == AttachmentStorageDirectory.videos.rawValue, fileURL.lastPathComponent.contains(ExtensionName.jpeg.withDot) {
                 // Skip video thumbnails
                 continue
             }
@@ -74,7 +114,7 @@ extension DeviceTransferServerDataSource {
                     count += 1
                 }
             } catch {
-                Logger.general.info(category: "DeviceTransferServerDataSource", message: "Failed to get file path: \(error)")
+                client.logs.general.info(category: "DeviceTransferServerDataSource", message: "Failed to get file path: \(error)")
             }
         }
         return count
@@ -113,15 +153,18 @@ extension DeviceTransferServerDataSource {
         
     }
     
-    // Only throw fatal errors, like encryption failure for now
+    // Only throw fatal errors, like encryption failure or unavailable storage
     func enumerateItems(using block: (_ data: Data, _ stop: inout Bool) -> Void) throws {
         var nextLocation: Location? = Location(type: .allCases[0], primaryID: nil, secondaryID: nil)
         var recordCount = 0
         var fileCount = 0
         while let location = nextLocation {
             let (databaseItemCount, transferItems, nextPrimaryID, nextSecondaryID) = items(on: location)
+            if let storageError {
+                throw DeviceTransferError.storageUnavailable(storageError)
+            }
             if transferItems.isEmpty {
-                Logger.general.info(category: "DeviceTransferServerDataSource", message: "\(location.type) is empty")
+                client.logs.general.info(category: "DeviceTransferServerDataSource", message: "\(location.type) is empty")
             }
             recordCount += transferItems.count
             for item in transferItems {
@@ -142,13 +185,13 @@ extension DeviceTransferServerDataSource {
                 } else {
                     nextLocation = nil
                 }
-                Logger.general.info(category: "DeviceTransferServerDataSource", message: "Send \(location.type) \(recordCount)")
+                client.logs.general.info(category: "DeviceTransferServerDataSource", message: "Send \(location.type) \(recordCount)")
                 recordCount = 0
             } else {
                 nextLocation = Location(type: location.type, primaryID: nextPrimaryID, secondaryID: nextSecondaryID)
             }
         }
-        Logger.general.info(category: "DeviceTransferServerDataSource", message: "Send file \(fileCount)")
+        client.logs.general.info(category: "DeviceTransferServerDataSource", message: "Send file \(fileCount)")
     }
     
     private func items(on location: Location) -> (databaseItemCount: Int, items: [TransferItem], nextPrimaryID: String?, nextSecondaryID: String?) {
@@ -156,11 +199,14 @@ extension DeviceTransferServerDataSource {
         let nextPrimaryID: String?
         let nextSecondaryID: String?
         let databaseItemCount: Int
+        let attachments = client.attachments
         switch location.type {
         case .conversation:
-            let conversations = ConversationDAO.shared.conversations(limit: limit, after: location.primaryID)
+            let conversations: [Conversation] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "conversations", idColumn: "conversation_id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = conversations.count
-            nextPrimaryID = conversations.last?.conversationId
+            nextPrimaryID = conversations.last?.conversationID
             nextSecondaryID = nil
             transferItems = conversations.compactMap { conversation in
                 let deviceTransferConversation = DeviceTransferConversation(conversation: conversation, to: remotePlatform)
@@ -168,29 +214,33 @@ extension DeviceTransferServerDataSource {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferConversation, key: key)
                     return TransferItem(rawItem: conversation, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .participant:
-            let participants = ParticipantDAO.shared.participants(limit: limit, after: location.primaryID, with: location.secondaryID)
+            let participants: [Participant] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "participants", primaryIDColumn: "conversation_id", secondaryIDColumn: "user_id", limit: self.limit, after: location.primaryID, secondaryID: location.secondaryID)
+            } ?? []
             databaseItemCount = participants.count
-            nextPrimaryID = participants.last?.conversationId
-            nextSecondaryID = participants.last?.userId
+            nextPrimaryID = participants.last?.conversationID
+            nextSecondaryID = participants.last?.userID
             transferItems = participants.compactMap { participant in
                 let deviceTransferParticipant = DeviceTransferParticipant(participant: participant)
                 do {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferParticipant, key: key)
                     return TransferItem(rawItem: participant, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .user:
-            let users = UserDAO.shared.users(limit: limit, after: location.primaryID)
+            let users: [User] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "users", idColumn: "user_id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = users.count
-            nextPrimaryID = users.last?.userId
+            nextPrimaryID = users.last?.userID
             nextSecondaryID = nil
             transferItems = users.compactMap { user in
                 let deviceTransferUser = DeviceTransferUser(user: user)
@@ -198,12 +248,14 @@ extension DeviceTransferServerDataSource {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferUser, key: key)
                     return TransferItem(rawItem: user, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .app:
-            let apps = AppDAO.shared.apps(limit: limit, after: location.primaryID)
+            let apps: [App] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "apps", idColumn: "app_id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = apps.count
             nextPrimaryID = apps.last?.appId
             nextSecondaryID = nil
@@ -213,12 +265,14 @@ extension DeviceTransferServerDataSource {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferApp, key: key)
                     return TransferItem(rawItem: app, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .asset:
-            let assets = AssetDAO.shared.assets(limit: limit, after: location.primaryID)
+            let assets: [Asset] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "assets", idColumn: "asset_id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = assets.count
             nextPrimaryID = assets.last?.assetId
             nextSecondaryID = nil
@@ -228,12 +282,14 @@ extension DeviceTransferServerDataSource {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferAsset, key: key)
                     return TransferItem(rawItem: asset, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .token:
-            let tokens = TokenDAO.shared.tokens(limit: limit, after: location.primaryID)
+            let tokens: [MixinToken] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "tokens", idColumn: "asset_id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = tokens.count
             nextPrimaryID = tokens.last?.assetID
             nextSecondaryID = nil
@@ -243,44 +299,49 @@ extension DeviceTransferServerDataSource {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferToken, key: key)
                     return TransferItem(rawItem: token, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .snapshot:
-            let snapshots = SnapshotDAO.shared.snapshots(limit: limit, after: location.primaryID)
+            let snapshots: [DeviceTransferSnapshot] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "snapshots", idColumn: "snapshot_id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = snapshots.count
             nextPrimaryID = snapshots.last?.snapshotId
             nextSecondaryID = nil
-            transferItems = snapshots.compactMap { snapshot in
-                let deviceTransferSnapshot = DeviceTransferSnapshot(snapshot: snapshot)
+            transferItems = snapshots.compactMap { deviceTransferSnapshot in
                 do {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferSnapshot, key: key)
-                    return TransferItem(rawItem: snapshot, outputData: outputData, attachment: nil)
+                    return TransferItem(rawItem: deviceTransferSnapshot, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .safeSnapshot:
-            let safeSnapshot = SafeSnapshotDAO.shared.safeSnapshots(limit: limit, after: location.primaryID)
-            databaseItemCount = safeSnapshot.count
-            nextPrimaryID = safeSnapshot.last?.id
+            let safeSnapshots: [SafeSnapshot] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "safe_snapshots", idColumn: "snapshot_id", limit: self.limit, after: location.primaryID)
+            } ?? []
+            databaseItemCount = safeSnapshots.count
+            nextPrimaryID = safeSnapshots.last?.snapshotID
             nextSecondaryID = nil
-            transferItems = safeSnapshot.compactMap { safeSnapshot in
+            transferItems = safeSnapshots.compactMap { safeSnapshot in
                 let deviceTransferSafeSnapshot = DeviceTransferSafeSnapshot(safeSnapshot: safeSnapshot)
                 do {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferSafeSnapshot, key: key)
                     return TransferItem(rawItem: safeSnapshot, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .sticker:
-            let stickers = StickerDAO.shared.stickers(limit: limit, after: location.primaryID)
+            let stickers: [Sticker] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "stickers", idColumn: "sticker_id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = stickers.count
-            nextPrimaryID = stickers.last?.stickerId
+            nextPrimaryID = stickers.last?.stickerID
             nextSecondaryID = nil
             transferItems = stickers.compactMap { sticker in
                 let deviceTransferSticker = DeviceTransferSticker(sticker: sticker)
@@ -288,14 +349,16 @@ extension DeviceTransferServerDataSource {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferSticker, key: key)
                     return TransferItem(rawItem: sticker, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .pinMessage:
-            let pinMessages = PinMessageDAO.shared.pinMessages(limit: limit, after: location.primaryID)
+            let pinMessages: [PinMessage] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "pin_messages", idColumn: "message_id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = pinMessages.count
-            nextPrimaryID = pinMessages.last?.messageId
+            nextPrimaryID = pinMessages.last?.messageID
             nextSecondaryID = nil
             transferItems = pinMessages.compactMap { pinMessage in
                 let deviceTransferPinMessage = DeviceTransferPinMessage(pinMessage: pinMessage)
@@ -303,56 +366,69 @@ extension DeviceTransferServerDataSource {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferPinMessage, key: key)
                     return TransferItem(rawItem: pinMessage, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .transcriptMessage:
-            let transcriptMessages = TranscriptMessageDAO.shared.transcriptMessages(limit: limit, after: location.primaryID, with: location.secondaryID)
+            let transcriptMessages: [TranscriptMessage] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "transcript_messages", primaryIDColumn: "transcript_id", secondaryIDColumn: "message_id", limit: self.limit, after: location.primaryID, secondaryID: location.secondaryID)
+            } ?? []
             databaseItemCount = transcriptMessages.count
-            nextPrimaryID = transcriptMessages.last?.transcriptId
-            nextSecondaryID = transcriptMessages.last?.messageId
+            nextPrimaryID = transcriptMessages.last?.transcriptID
+            nextSecondaryID = transcriptMessages.last?.messageID
             transferItems = transcriptMessages.compactMap { transcriptMessage in
                 let deviceTransferTranscriptMessage = DeviceTransferTranscriptMessage(transcriptMessage: transcriptMessage, to: remotePlatform)
                 do {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferTranscriptMessage, key: key)
-                    if let mediaURL = transcriptMessage.mediaUrl, !mediaURL.isEmpty, transcriptMessage.mediaStatus == MediaStatus.DONE.rawValue {
-                        let url = AttachmentContainer.url(transcriptId: transcriptMessage.transcriptId, filename: mediaURL)
-                        let attachment = TransferItem.Attachment(messageID: transcriptMessage.messageId, url: url)
+                    if let mediaURL = transcriptMessage.mediaURL,
+                       !mediaURL.isEmpty,
+                       transcriptMessage.mediaStatus == MediaStatus.done.rawValue,
+                       let url = attachments.transcriptFileURL(transcriptID: transcriptMessage.transcriptID, filename: mediaURL)
+                    {
+                        let attachment = TransferItem.Attachment(messageID: transcriptMessage.messageID, url: url)
                         return TransferItem(rawItem: transcriptMessage, outputData: outputData, attachment: attachment)
                     } else {
                         return TransferItem(rawItem: transcriptMessage, outputData: outputData, attachment: nil)
                     }
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .message:
-            let messages = MessageDAO.shared.messages(limit: limit, after: location.primaryID)
+            let messages: [Message] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "messages", idColumn: "id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = messages.count
-            nextPrimaryID = messages.last?.messageId
+            nextPrimaryID = messages.last?.messageID
             nextSecondaryID = nil
             transferItems = messages.compactMap { message in
                 let deviceTransferMessage = DeviceTransferMessage(message: message, to: remotePlatform)
                 do {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferMessage, key: key)
-                    if let mediaURL = message.mediaUrl, !mediaURL.isEmpty, message.mediaStatus == MediaStatus.DONE.rawValue, let category = AttachmentContainer.Category(messageCategory: message.category) {
-                        let url = AttachmentContainer.url(for: category, filename: mediaURL)
-                        let attachment = TransferItem.Attachment(messageID: message.messageId, url: url)
+                    if let mediaURL = message.mediaURL,
+                       !mediaURL.isEmpty,
+                       message.mediaStatus == MediaStatus.done.rawValue,
+                       let category = AttachmentStorageDirectory(messageCategory: message.category),
+                       let url = attachments.fileURL(for: category, filename: mediaURL)
+                    {
+                        let attachment = TransferItem.Attachment(messageID: message.messageID, url: url)
                         return TransferItem(rawItem: message, outputData: outputData, attachment: attachment)
                     } else {
                         return TransferItem(rawItem: message, outputData: outputData, attachment: nil)
                     }
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .messageMention:
-            let messageMentions = MessageMentionDAO.shared.messageMentions(limit: limit, after: location.primaryID)
+            let messageMentions: [MessageMention] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "message_mentions", idColumn: "message_id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = messageMentions.count
-            nextPrimaryID = messageMentions.last?.messageId
+            nextPrimaryID = messageMentions.last?.messageID
             nextSecondaryID = nil
             transferItems = messageMentions.compactMap { messageMention in
                 let deviceTransferMessageMention = DeviceTransferMessageMention(messageMention: messageMention)
@@ -360,14 +436,16 @@ extension DeviceTransferServerDataSource {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferMessageMention, key: key)
                     return TransferItem(rawItem: messageMention, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
         case .expiredMessage:
-            let expiredMessages = ExpiredMessageDAO.shared.expiredMessages(limit: limit, after: location.primaryID)
+            let expiredMessages: [ExpiredMessage] = blocking(client) {
+                try await $0.deviceTransferRecords(table: "expired_messages", idColumn: "message_id", limit: self.limit, after: location.primaryID)
+            } ?? []
             databaseItemCount = expiredMessages.count
-            nextPrimaryID = expiredMessages.last?.messageId
+            nextPrimaryID = expiredMessages.last?.messageID
             nextSecondaryID = nil
             transferItems = expiredMessages.compactMap { expiredMessage in
                 let deviceTransferExpiredMessage = DeviceTransferExpiredMessage(expiredMessage: expiredMessage)
@@ -375,7 +453,7 @@ extension DeviceTransferServerDataSource {
                     let outputData = try DeviceTransferProtocol.output(type: location.type, data: deviceTransferExpiredMessage, key: key)
                     return TransferItem(rawItem: expiredMessage, outputData: outputData, attachment: nil)
                 } catch {
-                    Logger.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Failed to output: \(error)")
                     return nil
                 }
             }
@@ -392,24 +470,23 @@ extension DeviceTransferServerDataSource {
         }
         
         guard let idData = UUID(uuidString: attachment.messageID)?.data else {
-            Logger.general.error(category: "DeviceTransferServerDataSource", message: "Invalid mid: \(attachment.messageID)")
+            client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Invalid mid: \(attachment.messageID)")
             return false
         }
         guard let stream = InputStream(url: url) else {
-            Logger.general.info(category: "DeviceTransferServerDataSource", message: "Open stream failed: \(url)")
+            client.logs.general.info(category: "DeviceTransferServerDataSource", message: "Open stream failed: \(url)")
             return false
         }
-        guard let iv = Data(withNumberOfSecuredRandomBytes: DeviceTransferProtocol.ivDataCount) else {
-            Logger.general.error(category: "DeviceTransferServerDataSource", message: "Unable to generate iv for attachment")
+        guard let iv = try? SecureRandom.bytes(count: DeviceTransferProtocol.ivDataCount) else {
+            client.logs.general.error(category: "DeviceTransferServerDataSource", message: "Unable to generate iv for attachment")
             return false
         }
 #if DEBUG
-        Logger.general.debug(category: "DeviceTransferServerDataSource", message: "Send File: \(url)")
+        MixinLogger.debug(category: "DeviceTransferServerDataSource", message: "Send File: \(url)")
 #endif
         
-        let encryptor = try AESCryptor(operation: .encrypt, iv: iv, key: key.aes)
-        let encryptedFileSize = encryptor.outputDataCount(inputDataCount: fileSize, isFinal: true)
-        encryptor.reserveOutputBufferCapacity(min(encryptedFileSize, fileChunkSize))
+        let encryptor = try AESCBCCryptor(operation: .encrypt, key: key.aes, iv: iv)
+        let encryptedFileSize = ((fileSize / AESCBCCryptor.ivSize) + 1) * AESCBCCryptor.ivSize
         
         var stop = false
         var hmac = HMACSHA256(key: key.hmac)
@@ -439,7 +516,7 @@ extension DeviceTransferServerDataSource {
             let bytesRead = stream.read(fileContentBuffer, maxLength: fileChunkSize)
             guard bytesRead > 0 else {
                 if let error = stream.streamError {
-                    Logger.general.error(category: "DeviceTransferServerDataSender", message: "Read stream failed: \(error), path: \(url.path)")
+                    client.logs.general.error(category: "DeviceTransferServerDataSender", message: "Read stream failed: \(error), path: \(url.path)")
                 }
                 break
             }

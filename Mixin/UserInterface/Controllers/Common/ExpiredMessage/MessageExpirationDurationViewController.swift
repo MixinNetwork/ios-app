@@ -1,6 +1,6 @@
 import UIKit
-import Alamofire
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class MessageExpirationDurationViewController: SettingsTableViewController {
     
@@ -9,18 +9,19 @@ final class MessageExpirationDurationViewController: SettingsTableViewController
     }
     
     private let conversation: ConversationItem
-    private let canEdit: Bool
+    private let client: MixinClient
+    private var canEdit: Bool
     
     private lazy var section = SettingsRadioSection(rows: rows)
     private lazy var dataSource = SettingsDataSource(sections: [section])
     
     private var currentExpireIn: Int64
     
-    init(conversation: ConversationItem) {
+    init(client: MixinClient, conversation: ConversationItem) {
+        self.client = client
         self.conversation = conversation
         self.currentExpireIn = conversation.expireIn
         self.canEdit = !conversation.isGroup()
-        || ParticipantDAO.shared.isAdmin(conversationId: conversation.conversationId, userId: myUserId)
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -37,48 +38,39 @@ final class MessageExpirationDurationViewController: SettingsTableViewController
         dataSource.tableView = tableView
         reloadExpirationOptions()
         
-        if conversation.status != ConversationStatus.SUCCESS.rawValue,
-           !conversation.isExpirationResolved
-        {
-            let conversationID = conversation.conversationId
-            DispatchQueue.global().async { [weak self] in
-                let result = ConversationAPI.getConversation(conversationId: conversationID)
-                DispatchQueue.main.async {
-                    guard let self else {
-                        return
-                    }
-                    let conversation = self.conversation
-                    guard !conversation.isExpirationResolved || conversation.status != ConversationStatus.SUCCESS.rawValue else {
-                        self.reloadExpirationOptions()
-                        return
-                    }
-                    if let local = ConversationDAO.shared.getConversation(conversationId: conversationID),
-                       local.status == ConversationStatus.SUCCESS.rawValue
-                    {
-                        conversation.expireIn = local.expireIn
-                        conversation.status = local.status
-                    } else if !conversation.isExpirationResolved {
-                        switch result {
-                        case .success(let response):
-                            conversation.expireIn = response.expireIn
-                        case .failure(.notFound):
-                            conversation.expireIn = Conversation.defaultExpirationDuration
-                            conversation.status = ConversationStatus.START.rawValue
-                        case .failure(let error):
-                            showAutoHiddenHud(style: .error, text: error.localizedDescription)
-                            return
-                        }
-                    }
-                    conversation.isExpirationResolved = true
-                    NotificationCenter.default.post(
-                        name: MixinServices.conversationDidChangeNotification,
-                        object: ConversationChange(
-                            conversationId: conversationID,
-                            action: .update(conversation: conversation)
-                        ),
-                    )
-                    self.reloadExpirationOptions()
+        let id = conversation.conversationId
+        Task {
+            do {
+                if conversation.isGroup() {
+                    canEdit = try await client.participants.isAdmin(conversationID: id, userID: client.userID)
+                    reloadExpirationOptions()
                 }
+                guard conversation.status != ConversationStatus.success.rawValue, !conversation.isExpirationResolved else {
+                    return
+                }
+                let remote: Result<ConversationResponse, Error>
+                do {
+                    remote = .success(try await client.http.conversations(id: id))
+                } catch {
+                    remote = .failure(error)
+                }
+                let local = try await client.conversations.fetch(id: id)
+                if let local, local.status == ConversationStatus.success.rawValue {
+                    conversation.expireIn = local.expireIn ?? 0
+                    conversation.status = local.status
+                } else if !conversation.isExpirationResolved {
+                    do {
+                        conversation.expireIn = try remote.get().expireIn
+                    } catch HTTPClient.HTTPClientError.response(.notFound) {
+                        conversation.expireIn = ConversationItem.defaultExpirationDuration
+                        conversation.status = ConversationStatus.start.rawValue
+                    }
+                }
+                conversation.isExpirationResolved = true
+                reloadExpirationOptions()
+                await client.didResolveExpiration(conversationID: id, expireIn: conversation.expireIn)
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }
@@ -203,51 +195,39 @@ extension MessageExpirationDurationViewController {
         tableView.isUserInteractionEnabled = false
         setAccessory(.busy, forRowWith: expireIn)
         let conversationID = conversation.conversationId
-        let completion: (MixinAPI.Result<Empty>) -> Void = { [weak self] result in
-            switch result {
-            case .success:
-                ConversationDAO.shared.updateExpireIn(expireIn: expireIn, conversationId: conversationID)
-                if let self {
-                    self.conversation.expireIn = expireIn
-                    self.currentExpireIn = expireIn
+        Task {
+            defer {
+                setAccessory(.checkmark, forRowWith: currentExpireIn)
+                tableView.isUserInteractionEnabled = true
+            }
+            do {
+                if !conversation.isGroup() {
+                    let local = try await client.conversations.fetch(id: conversationID)
+                    if local?.status != ConversationStatus.success.rawValue {
+                        let request = CreateConversationRequest(
+                            conversationID: conversationID,
+                            name: nil,
+                            category: ConversationCategory.contact.rawValue,
+                            participants: [ParticipantRequest(userID: conversation.ownerId, role: "")],
+                            randomID: nil,
+                        )
+                        let response = try await client.http.conversations(request)
+                        try await client.withMessaging { try await $0.saveConversation(response) }
+                        conversation.status = ConversationStatus.success.rawValue
+                        conversation.expireIn = response.expireIn
+                        currentExpireIn = response.expireIn
+                    }
                 }
-            case let .failure(error):
+                try await client.http.updateExpiration(conversationID: conversationID, duration: expireIn)
+                try Task.checkCancellation()
+                try await client.withMessaging {
+                    try await $0.updateExpiration(conversationID: conversationID, expireIn: expireIn)
+                }
+                conversation.expireIn = expireIn
+                currentExpireIn = expireIn
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
-            if let self {
-                self.setAccessory(.checkmark, forRowWith: self.currentExpireIn)
-                self.tableView.isUserInteractionEnabled = true
-            }
-        }
-        let updateExpiration = {
-            ConversationAPI.updateExpireIn(conversationID: conversationID, expireIn: expireIn, completion: completion)
-        }
-        if !conversation.isGroup(),
-           ConversationDAO.shared.getConversationStatus(conversationId: conversationID) != ConversationStatus.SUCCESS.rawValue
-        {
-            let request = CreateConversationRequest(
-                conversationID: conversationID,
-                name: nil,
-                category: ConversationCategory.CONTACT.rawValue,
-                participants: [ParticipantRequest(userId: conversation.ownerId, role: "")],
-                randomID: nil,
-            )
-            ConversationAPI.createConversation(conversation: request) { [weak self] result in
-                switch result {
-                case .success(let response):
-                    ConversationDAO.shared.createConversation(conversation: response, targetStatus: .SUCCESS)
-                    if let self {
-                        self.conversation.status = ConversationStatus.SUCCESS.rawValue
-                        self.conversation.expireIn = response.expireIn
-                        self.currentExpireIn = response.expireIn
-                    }
-                    updateExpiration()
-                case .failure(let error):
-                    completion(.failure(error))
-                }
-            }
-        } else {
-            updateExpiration()
         }
     }
     

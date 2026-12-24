@@ -1,11 +1,14 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DepositLinkPreviewViewController: UIViewController {
     
+    let session: SignedInSession
+    
     private let link: DepositLink
     
-    init(link: DepositLink) {
+    init(session: SignedInSession, link: DepositLink) {
+        self.session = session
         self.link = link
         super.init(nibName: nil, bundle: nil)
     }
@@ -122,9 +125,9 @@ final class DepositLinkPreviewViewController: UIViewController {
             updatedAt: nil,
             isShareable: true
         )
-        navigationController?.presentingViewController?.dismiss(animated: true) {
-            let receiverSelector = MessageReceiverViewController.instance(content: .appCard(.v1(content)))
-            UIApplication.shared.homeNavigationController?.pushViewController(receiverSelector, animated: true)
+        navigationController?.presentingViewController?.dismiss(animated: true) { [session] in
+            let receiver = MessageReceiverViewController(session: session, content: .appCard(.v1(content)))
+            UIApplication.shared.homeNavigationController?.pushViewController(receiver, animated: true)
         }
     }
     

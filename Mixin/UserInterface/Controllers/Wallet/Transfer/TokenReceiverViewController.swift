@@ -1,8 +1,8 @@
 import UIKit
-import MixinServices
 
 class TokenReceiverViewController: KeyboardBasedLayoutViewController {
     
+    let session: SignedInSession
     let headerView = R.nib.addressInfoInputHeaderView(withOwner: nil)!
     
     weak var tableView: UITableView!
@@ -14,6 +14,15 @@ class TokenReceiverViewController: KeyboardBasedLayoutViewController {
     
     var nextButton: StyledButton? {
         return trayView?.nextButton
+    }
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -56,7 +65,7 @@ class TokenReceiverViewController: KeyboardBasedLayoutViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: ["source": "send_recipient", "wallet": "main"])
+        CustomerServiceViewController.invoke(session: session, reportingTags: ["source": "send_recipient", "wallet": "main"])
     }
     
     @objc private func keyboardWillHide(_ notification: Notification) {
@@ -149,11 +158,10 @@ extension TokenReceiverViewController: AddressInfoInputHeaderView.Delegate {
 
 extension TokenReceiverViewController: QRCodeScannerViewControllerDelegate {
     
-    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, shouldRecognizeString string: String) -> Bool {
+    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, didScan string: String) {
         let destination = IBANAddress(string: string)?.standarizedAddress ?? string
         headerView.setContent(destination)
         continueWithOneTimeAddress(controller)
-        return false
     }
     
 }

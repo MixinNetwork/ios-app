@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinFoundation
 
 final class Web3OutputsViewController: UITableViewController {
     
@@ -8,7 +8,10 @@ final class Web3OutputsViewController: UITableViewController {
     
     private var outputs: [Web3Output] = []
     
-    init(token: Web3Token?) {
+    private let web3Store: Web3Store
+    
+    init(web3Store: Web3Store, token: Web3Token?) {
+        self.web3Store = web3Store
         self.token = token
         super.init(style: .plain)
     }
@@ -70,12 +73,12 @@ final class Web3OutputsViewController: UITableViewController {
     }
     
     private func reloadData() {
-        DispatchQueue.global().async { [token] in
-            let outputs = Web3OutputDAO.shared.outputs(token: token)
-            DispatchQueue.main.async {
-                self.outputs = outputs
-                self.tableView.reloadData()
+        Task { @MainActor [weak self, web3Store, token] in
+            guard let outputs = try? await web3Store.outputs.outputs(token: token) else {
+                return
             }
+            self?.outputs = outputs
+            self?.tableView.reloadData()
         }
     }
     
@@ -95,8 +98,10 @@ final class Web3OutputsViewController: UITableViewController {
     }
     
     @objc private func deleteAll(_ sender: Any) {
-        Web3OutputDAO.shared.deleteAll()
-        reloadData()
+        Task { @MainActor [weak self, web3Store] in
+            try? await web3Store.outputs.deleteAll()
+            self?.reloadData()
+        }
     }
     
 }

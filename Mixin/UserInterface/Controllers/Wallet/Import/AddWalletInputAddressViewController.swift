@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddWalletInputAddressViewController: AddWalletInputOnChainInfoViewController {
     
@@ -37,44 +37,36 @@ final class AddWalletInputAddressViewController: AddWalletInputOnChainInfoViewCo
             return
         }
         continueButton.isBusy = true
-        let index = SequentialWalletNameGenerator.nextNameIndex(category: .watch)
-        let request = CreateWatchWalletRequest(
-            name: R.string.localizable.watch_wallet_index("\(index)"),
-            addresses: [address]
-        )
-        RouteAPI.createWallet(request, queue: .main) { [weak self] result in
-            self?.continueButton.isBusy = false
-            switch result {
-            case let .success(response):
-                DispatchQueue.global().async {
-                    Web3WalletDAO.shared.save(
-                        wallets: [response.wallet],
-                        addresses: response.addresses
-                    )
-                    let jobs = [
-                        RefreshWeb3WalletTokenJob(walletID: response.wallet.walletID),
-                        SyncWeb3TransactionJob(walletID: response.wallet.walletID),
-                    ]
-                    for job in jobs {
-                        ConcurrentJobQueue.shared.addJob(job: job)
-                    }
-                }
-                self?.navigationController?.popToRootViewController(animated: true)
-            case .failure(.response(.tooManyWallets)):
-                let error = AddWalletErrorViewController(error: .tooManyWatchWallets)
-                self?.navigationController?.pushViewController(error, animated: true)
-            case .failure(.response(.unsupportedWatchAddress)):
-                let error = AddWalletErrorViewController(error: .unsupportedWatchAddress)
+        Task {
+            defer { continueButton.isBusy = false }
+            do {
+                let index = try await SequentialWalletNameGenerator.nextNameIndex(store: session.web3Store, category: .watch)
+                let request = CreateWatchWalletRequest(
+                    name: R.string.localizable.watch_wallet_index("\(index)"),
+                    addresses: [address],
+                )
+                let response = try await session.route.web3.createWallet(request)
+                try Task.checkCancellation()
+                try await session.web3Store.wallets.save(
+                    wallets: [response.wallet],
+                    addresses: response.addresses,
+                )
+                let walletID = response.wallet.walletID
+                session.managedTasks.submit(RefreshWeb3WalletTokenTask(walletID: walletID))
+                session.managedTasks.submit(SyncWeb3TransactionTask(walletID: walletID))
+                navigationController?.popToRootViewController(animated: true)
+            } catch BotAPIError.response(.tooManyWallets) {
+                let error = AddWalletErrorViewController(session: session, error: .tooManyWatchWallets)
+                navigationController?.pushViewController(error, animated: true)
+            } catch BotAPIError.response(.unsupportedWatchAddress) {
+                let error = AddWalletErrorViewController(session: session, error: .unsupportedWatchAddress)
                 error.onUseAnotherAddress = { [weak self] in
-                    guard let self else {
-                        return
-                    }
-                    self.inputTextView.text = ""
-                    self.detectInput()
+                    self?.inputTextView.text = ""
+                    self?.detectInput()
                 }
-                self?.navigationController?.pushViewController(error, animated: true)
-            case let .failure(error):
-                self?.errorDescriptionLabel.text = error.localizedDescription
+                navigationController?.pushViewController(error, animated: true)
+            } catch {
+                errorDescriptionLabel.text = error.localizedDescription
             }
         }
     }

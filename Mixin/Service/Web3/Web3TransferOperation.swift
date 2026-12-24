@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 class Web3TransferOperation {
     
@@ -71,6 +71,7 @@ class Web3TransferOperation {
         
     }
     
+    let signedInSession: SignedInSession
     let wallet: Web3Wallet
     let fromAddress: Web3Address
     let toAddress: String? // Always the receiver, not the contract address
@@ -91,10 +92,12 @@ class Web3TransferOperation {
     }
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet, fromAddress: Web3Address, toAddress: String?,
         chain: Web3Chain, feeToken: Web3TokenItem,
         simulationDisplay: SimulationDisplay, isFeeWaived: Bool
     ) {
+        self.signedInSession = signedInSession
         self.wallet = wallet
         self.fromAddress = fromAddress
         self.toAddress = toAddress
@@ -144,7 +147,7 @@ class Web3TransferOperation {
         case .success:
             return
         default:
-            Logger.web3.info(category: "Web3Transfer", message: "Rejected by dismissing")
+            signedInSession.client.logs.web3.info(category: "Web3Transfer", message: "Rejected by dismissing")
             reject()
         }
     }
@@ -159,9 +162,10 @@ extension Web3TransferOperation {
     
     static func tokens(
         walletID: String,
-        assetIDs: [String]
+        assetIDs: [String],
+        session: SignedInSession,
     ) async throws -> [String: Web3TokenItem] {
-        var results = Web3TokenDAO.shared.tokenItems(
+        var results = try await session.web3Store.tokens.tokenItems(
             walletID: walletID,
             ids: assetIDs
         ).reduce(into: [:]) { result, token in
@@ -169,8 +173,8 @@ extension Web3TransferOperation {
         }
         var missingAssetIDs = Set(assetIDs).subtracting(results.keys)
         if !missingAssetIDs.isEmpty {
-            let tokensFromOtherWallets = Web3TokenDAO.shared.tokenItems(
-                ids: missingAssetIDs
+            let tokensFromOtherWallets = try await session.web3Store.tokens.tokenItems(
+                ids: Array(missingAssetIDs)
             ).map { token in
                 Web3TokenItem(token: token, replacingAmountWith: "0")
             }
@@ -180,7 +184,7 @@ extension Web3TransferOperation {
             }
         }
         if !missingAssetIDs.isEmpty {
-            var madeUpTokens = TokenDAO.shared.tokenItems(
+            var madeUpTokens = try await session.client.tokenItems(
                 with: missingAssetIDs
             ).map { token in
                 missingAssetIDs.remove(token.assetID)
@@ -202,7 +206,7 @@ extension Web3TransferOperation {
             }
             if !missingAssetIDs.isEmpty {
                 do {
-                    let remoteTokens = try await SafeAPI.assets(
+                    let remoteTokens = try await session.client.http.safeAssets(
                         ids: missingAssetIDs
                     ).map { token in
                         Web3Token(
@@ -211,8 +215,8 @@ extension Web3TransferOperation {
                             chainID: token.chainID,
                             assetKey: token.assetKey,
                             kernelAssetID: token.kernelAssetID,
-                            symbol: token.symbol,
-                            name: token.name,
+                            symbol: token.displaySymbol,
+                            name: token.displayName,
                             precision: token.precision,
                             iconURL: token.iconURL,
                             amount: "0",
@@ -226,8 +230,8 @@ extension Web3TransferOperation {
                     // Ignore those errors. 0 balance anyway
                 }
             }
-            let chains = Web3ChainDAO.shared.chains(
-                chainIDs: Set(madeUpTokens.map(\.chainID))
+            let chains = try await session.web3Store.chains.chains(
+                chainIDs: Array(Set(madeUpTokens.map(\.chainID)))
             )
             for token in madeUpTokens {
                 results[token.assetID] = Web3TokenItem(

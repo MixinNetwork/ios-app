@@ -1,6 +1,6 @@
 import Foundation
-import Alamofire
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 protocol SwapQuotePeriodicRequesterDelegate: AnyObject {
     func swapQuotePeriodicRequesterWillUpdate(_ requester: SwapQuotePeriodicRequester)
@@ -18,6 +18,8 @@ final class SwapQuotePeriodicRequester {
         case invalidAmount(AmountRange)
     }
     
+    let session: SignedInSession
+    
     let refreshInterval = 10
     
     var countDownIncludesZero = true
@@ -30,7 +32,7 @@ final class SwapQuotePeriodicRequester {
     private var isRunning = false
     private var nextQuoteCountDown = 0
     
-    private weak var lastRequest: Request?
+    private var lastRequest: Task<Void, Never>?
     private weak var timer: Timer?
     
     private var opaquePointer: UnsafeMutableRawPointer {
@@ -38,12 +40,14 @@ final class SwapQuotePeriodicRequester {
     }
     
     init(
+        session: SignedInSession,
         sendToken: BalancedSwapToken,
         sendAmount: Decimal,
         receiveToken: SwapToken,
         slippage: Decimal,
         source: RouteTokenSource
     ) {
+        self.session = session
         let amount = sendAmount.formatted(
             sendToken.canonicalFormatStyle(source: source)
         )
@@ -65,10 +69,11 @@ final class SwapQuotePeriodicRequester {
         guard !isRunning else {
             return
         }
-        Logger.general.debug(category: "SwapQuote", message: "\(opaquePointer) Start")
+        session.client.logs.general.debug(category: "SwapQuote", message: "\(opaquePointer) Start")
         isRunning = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.isRunning else {
+        lastRequest = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, self.isRunning, !Task.isCancelled else {
                 return
             }
             self.requestQuote()
@@ -76,7 +81,7 @@ final class SwapQuotePeriodicRequester {
     }
     
     func stop() {
-        Logger.general.info(category: "SwapQuote", message: "\(opaquePointer) Stop")
+        session.client.logs.general.info(category: "SwapQuote", message: "\(opaquePointer) Stop")
         isRunning = false
         lastRequest?.cancel()
         timer?.invalidate()
@@ -91,7 +96,7 @@ extension SwapQuotePeriodicRequester {
         let minimum: Decimal?
         let maximum: Decimal?
         
-        init?(extra: MixinAPIResponseError.JSON, symbol: String) {
+        init(extra: JSONValue) {
             if case let .string(string) = extra.value(at: ["data", "min"]),
                let decimal = Decimal(string: string, locale: .enUSPOSIX)
             {
@@ -114,38 +119,36 @@ extension SwapQuotePeriodicRequester {
     private func requestQuote() {
         timer?.invalidate()
         delegate?.swapQuotePeriodicRequesterWillUpdate(self)
-        Logger.general.debug(category: "SwapQuote", message: "\(opaquePointer) Request quote")
-        lastRequest = RouteAPI.quote(request: request) { [weak self, quoteDraft] result in
-            guard let self, self.isRunning else {
-                return
-            }
-            switch result {
-            case .success(let response):
+        session.client.logs.general.debug(category: "SwapQuote", message: "\(opaquePointer) Request quote")
+        lastRequest?.cancel()
+        lastRequest = Task { [weak self, session, request, quoteDraft] in
+            do {
+                let response = try await session.route.spot.quote(request: request)
+                guard let self, isRunning, !Task.isCancelled else {
+                    return
+                }
                 guard let receiveAmount = Decimal(string: response.outAmount, locale: .enUSPOSIX) else {
-                    let error: RequestError = .invalidResponseAmount(response.outAmount)
-                    self.delegate?.swapQuotePeriodicRequester(self, didUpdate: .failure(error))
+                    let error = RequestError.invalidResponseAmount(response.outAmount)
+                    delegate?.swapQuotePeriodicRequester(self, didUpdate: .failure(error))
                     return
                 }
                 let quote = SwapQuote(
                     draft: quoteDraft,
                     receiveAmount: receiveAmount,
                     source: response.source,
-                    payload: response.payload
+                    payload: response.payload,
                 )
-                self.delegate?.swapQuotePeriodicRequester(self, didUpdate: .success(quote))
-                self.scheduleCountDownTimer()
-            case .failure(.httpTransport(.explicitlyCancelled)):
-                break
-            case .failure(let error):
-                if case let .response(error) = error,
-                   case .invalidQuoteAmount = error,
-                   let extra = error.extra,
-                   let range = AmountRange(extra: extra, symbol: quoteDraft.sendToken.symbol)
-                {
-                    let error: ResponseError = .invalidAmount(range)
-                    self.delegate?.swapQuotePeriodicRequester(self, didUpdate: .failure(error))
+                delegate?.swapQuotePeriodicRequester(self, didUpdate: .success(quote))
+                scheduleCountDownTimer()
+            } catch {
+                guard let self, isRunning, !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) else {
+                    return
+                }
+                if case let BotAPIError.response(response) = error, response == .invalidQuoteAmount, let extra = response.extra {
+                    let error = ResponseError.invalidAmount(AmountRange(extra: extra))
+                    delegate?.swapQuotePeriodicRequester(self, didUpdate: .failure(error))
                 } else {
-                    self.delegate?.swapQuotePeriodicRequester(self, didUpdate: .failure(error))
+                    delegate?.swapQuotePeriodicRequester(self, didUpdate: .failure(error))
                 }
             }
         }

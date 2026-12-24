@@ -1,5 +1,7 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MessagingEngine
+import MixinClient
 
 struct Quote {
     
@@ -45,14 +47,18 @@ struct Quote {
         self.image = image
     }
     
-    init(quotedMessage message: MessageItem) {
+    init(
+        quotedMessage message: MessageItem,
+        attachments: AttachmentStorageLocation?,
+        currentUserID: String?,
+    ) {
         messageId = message.messageId
         title = message.userFullName ?? ""
         tintColor = UIColor.usernameColors[message.userId.positiveHashCode() % UIColor.usernameColors.count]
-        if message.category == MessageCategory.MESSAGE_RECALL.rawValue {
+        if message.category == MessageCategory.messageRecall.rawValue {
             category = .recalled
             icon = R.image.ic_recalled_message_prefix_received()
-            subtitle = RecalledMessage.description(item: message)
+            subtitle = RecalledMessage.description(item: message, currentUserID: currentUserID)
             image = nil
         } else {
             category = .normal
@@ -60,13 +66,13 @@ struct Quote {
             subtitle = message.quoteSubtitle
             
             var image: Image?
-            if message.mediaStatus == MediaStatus.DONE.rawValue || message.mediaStatus == MediaStatus.READ.rawValue {
+            if message.mediaStatus == MediaStatus.done.rawValue || message.mediaStatus == MediaStatus.read.rawValue {
                 if message.category.hasSuffix("_IMAGE"), let mediaUrl = message.mediaUrl, !mediaUrl.isEmpty {
-                    let url = AttachmentContainer.url(for: .photos, filename: mediaUrl)
-                    image = .local(url)
+                    let url = attachments?.fileURL(for: .photos, filename: mediaUrl)
+                    image = url.map(Image.local)
                 } else if message.category.hasSuffix("_VIDEO"), let videoFilename = message.mediaUrl {
-                    let url = AttachmentContainer.videoThumbnailURL(videoFilename: videoFilename)
-                    image = .local(url)
+                    let url = attachments?.videoThumbnailURL(videoFilename: videoFilename)
+                    image = url.map(Image.local)
                 }
             } else if message.category.hasSuffix("_LIVE"), let urlString = message.thumbUrl, let url = URL(string: urlString) {
                 image = .liveCover(url)

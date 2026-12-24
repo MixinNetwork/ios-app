@@ -1,12 +1,14 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 enum AdvertisementBannerActionHandler {
     
+    @MainActor
     static func perform(
         _ action: AdvertisementBanner.Action,
         for banner: AppBanner,
         source: String,
+        session: SignedInSession,
     ) {
         let url: URL
         switch action {
@@ -28,13 +30,13 @@ enum AdvertisementBannerActionHandler {
             }
             url = actionURL
         }
-        if !UrlWindow.checkUrl(url: url) {
+        if !session.urlRouter.open(url, from: .other) {
             UIApplication.shared.homeNavigationController?.pushWebViewController(
                 context: .init(conversationID: "", initialURL: url)
             )
         }
         if !banner.trackingKey.isEmpty {
-            reporter.report(
+            EventReporting.report(
                 eventName: banner.trackingKey,
                 tags: [
                     "placement": banner.placement.rawValue,
@@ -44,8 +46,11 @@ enum AdvertisementBannerActionHandler {
         }
     }
     
-    static func dismiss(_ banner: AppBanner) {
-        AppGroupUserDefaults.Wallet.closedBannerIDs.append(banner.bannerID)
+    @MainActor
+    static func dismiss(_ banner: AppBanner, client: MixinClient) {
+        client.userDefaults.wallet.modify(.closedBannerIDs) {
+            $0.append(banner.bannerID)
+        }
     }
     
 }

@@ -3,15 +3,13 @@ import GRDB
 
 public enum SnapshotType: String, CaseIterable, Sendable {
     case raw
-    case deposit
     case transfer
     case withdrawal
     case fee
     case rebate
-    case pendingDeposit = "pending_deposit"
 }
 
-public struct Snapshot: Sendable {
+public struct Snapshot: Sendable, Equatable {
     
     public let snapshotId: String
     public let type: String
@@ -109,43 +107,5 @@ extension Snapshot: Codable, DatabaseColumnConvertible, FetchableRecord {
 extension Snapshot: TableRecord, PersistableRecord {
     
     public static let databaseTableName = "snapshots"
-    
-}
-
-extension Snapshot {
-    
-    public enum Sort: Sendable {
-        case createdAt
-        case amount
-    }
-    
-    public enum Filter: Sendable {
-        case all
-        case deposit
-        case transfer
-        case withdrawal
-        case fee
-        case rebate
-        case raw
-        
-        public var snapshotTypes: [SnapshotType] {
-            switch self {
-            case .all:
-                SnapshotType.allCases
-            case .deposit:
-                [.deposit, .pendingDeposit]
-            case .transfer:
-                [.transfer]
-            case .withdrawal:
-                [.withdrawal]
-            case .fee:
-                [.fee]
-            case .rebate:
-                [.rebate]
-            case .raw:
-                [.raw]
-            }
-        }
-    }
     
 }

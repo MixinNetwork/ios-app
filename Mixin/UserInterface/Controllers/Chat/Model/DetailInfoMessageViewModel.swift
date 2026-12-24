@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MessagingEngine
 
 class DetailInfoMessageViewModel: MessageViewModel {
     
@@ -48,7 +48,7 @@ class DetailInfoMessageViewModel: MessageViewModel {
             return false
         } else {
             return !style.contains(.received)
-                || message.status == MessageStatus.FAILED.rawValue
+                || message.status == MessageStatus.failed.rawValue
         }
     }
     
@@ -72,14 +72,14 @@ class DetailInfoMessageViewModel: MessageViewModel {
         let fullnameSize = ((message.userFullName ?? "") as NSString)
             .boundingRect(with: UIView.layoutFittingExpandedSize,
                           options: [],
-                          attributes: [.font: MessageFontSet.fullname.scaled],
+                          attributes: [.font: fonts.fullname],
                           context: nil)
             .size
         fullnameFrame.size = CGSize(width: ceil(fullnameSize.width),
                                     height: ceil(fullnameSize.height) + fullnameVerticalInset)
         updateStatusImageAndTintColor()
         backgroundImage = type(of: self).bubbleImageSet.image(forStyle: style, highlight: false)
-        timeFrame.size = ceil((time as NSString).size(withAttributes: [.font: MessageFontSet.time.scaled]))
+        timeFrame.size = ceil((time as NSString).size(withAttributes: [.font: fonts.time]))
         if style.contains(.fullname) {
             if let membership = message.userMembership?.badgeImage {
                 identityIconImage = membership
@@ -108,7 +108,7 @@ class DetailInfoMessageViewModel: MessageViewModel {
         }
         if style.contains(.received) {
             var offset = timeMargin.trailing
-            if message.status == MessageStatus.FAILED.rawValue {
+            if message.status == MessageStatus.failed.rawValue {
                 offset += DetailInfoMessageViewModel.statusLeftMargin + statusFrame.width
             }
             timeFrame.origin.x -= offset
@@ -205,21 +205,21 @@ class DetailInfoMessageViewModel: MessageViewModel {
         }
         if showStatusImage {
             switch status {
-            case .SENDING, .FAILED, .UNKNOWN:
+            case .sending, .failed, .unknown:
                 statusImage = .pending
                 statusTintColor = statusNormalTintColor
-            case .SENT:
+            case .sent:
                 statusImage = .checkmark
                 statusTintColor = statusNormalTintColor
-            case .DELIVERED:
+            case .delivered:
                 statusImage = .doubleCheckmark
                 statusTintColor = statusNormalTintColor
-            case .READ:
+            case .read:
                 statusImage = .doubleCheckmark
                 statusTintColor = statusHighlightTintColor
             }
         } else {
-            if status == .FAILED {
+            if status == .failed {
                 statusImage = .pending
                 statusTintColor = statusNormalTintColor
             } else {

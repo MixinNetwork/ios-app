@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class HiddenWeb3TokensViewController: HiddenTokensViewController {
     
@@ -8,10 +8,10 @@ final class HiddenWeb3TokensViewController: HiddenTokensViewController {
     
     private var tokens: [Web3TokenItem] = []
     
-    init(wallet: Web3Wallet, availability: Web3Wallet.Availability) {
+    init(session: SignedInSession, wallet: Web3Wallet, availability: Web3Wallet.Availability) {
         self.wallet = wallet
         self.availability = availability
-        super.init()
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -37,9 +37,9 @@ final class HiddenWeb3TokensViewController: HiddenTokensViewController {
     
     @objc private func reloadData() {
         let walletID = wallet.walletID
-        DispatchQueue.global().async { [weak self] in
-            let tokens = Web3TokenDAO.shared.hiddenTokens(walletID: walletID)
-            DispatchQueue.main.async {
+        Task { [weak self, session] in
+            do {
+                let tokens = try await session.web3Store.tokens.hiddenTokens(walletID: walletID)
                 guard let self else {
                     return
                 }
@@ -50,6 +50,8 @@ final class HiddenWeb3TokensViewController: HiddenTokensViewController {
                     text: R.string.localizable.no_hidden_assets(),
                     photo: R.image.emptyIndicator.ic_hidden_assets()!
                 )
+            } catch {
+                session.client.logs.reportWalletError(error, category: "HiddenWeb3TokensViewController")
             }
         }
     }
@@ -65,7 +67,7 @@ extension HiddenWeb3TokensViewController: UITableViewDataSource {
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let token = tokens[indexPath.row]
         let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.asset, for: indexPath)!
-        cell.render(web3Token: token)
+        cell.render(web3Token: token, currency: session.client.fiatCurrency)
         return cell
     }
     
@@ -77,6 +79,7 @@ extension HiddenWeb3TokensViewController: UITableViewDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         let token = tokens[indexPath.row]
         let viewController = Web3TokenViewController(
+            session: session,
             wallet: wallet,
             token: token,
             availability: availability
@@ -94,9 +97,13 @@ extension HiddenWeb3TokensViewController: UITableViewDelegate {
             }
             let token = self.tokens.remove(at: indexPath.row)
             self.tableView.deleteRows(at: [indexPath], with: .fade)
-            DispatchQueue.global().async {
-                reporter.report(event: .showAsset, tags: ["wallet": "web3", "source": "hidden_token_list"])
-                Web3TokenExtraDAO.shared.unhide(walletID: walletID, assetID: token.assetID)
+            Task { [session] in
+                do {
+                    EventReporting.report(event: .showAsset, tags: ["wallet": "web3", "source": "hidden_token_list"])
+                    try await session.web3Store.tokens.unhide(walletID: walletID, assetID: token.assetID)
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "HiddenWeb3TokensViewController")
+                }
             }
             completion(true)
         }

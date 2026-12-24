@@ -1,6 +1,6 @@
 import UIKit
 import Combine
-import MixinServices
+import MixinClient
 
 class TransferToPhoneQRCodeViewController: UIViewController {
     
@@ -9,12 +9,23 @@ class TransferToPhoneQRCodeViewController: UIViewController {
     @IBOutlet weak var imageViewHeightConstraint: NSLayoutConstraint!
     @IBOutlet weak var imageViewWidthConstraint: NSLayoutConstraint!
     
+    private let session: SignedInSession
+    
     private var observers: Set<AnyCancellable> = []
     private var server: DeviceTransferServer?
+    private var sessionRevocationDeferral: MixinClient.SessionRevocationDeferral?
     private var hasTrasferStarted = false
     private var isListening = false
     
-    private let userID = myUserId
+    init(session: SignedInSession) {
+        self.session = session
+        let nib = R.nib.transferToPhoneQRCodeView
+        super.init(nibName: nib.name, bundle: nib.bundle)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -25,11 +36,14 @@ class TransferToPhoneQRCodeViewController: UIViewController {
             action: #selector(goBack(_:))
         )
         instructionsLabel.attributedText = makeInstructions()
-        LoginManager.shared.inDeviceTransfer = true
+        sessionRevocationDeferral = session.client.deferSessionRevocation()
     }
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if sessionRevocationDeferral == nil {
+            sessionRevocationDeferral = session.client.deferSessionRevocation()
+        }
         restartServer()
     }
     
@@ -38,7 +52,10 @@ class TransferToPhoneQRCodeViewController: UIViewController {
         if isListening {
             server?.stopListening()
         }
-        if !hasTrasferStarted {
+        let isLeavingHierarchy = isMovingFromParent
+            || isBeingDismissed
+            || navigationController == nil
+        if !hasTrasferStarted, isLeavingHierarchy {
             checkLogout(isBackAction: false)
         }
     }
@@ -56,7 +73,13 @@ extension TransferToPhoneQRCodeViewController {
         isListening = false
         observers.forEach { $0.cancel() }
         observers.removeAll()
-        let server = DeviceTransferServer()
+        let server: DeviceTransferServer
+        do {
+            server = try DeviceTransferServer(client: session.client)
+        } catch {
+            presentRestartServerAlert(message: error.localizedDescription)
+            return
+        }
         server.$state
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
@@ -71,8 +94,8 @@ extension TransferToPhoneQRCodeViewController {
             }
             .store(in: &observers)
         self.server = server
-        server.startListening() { [weak self] error in
-            Logger.general.info(category: "TransferToPhoneQRCode", message: "Failed to start listening: \(error)")
+        server.startListening() { [weak self, logger = session.client.logs.general] error in
+            logger.info(category: "TransferToPhoneQRCode", message: "Failed to start listening: \(error)")
             DispatchQueue.main.async {
                 self?.presentRestartServerAlert(message: error.localizedDescription)
             }
@@ -82,18 +105,18 @@ extension TransferToPhoneQRCodeViewController {
     private func presentRestartServerAlert(message: String?) {
         let controller = UIAlertController(title: R.string.localizable.connection_establishment_failed(), message: message, preferredStyle: .alert)
         controller.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: { (_) in
-            Logger.general.info(category: "TransferToPhoneQRCode", message: "Cancelled on failure")
-            self.navigationController?.popViewController(animated: true)
+            self.session.client.logs.general.info(category: "TransferToPhoneQRCode", message: "Cancelled on failure")
+            self.checkLogout(isBackAction: true)
         }))
         controller.addAction(UIAlertAction(title: R.string.localizable.retry(), style: .default, handler: { (_) in
-            Logger.general.info(category: "TransferToPhoneQRCode", message: "Restart server on failure")
+            self.session.client.logs.general.info(category: "TransferToPhoneQRCode", message: "Restart server on failure")
             self.restartServer()
         }))
         present(controller, animated: true, completion: nil)
     }
     
     private func server(_ server: DeviceTransferServer, didChangeToState state: DeviceTransferServer.State) {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         switch state {
         case .idle:
             isListening = false
@@ -104,7 +127,7 @@ extension TransferToPhoneQRCodeViewController {
                                                             port: port,
                                                             code: server.code,
                                                             key: server.key,
-                                                            userID: userID)
+                                                            userID: session.client.userID)
             let push = DeviceTransferCommand(action: .push(context))
             do {
                 let jsonData = try JSONEncoder.default.encode(push)
@@ -113,15 +136,18 @@ extension TransferToPhoneQRCodeViewController {
                 let size = CGSize(width: imageViewWidthConstraint.constant,
                                   height: imageViewHeightConstraint.constant)
                 imageView.image = UIImage(qrcode: content, size: size, foregroundColor: .black)
-                Logger.general.info(category: "TransferToPhoneQRCode", message: "Push command: \(push)")
+                session.client.logs.general.info(category: "TransferToPhoneQRCode", message: "Push command: \(push)")
             } catch {
-                Logger.general.error(category: "TransferToPhoneQRCode", message: "Unable to encode: \(error)")
+                session.client.logs.general.error(category: "TransferToPhoneQRCode", message: "Unable to encode: \(error)")
             }
         case .transfer:
             isListening = false
             hasTrasferStarted = true
             observers.forEach { $0.cancel() }
-            let progress = DeviceTransferProgressViewController(connection: .server(server, .phone))
+            let progress = DeviceTransferProgressViewController(
+                session: session,
+                connection: .server(server, .phone),
+            )
             navigationController?.pushViewController(progress, animated: true)
         case let .closed(reason):
             isListening = false
@@ -184,12 +210,11 @@ extension TransferToPhoneQRCodeViewController {
     }
     
     private func checkLogout(isBackAction: Bool) {
-        Logger.general.info(category: "TransferToPhoneQRCode", message: "Check logout: \(isBackAction)")
-        LoginManager.shared.inDeviceTransfer = false
-        if LoginManager.shared.loggedOutInDeviceTransfer {
-            LoginManager.shared.loggedOutInDeviceTransfer = false
-            LoginManager.shared.logout(reason: "Device Transfer")
-        } else if isBackAction {
+        session.client.logs.general.info(category: "TransferToPhoneQRCode", message: "Check logout: \(isBackAction)")
+        let deferral = sessionRevocationDeferral
+        sessionRevocationDeferral = nil
+        let didTriggerSignOut = deferral?.release() ?? false
+        if isBackAction, !didTriggerSignOut {
             navigationController?.popViewController(animated: true)
         }
     }

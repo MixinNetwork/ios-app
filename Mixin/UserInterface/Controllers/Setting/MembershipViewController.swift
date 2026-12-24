@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class MembershipViewController: UIViewController {
     
@@ -20,7 +20,11 @@ final class MembershipViewController: UIViewController {
     private var orders: [MembershipOrder] = []
     private var hasMoreOrders = false
     
-    init(plan: User.Membership.Plan, expiredAt: Date) {
+    private let session: SignedInSession
+    private var accountTask: Task<Void, Never>?
+    
+    init(session: SignedInSession, plan: User.Membership.Plan, expiredAt: Date) {
+        self.session = session
         self.plan = plan
         self.expiredAt = expiredAt
         self.isInviteSectionVisible = expiredAt > Date()
@@ -29,6 +33,10 @@ final class MembershipViewController: UIViewController {
     
     required init?(coder: NSCoder) {
         fatalError("Storyboard is not supported")
+    }
+    
+    deinit {
+        accountTask?.cancel()
     }
     
     override func viewDidLoad() {
@@ -65,15 +73,14 @@ final class MembershipViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadFromLocal),
-            name: MembershipOrderDAO.didUpdateNotification,
-            object: nil
+            name: MixinClient.membershipOrdersDidChange,
+            object: session.client
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(reloadMembership),
-            name: LoginManager.accountDidChangeNotification,
-            object: nil,
-        )
+        accountTask = Task { [weak self, client = session.client] in
+            for await account in await client.accountUpdates() {
+                self?.reloadMembership(account)
+            }
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(applicationWillEnterForeground(_:)),
@@ -87,16 +94,14 @@ final class MembershipViewController: UIViewController {
         refreshMembership()
     }
     
-    @objc private func reloadMembership() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let membership = LoginManager.shared.account?.membership, let plan = membership.plan else {
-                return
-            }
-            self.plan = plan
-            expiredAt = membership.expiredAt
-            isInviteSectionVisible = expiredAt > Date()
-            tableView.reloadData()
+    private func reloadMembership(_ account: Account) {
+        guard let membership = account.userMembership, let plan = membership.plan else {
+            return
         }
+        self.plan = plan
+        expiredAt = membership.expiredAt
+        isInviteSectionVisible = expiredAt > Date()
+        tableView.reloadData()
     }
     
     @objc private func applicationWillEnterForeground(_ notification: Notification) {
@@ -104,29 +109,21 @@ final class MembershipViewController: UIViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: nil)
+        CustomerServiceViewController.invoke(session: session, reportingTags: nil)
     }
     
     @objc private func reloadFromLocal() {
-        DispatchQueue.global().async { [limit=maxOrdersCount, weak self] in
-            var orders = MembershipOrderDAO.shared.orders(limit: limit + 1)
-            let hasMoreOrders: Bool
-            if orders.count > limit {
-                hasMoreOrders = true
-                orders.removeLast()
-            } else {
-                hasMoreOrders = false
+        Task {
+            guard var orders = try? await session.client.membershipOrders(limit: maxOrdersCount + 1) else {
+                return
             }
-            DispatchQueue.main.async {
-                guard let self else {
-                    return
-                }
-                let sections = IndexSet([Section.invoices.rawValue])
-                self.orders = orders
-                self.hasMoreOrders = hasMoreOrders
-                UIView.performWithoutAnimation {
-                    self.tableView.reloadSections(sections, with: .none)
-                }
+            hasMoreOrders = orders.count > maxOrdersCount
+            if hasMoreOrders {
+                orders.removeLast()
+            }
+            self.orders = orders
+            UIView.performWithoutAnimation {
+                tableView.reloadSections(IndexSet(integer: Section.invoices.rawValue), with: .none)
             }
         }
     }
@@ -134,8 +131,8 @@ final class MembershipViewController: UIViewController {
     private func refreshMembership() {
         isInviteSectionVisible = expiredAt > Date()
         tableView.reloadData()
-        ConcurrentJobQueue.shared.addJob(job: RefreshAccountJob())
-        ConcurrentJobQueue.shared.addJob(job: ReloadMembershipOrderJob())
+        session.managedTasks.submit(RefreshAccountTask())
+        session.managedTasks.submit(ReloadMembershipOrdersTask())
     }
     
 }
@@ -220,20 +217,20 @@ extension MembershipViewController: UITableViewDelegate {
         switch Section(rawValue: indexPath.section)! {
         case .invite:
             UIApplication.shared.homeNavigationController?.presentReferralPage()
-            BadgeManager.shared.setHasViewed(identifier: .referral)
+            session.badges.markViewed(.referral)
         case .plan:
             break
         case .invoices:
             switch indexPath.row {
             case 0:
-                let allOrders = AllMembershipOrdersViewController(orders: orders)
+                let allOrders = AllMembershipOrdersViewController(session: session, orders: orders)
                 navigationController?.pushViewController(allOrders, animated: true)
             case 1...orders.count:
                 let order = orders[indexPath.row - 1]
-                let viewController = MembershipOrderViewController(order: order)
+                let viewController = MembershipOrderViewController(session: session, order: order)
                 navigationController?.pushViewController(viewController, animated: true)
             default:
-                let allOrders = AllMembershipOrdersViewController(orders: orders)
+                let allOrders = AllMembershipOrdersViewController(session: session, orders: orders)
                 navigationController?.pushViewController(allOrders, animated: true)
             }
         }
@@ -250,7 +247,7 @@ extension MembershipViewController: MembershipCell.Delegate {
             case .card:
                 self?.presentPlans()
             case .crypto:
-                _ = UrlWindow.checkUrl(url: .renewSafePlan)
+                self?.session.urlRouter.open(.renewSafePlan, from: .other)
             }
         }
         present(selector, animated: true)
@@ -262,7 +259,7 @@ extension MembershipViewController: MembershipCell.Delegate {
     
     private func presentPlans() {
         let plan = SafeMembership.Plan(userMembershipPlan: plan)
-        let plans = MembershipPlansViewController(selectedPlan: plan)
+        let plans = MembershipPlansViewController(session: session, selectedPlan: plan)
         present(plans, animated: true)
     }
     

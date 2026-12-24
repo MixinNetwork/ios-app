@@ -1,7 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class PrivacySettingViewController: SettingsTableViewController {
+    
+    private let session: SignedInSession
     
     private let dataSource = SettingsDataSource(sections: [
         SettingsSection(footer: R.string.localizable.setting_privacy_tip(), rows: [
@@ -18,6 +20,15 @@ final class PrivacySettingViewController: SettingsTableViewController {
         SettingsRow(title: R.string.localizable.screen_lock(), subtitle: screenLockTimeoutInterval, accessory: .disclosure)
     ])
     
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
@@ -31,38 +42,27 @@ final class PrivacySettingViewController: SettingsTableViewController {
         dataSource.tableViewDelegate = self
         dataSource.tableView = tableView
         NotificationCenter.default.addObserver(self,
-                                               selector: #selector(updateBlockedUserCell),
-                                               name: UserDAO.usersDidChangeNotification,
-                                               object: nil)
-        updateBlockedUserCell()
-        NotificationCenter.default.addObserver(self,
                                                selector: #selector(updateScreenLockRow),
                                                name: ScreenLockSettingViewController.screenLockTimeoutDidUpdateNotification,
                                                object: nil)
     }
     
-}
-
-extension PrivacySettingViewController {
-    
-    @objc func updateBlockedUserCell() {
-        DispatchQueue.global().async {
-            let blocked = UserDAO.shared.getBlockUsers()
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else {
-                    return
-                }
-                let indexPath = IndexPath(row: 0, section: 0)
-                let row = self.dataSource.row(at: indexPath)
-                let subtitle = if blocked.count == 0 {
-                    R.string.localizable.none()
-                } else if blocked.count == 1 {
-                    R.string.localizable.contact_count(1)
-                } else {
-                    R.string.localizable.contact_count_count(blocked.count)
-                }
-                row.subtitle = .text(subtitle)
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        Task {
+            guard let blocked = try? await session.client.users.fetchBlockedUsers() else {
+                return
             }
+            let row = dataSource.row(at: IndexPath(row: 0, section: 0))
+            let subtitle = switch blocked.count {
+            case 0:
+                R.string.localizable.none()
+            case 1:
+                R.string.localizable.contact_count(1)
+            default:
+                R.string.localizable.contact_count_count(blocked.count)
+            }
+            row.subtitle = .text(subtitle)
         }
     }
     
@@ -73,8 +73,8 @@ extension PrivacySettingViewController {
     }
     
     private var screenLockTimeoutInterval: String {
-        if AppGroupUserDefaults.User.lockScreenWithBiometricAuthentication {
-            let timeInterval = AppGroupUserDefaults.User.lockScreenTimeoutInterval
+        if session.client.userDefaults.user[.lockScreenWithBiometricAuthentication] {
+            let timeInterval = session.client.userDefaults.user[.lockScreenTimeoutInterval]
             return ScreenLockTimeFormatter.string(from: timeInterval)
         } else {
             return R.string.localizable.off();
@@ -87,24 +87,23 @@ extension PrivacySettingViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let vc: UIViewController
-        switch indexPath.section {
-        case 0:
-            if indexPath.row == 0 {
-                vc = BlockedUsersViewController.instance()
-            } else {
-                vc = ConversationSettingViewController()
+        let client = session.client
+        Task {
+            let vc: UIViewController
+            switch (indexPath.section, indexPath.row) {
+            case (0, 0):
+                vc = BlockedUsersViewController.instance(session: session)
+            case (0, _):
+                vc = ConversationSettingViewController(client: client, account: await client.account)
+            case (1, 0):
+                vc = PhoneNumberSettingViewController(client: client, account: await client.account)
+            case (1, _):
+                vc = PhoneContactsSettingViewController(client: client)
+            default:
+                vc = ScreenLockSettingViewController(client: client)
             }
-        case 1:
-            if indexPath.row == 0 {
-                vc = PhoneNumberSettingViewController()
-            } else {
-                vc = PhoneContactsSettingViewController()
-            }
-        default:
-            vc = ScreenLockSettingViewController()
+            navigationController?.pushViewController(vc, animated: true)
         }
-        navigationController?.pushViewController(vc, animated: true)
     }
     
 }

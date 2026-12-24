@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class MarketDisplaySettingsViewController: PopupSelectorViewController {
     
@@ -8,10 +9,16 @@ final class MarketDisplaySettingsViewController: PopupSelectorViewController {
         case priceChange
     }
     
+    private let client: MixinClient
     private let rows: [Row]
     private let reportingTags: [String: String]
     
-    init(rows: [Row], reportingTags: [String: String]) {
+    init(
+        client: MixinClient,
+        rows: [Row],
+        reportingTags: [String: String],
+    ) {
+        self.client = client
         self.rows = rows
         self.reportingTags = reportingTags
         super.init()
@@ -42,7 +49,7 @@ final class MarketDisplaySettingsViewController: PopupSelectorViewController {
     }
     
     private func setQuoteColor(_ appearance: MarketColorAppearance) {
-        AppGroupUserDefaults.User.marketColorAppearance = appearance
+        client.userDefaults.user.marketColorAppearance = appearance
         if let row = rows.firstIndex(of: .quoteColor) {
             let indexPath = IndexPath(row: row, section: 0)
             tableView.reloadRows(at: [indexPath], with: .none)
@@ -55,11 +62,11 @@ final class MarketDisplaySettingsViewController: PopupSelectorViewController {
         case .redUpGreenDown:
             "red_up_green_down"
         }
-        reporter.report(event: .marketsQuoteColorSwitch, tags: tags)
+        EventReporting.report(event: .marketsQuoteColorSwitch, tags: tags)
     }
     
     private func setPriceChange(period: MarketChangePeriod) {
-        AppGroupUserDefaults.User.cryptoMarketChangePeriod = period
+        client.userDefaults.user.cryptoMarketChangePeriod = period
         if let row = rows.firstIndex(of: .priceChange) {
             let indexPath = IndexPath(row: row, section: 0)
             tableView.reloadRows(at: [indexPath], with: .none)
@@ -72,7 +79,7 @@ final class MarketDisplaySettingsViewController: PopupSelectorViewController {
         case .sevenDays:
             "7d"
         }
-        reporter.report(event: .marketsPriceChangePeriodSwitch, tags: tags)
+        EventReporting.report(event: .marketsPriceChangePeriodSwitch, tags: tags)
     }
     
 }
@@ -87,7 +94,7 @@ extension MarketDisplaySettingsViewController: UITableViewDataSource {
         let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.market_display_setting, for: indexPath)!
         switch rows[indexPath.row] {
         case .quoteColor:
-            let selected = AppGroupUserDefaults.User.marketColorAppearance
+            let selected = client.userDefaults.user.marketColorAppearance
             cell.titleLabel.text = R.string.localizable.quote_color()
             cell.subtitleLabel.text = selected.description
             cell.actionButton.menu = UIMenu(children: MarketColorAppearance.allCases.map { appearance in
@@ -99,7 +106,7 @@ extension MarketDisplaySettingsViewController: UITableViewDataSource {
                 )
             })
         case .priceChange:
-            let selected = AppGroupUserDefaults.User.cryptoMarketChangePeriod
+            let selected = client.userDefaults.user.cryptoMarketChangePeriod
             cell.titleLabel.text = R.string.localizable.example_price_change()
             cell.subtitleLabel.text = switch selected {
             case .twentyFourHours:

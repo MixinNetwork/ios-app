@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class WithdrawPreviewViewController: WalletIdentifyingAuthenticationPreviewViewController {
     
@@ -15,7 +15,7 @@ final class WithdrawPreviewViewController: WalletIdentifyingAuthenticationPrevie
     ) {
         self.operation = operation
         self.amountDisplay = amountDisplay
-        super.init(wallet: .privacy, warnings: issues.map(\.description))
+        super.init(session: operation.session, wallet: .privacy, warnings: issues.map(\.description))
     }
     
     required init?(coder: NSCoder) {
@@ -35,14 +35,30 @@ final class WithdrawPreviewViewController: WalletIdentifyingAuthenticationPrevie
         tableHeaderView.titleLabel.text = R.string.localizable.confirm_withdrawal()
         tableHeaderView.subtitleTextView.text = R.string.localizable.review_withdrawal_hint()
         
-        let feeFiatMoneyAmount = feeTokenAmount * feeToken.decimalUSDPrice * Decimal(Currency.current.rate)
+        let currency = session.client.fiatCurrency
+        let feeFiatMoneyAmount = feeTokenAmount * feeToken.decimalUSDPrice * currency.decimalRate
         let totalFiatMoneyAmount = withdrawalFiatMoneyAmount + feeFiatMoneyAmount
         
         let withdrawalTokenValue = CurrencyFormatter.localizedString(from: withdrawalTokenAmount, format: .precision, sign: .never, symbol: .custom(withdrawalToken.symbol))
-        let withdrawalFiatMoneyValue = CurrencyFormatter.localizedString(from: operation.withdrawalFiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never, symbol: .currencySymbol)
+        let withdrawalFiatMoneyValue = CurrencyFormatter.localizedString(
+            from: operation.withdrawalFiatMoneyAmount,
+            format: .fiatMoneyPrecision,
+            sign: .never,
+            symbol: .currencySymbol(currency),
+        )
         let feeTokenValue = CurrencyFormatter.localizedString(from: feeTokenAmount, format: .precision, sign: .never, symbol: .custom(feeToken.symbol))
-        let feeFiatMoneyValue = CurrencyFormatter.localizedString(from: feeFiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never, symbol: .currencySymbol)
-        let totalFiatMoneyValue = CurrencyFormatter.localizedString(from: totalFiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never, symbol: .currencySymbol)
+        let feeFiatMoneyValue = CurrencyFormatter.localizedString(
+            from: feeFiatMoneyAmount,
+            format: .fiatMoneyPrecision,
+            sign: .never,
+            symbol: .currencySymbol(currency),
+        )
+        let totalFiatMoneyValue = CurrencyFormatter.localizedString(
+            from: totalFiatMoneyAmount,
+            format: .fiatMoneyPrecision,
+            sign: .never,
+            symbol: .currencySymbol(currency),
+        )
         
         var rows: [Row] = [
             .amount(caption: .amount, token: withdrawalTokenValue, fiatMoney: withdrawalFiatMoneyValue, display: amountDisplay, boldPrimaryAmount: true),
@@ -54,7 +70,7 @@ final class WithdrawPreviewViewController: WalletIdentifyingAuthenticationPrevie
                 wallet: .safe(wallet),
                 threshold: nil
             ))
-        case .addressBook, .wallet, .contact, .none:
+        case .addressBook, .wallet, .walletWithoutSecret, .contact, .none:
             rows.append(.address(
                 caption: .receiver,
                 address: operation.address.fullRepresentation,
@@ -89,7 +105,7 @@ final class WithdrawPreviewViewController: WalletIdentifyingAuthenticationPrevie
         }
         rows.append(.info(caption: .network, content: withdrawalToken.depositNetworkName ?? "", action: nil))
         reloadData(with: rows)
-        reporter.report(event: .sendPreview)
+        EventReporting.report(event: .sendPreview)
     }
     
     override func tableView(_ tableView: UITableView, didSelectRow row: Row) {
@@ -111,49 +127,44 @@ final class WithdrawPreviewViewController: WalletIdentifyingAuthenticationPrevie
         Task {
             do {
                 try await operation.start(pin: pin)
-                await MainActor.run {
-                    reporter.report(
-                        event: .sendEnd,
-                        tags: [
-                            "wallet": "main",
-                            "destination": "withdrawal",
-                            "asset_symbol": operation.withdrawalToken.symbol,
-                            "asset_level": Reporter.assetLevel(decimalUSDPrice: operation.withdrawalToken.decimalUSDPrice, decimalAmount: operation.withdrawalTokenAmount)
-                        ]
-                    )
-                    
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .success)
-                    layoutTableHeaderView(title: R.string.localizable.withdrawal_request_sent(),
-                                          subtitle: R.string.localizable.withdrawal_sent_description())
-                    tableView.setContentOffset(.zero, animated: true)
-                    loadFinishedTrayView()
-                    manipulateNavigationStackIfNeeded()
-                }
+                EventReporting.report(
+                    event: .sendEnd,
+                    tags: [
+                        "wallet": "main",
+                        "destination": "withdrawal",
+                        "asset_symbol": operation.withdrawalToken.symbol,
+                        "asset_level": EventReporting.assetLevel(decimalUSDPrice: operation.withdrawalToken.decimalUSDPrice, decimalAmount: operation.withdrawalTokenAmount)
+                    ]
+                )
+                
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .success)
+                layoutTableHeaderView(title: R.string.localizable.withdrawal_request_sent(),
+                                      subtitle: R.string.localizable.withdrawal_sent_description())
+                tableView.setContentOffset(.zero, animated: true)
+                loadFinishedTrayView()
+                manipulateNavigationStackIfNeeded()
             } catch {
-                let errorDescription = if let error = error as? MixinAPIError, PINVerificationFailureHandler.canHandle(error: error) {
-                    await PINVerificationFailureHandler.handle(error: error)
-                } else {
-                    error.localizedDescription
-                }
-                await MainActor.run {
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .failure)
-                    layoutTableHeaderView(title: R.string.localizable.withdrawal_failed(),
-                                          subtitle: errorDescription,
-                                          style: .destructive)
-                    tableView.setContentOffset(.zero, animated: true)
-                    switch error {
-                    case MixinAPIResponseError.malformedPin, MixinAPIResponseError.incorrectPin, TIPNode.Error.response(.incorrectPIN), TIPNode.Error.response(.internalServer):
-                        loadDoubleButtonTrayView(leftTitle: R.string.localizable.cancel(),
-                                                 leftAction: #selector(close(_:)),
-                                                 rightTitle: R.string.localizable.retry(),
-                                                 rightAction: #selector(confirm(_:)),
-                                                 animation: .vertical)
-                    default:
-                        loadSingleButtonTrayView(title: R.string.localizable.got_it(),
-                                                 action: #selector(close(_:)))
-                    }
+                let errorDescription = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .failure)
+                layoutTableHeaderView(title: R.string.localizable.withdrawal_failed(),
+                                      subtitle: errorDescription,
+                                      style: .destructive)
+                tableView.setContentOffset(.zero, animated: true)
+                switch error {
+                case HTTPClient.HTTPClientError.response(.malformedPin),
+                     HTTPClient.HTTPClientError.response(.incorrectPIN),
+                     TIPNode.Error.response(.incorrectPIN),
+                     TIPNode.Error.response(.internalServer):
+                    loadDoubleButtonTrayView(leftTitle: R.string.localizable.cancel(),
+                                             leftAction: #selector(close(_:)),
+                                             rightTitle: R.string.localizable.retry(),
+                                             rightAction: #selector(confirm(_:)),
+                                             animation: .vertical)
+                default:
+                    loadSingleButtonTrayView(title: R.string.localizable.got_it(),
+                                             action: #selector(close(_:)))
                 }
             }
         }

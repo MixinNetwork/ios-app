@@ -45,13 +45,15 @@ class Web3Transaction: Codable, Identifiable, @unchecked Sendable {
     let sponsorFeeAssetID: String?
     let sponsorFeeAmount: String?
     
-    lazy var compactHash = TextTruncation.truncateMiddle(
-        string: transactionHash,
-        prefixCount: 8,
-        suffixCount: 6
-    )
+    var compactHash: String {
+        TextTruncation.truncateMiddle(
+            string: transactionHash,
+            prefixCount: 8,
+            suffixCount: 6
+        )
+    }
     
-    lazy var transferAssetID: String? = {
+    var transferAssetID: String? {
         switch transactionType.knownCase {
         case .transferIn:
             receiveAssetID
@@ -60,10 +62,10 @@ class Web3Transaction: Codable, Identifiable, @unchecked Sendable {
         default:
             nil
         }
-    }()
+    }
     
     // A simple transfer is a basic transaction of type `transfer_in` or `transfer_out`, involving exactly one asset change.
-    lazy var simpleTransfer: SimpleTransfer? = {
+    var simpleTransfer: SimpleTransfer? {
         switch transactionType.knownCase {
         case .transferIn:
             if let senders, senders.count == 1, let sender = senders.first {
@@ -80,9 +82,9 @@ class Web3Transaction: Codable, Identifiable, @unchecked Sendable {
         default:
             nil
         }
-    }()
+    }
     
-    lazy var assetChanges: [AssetChange] = {
+    var assetChanges: [AssetChange] {
         let sendings: [AssetChange] = senders?.compactMap { sender in
             if let amount = Decimal(string: sender.amount, locale: .enUSPOSIX) {
                 AssetChange(
@@ -111,9 +113,9 @@ class Web3Transaction: Codable, Identifiable, @unchecked Sendable {
         case .swap, .approval, .unknown, .none:
             sendings + receivings
         }
-    }()
+    }
     
-    lazy var transactionAtDate: Date? = DateFormatter.iso8601Full.date(from: transactionAt)
+    var transactionAtDate: Date? { DateFormatter.iso8601Full.date(from: transactionAt) }
     
     var allAssetIDs: Set<String> {
         let senderIDs = senders?.map(\.assetID) ?? []
@@ -265,12 +267,14 @@ extension Web3Transaction {
         let to: String
         let approvalType: UnknownableEnum<ApprovalType>
         
-        lazy var decimalAmount = Decimal(string: amount, locale: .enUSPOSIX) ?? 0
-        lazy var localizedAmount = CurrencyFormatter.localizedString(
-            from: decimalAmount,
-            format: .precision,
-            sign: .never
-        )
+        var decimalAmount: Decimal { Decimal(string: amount, locale: .enUSPOSIX) ?? 0 }
+        var localizedAmount: String {
+            CurrencyFormatter.localizedString(
+                from: decimalAmount,
+                format: .precision,
+                sign: .never
+            )
+        }
         
         init(assetID: String, amount: String, to: String, approvalType: ApprovalType) {
             self.assetID = assetID

@@ -1,20 +1,21 @@
+import MixinFoundation
 import UIKit
-import MixinServices
+import MessagingEngine
 
 class CallMessageViewModel: IconPrefixedTextMessageViewModel {
     
     override var rawContent: String {
-        let isRemote = message.userId != myUserId
+        let isRemote = message.userId != client?.userID
         switch message.category {
-        case MessageCategory.WEBRTC_AUDIO_CANCEL.rawValue:
+        case MessageCategory.webRTCAudioCancel.rawValue:
             return isRemote ? R.string.localizable.canceled_by_caller() : R.string.localizable.canceled()
-        case MessageCategory.WEBRTC_AUDIO_DECLINE.rawValue:
+        case MessageCategory.webRTCAudioDecline.rawValue:
             return isRemote ? R.string.localizable.declined() : R.string.localizable.call_declined()
-        case MessageCategory.WEBRTC_AUDIO_BUSY.rawValue:
+        case MessageCategory.webRTCAudioBusy.rawValue:
             return isRemote ? R.string.localizable.line_busy() : R.string.localizable.line_busy_remote()
-        case MessageCategory.WEBRTC_AUDIO_FAILED.rawValue:
+        case MessageCategory.webRTCAudioFailed.rawValue:
             return R.string.localizable.call_failed()
-        case MessageCategory.WEBRTC_AUDIO_END.rawValue:
+        case MessageCategory.webRTCAudioEnd.rawValue:
             let mediaDuration = Double(message.mediaDuration ?? 0) / millisecondsPerSecond
             let duration = CallDurationFormatter.string(from: mediaDuration) ?? "0"
             return R.string.localizable.chat_call_duration(duration)

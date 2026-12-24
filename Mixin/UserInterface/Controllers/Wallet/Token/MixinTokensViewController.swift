@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class MixinTokensViewController: TokensViewController {
     
@@ -36,10 +37,11 @@ final class MixinTokensViewController: TokensViewController {
         collectionView.delegate = self
         
         overviewActionHandler = PrivacyWalletOverviewActionHandler(
+            session: self.session,
             tradeSource: .tokenList,
             responder: self
         )
-        let pendingDepositObserver = PrivacyWalletPendingDepositObserver(delegationQueue: .main)
+        let pendingDepositObserver = PrivacyWalletPendingDepositObserver(client: session.client)
         pendingDepositObserver.delegate = self
         pendingDepositObserver.reloadPendingDeposits()
         self.pendingDepositObserver = pendingDepositObserver
@@ -48,19 +50,19 @@ final class MixinTokensViewController: TokensViewController {
         notificationCenter.addObserver(
             self,
             selector: #selector(reloadData),
-            name: TokenDAO.tokensDidChangeNotification,
+            name: UserStore.Tokens.didChangeNotification,
             object: nil
         )
         notificationCenter.addObserver(
             self,
             selector: #selector(reloadData),
-            name: ChainDAO.chainsDidChangeNotification,
+            name: UserStore.Chains.didChangeNotification,
             object: nil
         )
         notificationCenter.addObserver(
             self,
             selector: #selector(reloadData),
-            name: TokenExtraDAO.tokenVisibilityDidChangeNotification,
+            name: UserStore.Tokens.visibilityDidChangeNotification,
             object: nil
         )
         notificationCenter.addObserver(
@@ -78,32 +80,31 @@ final class MixinTokensViewController: TokensViewController {
     }
     
     @objc private func reloadData() {
-        DispatchQueue.global().async { [weak self] in
-            let tokensValue = TokenDAO.shared.usdBalanceSum(includesHiddenTokens: false)
-            let btcPrice = TokenDAO.shared.usdPrice(assetID: AssetID.btc)
-            let overview = WalletOverview(
-                tokensValue: tokensValue,
-                perpsValue: 0,
-                cashValue: 0,
-                earnValue: 0,
-                btcPrice: btcPrice
-            )
-            let tokens = TokenDAO.shared.notHiddenTokens(
-                includesZeroBalanceItems: true,
-                limit: nil
-            )
-            let products = PropertiesDAO.shared.jsonObject(
-                forKey: .earnProducts,
-                type: [EarnProduct].self
-            ) ?? []
-            let earningAvailableAssetIDs = Set(products.map(\.assetID))
-            var sections: [Section] = [.overview]
-            if tokens.isEmpty {
-                sections.append(.emptyIndicator)
-            } else {
-                sections.append(.tokens)
-            }
-            DispatchQueue.main.async {
+        Task { [weak self, session] in
+            do {
+                let tokensValue = try await session.client.visibleUSDBalance()
+                let btcPrice = try await session.client.usdPrice(assetID: AssetID.btc)
+                let overview = WalletOverview(
+                    currency: session.client.fiatCurrency,
+                    tokensValue: tokensValue,
+                    perpsValue: 0,
+                    cashValue: 0,
+                    earnValue: 0,
+                    btcPrice: btcPrice
+                )
+                let tokens = try await session.client.tokenItems(
+                    hidden: false,
+                    includesZeroBalanceItems: true,
+                    limit: nil
+                )
+                let products: [EarnProduct] = try await session.client.properties.jsonObject(forKey: .earnProducts) ?? []
+                let earningAvailableAssetIDs = Set(products.map(\.assetID))
+                var sections: [Section] = [.overview]
+                if tokens.isEmpty {
+                    sections.append(.emptyIndicator)
+                } else {
+                    sections.append(.tokens)
+                }
                 guard let self else {
                     return
                 }
@@ -112,26 +113,28 @@ final class MixinTokensViewController: TokensViewController {
                 self.tokens = tokens
                 self.earningAvailableAssetIDs = earningAvailableAssetIDs
                 self.collectionView.reloadData()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "MixinTokensViewController")
             }
         }
     }
     
     @objc private func presentSearch(_ sender: Any) {
-        let modelController = PrivacyWalletSearchModelController()
+        let modelController = PrivacyWalletSearchModelController(session: session)
         modelController.delegate = self
-        let search = WalletSearchViewController(modelController: modelController)
+        let search = WalletSearchViewController(session: session, modelController: modelController)
         navigationController?.pushViewController(search, animated: true)
     }
     
     @objc private func presentMoreMenu(_ sender: Any) {
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: R.string.localizable.all_transactions(), style: .default, handler: { (_) in
-            let history = MixinTransactionHistoryViewController(type: nil)
+            let history = MixinTransactionHistoryViewController(session: self.session, type: nil)
             self.navigationController?.pushViewController(history, animated: true)
-            reporter.report(event: .allTransactions, tags: ["source": "token_list"])
+            EventReporting.report(event: .allTransactions, tags: ["source": "token_list"])
         }))
         sheet.addAction(UIAlertAction(title: R.string.localizable.hidden_assets(), style: .default, handler: { (_) in
-            self.navigationController?.pushViewController(HiddenMixinTokensViewController(), animated: true)
+            self.navigationController?.pushViewController(HiddenMixinTokensViewController(session: self.session), animated: true)
         }))
         if #available(iOS 26.0, *), let source = sender as? UIBarButtonItem {
             sheet.popoverPresentationController?.sourceItem = source
@@ -165,7 +168,7 @@ extension MixinTokensViewController: UICollectionViewDataSource {
         case .overview:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.wallet_overview, for: indexPath)!
             cell.load(overview: overview)
-            cell.load(action: .general)
+            cell.load(action: .general, badges: session.badges)
             cell.load(tray: overviewTray)
             cell.delegate = overviewActionHandler
             return cell
@@ -173,7 +176,7 @@ extension MixinTokensViewController: UICollectionViewDataSource {
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.token, for: indexPath)!
             if let token = tokens?[indexPath.item] {
                 let availableForEarning = earningAvailableAssetIDs.contains(token.assetID)
-                cell.load(token: token, availableForEarning: availableForEarning)
+                cell.load(token: token, availableForEarning: availableForEarning, currency: session.client.fiatCurrency)
             }
             return cell
         case .emptyIndicator:
@@ -193,9 +196,9 @@ extension MixinTokensViewController: UICollectionViewDelegate {
             guard let token = tokens?[indexPath.item] else {
                 return
             }
-            let viewController = MixinTokenViewController(token: token)
+            let viewController = MixinTokenViewController(session: session, token: token)
             navigationController?.pushViewController(viewController, animated: true)
-            reporter.report(event: .assetDetail, tags: ["wallet": "main", "source": "token_list"])
+            EventReporting.report(event: .assetDetail, tags: ["wallet": "main", "source": "token_list"])
         }
     }
     
@@ -232,12 +235,16 @@ extension MixinTokensViewController: PrivacyWalletSearchModelController.Delegate
         guard token.isDisplayable else {
             return
         }
-        let controller = MixinTokenViewController(token: token)
+        let controller = MixinTokenViewController(session: session, token: token)
         navigationController?.pushViewController(controller, animated: true)
-        DispatchQueue.global().async {
-            TokenDAO.shared.save(assets: [token])
+        Task { [session] in
+            do {
+                try await session.client.tokens.save(token.token)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "MixinTokensViewController")
+            }
         }
-        reporter.report(event: .assetDetail, tags: ["wallet": "main", "source": "wallet_search"])
+        EventReporting.report(event: .assetDetail, tags: ["wallet": "main", "source": "wallet_search"])
     }
     
 }

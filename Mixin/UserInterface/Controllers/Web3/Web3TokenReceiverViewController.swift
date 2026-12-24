@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class Web3TokenReceiverViewController: TokenReceiverViewController {
     
@@ -12,9 +12,9 @@ final class Web3TokenReceiverViewController: TokenReceiverViewController {
     private let payment: Web3SendingTokenPayment
     private let receivers: [Receiver] = [.addressBook, .contact, .myWallets]
     
-    init(payment: Web3SendingTokenPayment) {
+    init(session: SignedInSession, payment: Web3SendingTokenPayment) {
         self.payment = payment
-        super.init(nibName: nil, bundle: nil)
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -38,6 +38,7 @@ final class Web3TokenReceiverViewController: TokenReceiverViewController {
     
     override func continueAction(inputAddress: String) {
         Web3AddressValidator.validate(
+            session: session,
             string: inputAddress,
             payment: payment
         ) { [weak self] result in
@@ -52,10 +53,11 @@ final class Web3TokenReceiverViewController: TokenReceiverViewController {
                     toAddress: address,
                     toAddressLabel: label
                 )
-                let input = Web3TransferInputAmountViewController(payment: addressPayment)
+                let input = Web3TransferInputAmountViewController(session: session, payment: addressPayment)
                 self.navigationController?.pushViewController(input, animated: true)
             case let .insufficientBalance(transferring, fee, address, label):
                 let insufficient = InsufficientBalanceViewController(
+                    session: session,
                     intent: .commonWalletTransfer(
                         wallet: payment.wallet,
                         transferring: transferring,
@@ -66,6 +68,7 @@ final class Web3TokenReceiverViewController: TokenReceiverViewController {
                 self.present(insufficient, animated: true)
             case let .transfer(operation, label):
                 let transfer = Web3TransferPreviewViewController(
+                    session: session,
                     operation: operation,
                     proposer: .user(toAddressLabel: label)
                 )
@@ -117,37 +120,39 @@ extension Web3TokenReceiverViewController: UITableViewDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         switch receivers[indexPath.row] {
         case .addressBook:
-            reporter.report(event: .sendRecipient, tags: ["type": "address_book"])
+            EventReporting.report(event: .sendRecipient, tags: ["type": "address_book"])
             let token = payment.token
-            let book = AddressBookViewController(intent: .pickUp(token: token, onSelect: { [payment] (address) in
+            let book = AddressBookViewController(session: session, intent: .pickUp(token: token, onSelect: { [payment] (address) in
                 self.dismiss(animated: true) {
                     let payment = Web3SendingTokenToAddressPayment(
                         payment: payment,
                         toAddress: address.destination,
                         toAddressLabel: .addressBook(address.label)
                     )
-                    let inputAmount = Web3TransferInputAmountViewController(payment: payment)
+                    let inputAmount = Web3TransferInputAmountViewController(session: self.session, payment: payment)
                     self.navigationController?.pushViewController(inputAmount, animated: true)
                 }
             }))
             present(book, animated: true)
         case .contact:
-            reporter.report(event: .sendRecipient, tags: ["type": "contact"])
-            let selector = TransferReceiverViewController()
+            EventReporting.report(event: .sendRecipient, tags: ["type": "contact"])
+            let selector = TransferReceiverViewController(client: session.client)
             selector.onSelect = { [payment] user in
                 self.dismiss(animated: true) {
                     let loader = LoadContactCommonWalletAddressViewController(
+                        session: self.session,
                         payment: payment,
                         user: user,
-                        chainID: payment.chain.chainID
+                        chainID: payment.chain.chainID,
                     )
                     self.navigationController?.pushViewController(loader, animated: true)
                 }
             }
             present(selector, animated: true)
         case .myWallets:
-            reporter.report(event: .sendRecipient, tags: ["type": "wallet"])
+            EventReporting.report(event: .sendRecipient, tags: ["type": "wallet"])
             let selector = WalletSelectorViewController(
+                session: session,
                 intent: .pickReceiver,
                 excluding: .common(payment.wallet),
                 supportingChainWith: payment.token.chainID
@@ -187,17 +192,15 @@ extension Web3TokenReceiverViewController {
     private func sendToPrivacyWallet() {
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        Task { [payment, weak self] in
+        Task { [session, payment, weak self] in
             do {
                 let chainID = payment.chain.chainID
-                let entries = try await SafeAPI.depositEntries(
+                let entries = try await session.client.http.depositEntries(
                     assetID: payment.token.assetID,
-                    chainID: chainID
+                    chainID: chainID,
+                    amount: nil,
                 )
-                DepositEntryDAO.shared.replace(
-                    entries: entries,
-                    forChainWith: payment.token.chainID
-                )
+                try await session.client.replaceDepositEntries(entries, chainID: chainID)
                 if let entry = entries.first(where: { $0.chainID == chainID && $0.isPrimary }) {
                     let payment = Web3SendingTokenToAddressPayment(
                         payment: payment,
@@ -209,7 +212,7 @@ extension Web3TokenReceiverViewController {
                             return
                         }
                         hud.hide()
-                        let input = Web3TransferInputAmountViewController(payment: payment)
+                        let input = Web3TransferInputAmountViewController(session: session, payment: payment)
                         self.navigationController?.pushViewController(input, animated: true)
                     }
                 } else {
@@ -225,20 +228,22 @@ extension Web3TokenReceiverViewController {
     }
     
     private func send(to wallet: Web3Wallet) {
-        let address = Web3AddressDAO.shared.address(
-            walletID: wallet.walletID,
-            chainID: payment.chain.chainID
-        )
-        guard let destination = address?.destination else {
-            return
+        Task {
+            let address = try await session.web3Store.addresses.address(
+                walletID: wallet.walletID,
+                chainID: payment.chain.chainID
+            )
+            guard let destination = address?.destination else {
+                return
+            }
+            let payment = Web3SendingTokenToAddressPayment(
+                payment: payment,
+                toAddress: destination,
+                toAddressLabel: try await .receivingWallet(wallet, client: session.client)
+            )
+            let input = Web3TransferInputAmountViewController(session: session, payment: payment)
+            navigationController?.pushViewController(input, animated: true)
         }
-        let payment = Web3SendingTokenToAddressPayment(
-            payment: payment,
-            toAddress: destination,
-            toAddressLabel: .wallet(.common(wallet))
-        )
-        let input = Web3TransferInputAmountViewController(payment: payment)
-        navigationController?.pushViewController(input, animated: true)
     }
     
     private func send(to wallet: SafeWallet) {
@@ -247,7 +252,7 @@ extension Web3TokenReceiverViewController {
             toAddress: wallet.address,
             toAddressLabel: .wallet(.safe(wallet))
         )
-        let input = Web3TransferInputAmountViewController(payment: payment)
+        let input = Web3TransferInputAmountViewController(session: session, payment: payment)
         navigationController?.pushViewController(input, animated: true)
     }
     

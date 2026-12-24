@@ -1,9 +1,10 @@
 import UIKit
+import MixinClient
 import OrderedCollections
-import Alamofire
-import MixinServices
 
 final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewController<Web3TokenItem> {
+    
+    let session: SignedInSession
     
     var onSelected: ((Web3TokenItem) -> Void)?
     
@@ -12,13 +13,15 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
     private let intent: TokenSelectorIntent
     private let displayZeroBalanceItems: Bool
     
-    private weak var searchRequest: Request?
+    private var searchRequest: Task<Void, Never>?
     
     init(
+        session: SignedInSession,
         wallet: Web3Wallet,
         supportedChainIDs: Set<String>,
         intent: TokenSelectorIntent,
     ) {
+        self.session = session
         self.wallet = wallet
         self.supportedChainIDs = supportedChainIDs
         self.intent = intent
@@ -48,22 +51,22 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
     override func viewDidLoad() {
         super.viewDidLoad()
         let walletID = wallet.walletID
-        queue.async { [displayZeroBalanceItems] in
-            let tokens = Web3TokenDAO.shared.notHiddenTokens(
-                walletID: walletID,
-                includesZeroBalanceItems: displayZeroBalanceItems,
-                limit: nil,
-            )
-            let chainIDs = Set(tokens.compactMap(\.chainID))
-            let groups = Group.web3Chains(ids: chainIDs)
-            let tokensMap = tokens.reduce(into: [:]) { results, token in
-                results[token.assetID] = token
-            }
-            let recentAssetIDs = PropertiesDAO.shared.jsonObject(forKey: .transferRecentAssetIDs, type: [String].self) ?? []
-            let recentTokens = recentAssetIDs.compactMap { id in
-                tokensMap[id]
-            }
-            DispatchQueue.main.async {
+        Task {
+            do {
+                let tokens = try await session.web3Store.tokens.notHiddenTokens(
+                    walletID: walletID,
+                    includesZeroBalanceItems: displayZeroBalanceItems,
+                    limit: nil,
+                )
+                let chainIDs = Set(tokens.compactMap(\.chainID))
+                let groups = Group.web3Chains(ids: chainIDs)
+                let tokensMap = tokens.reduce(into: [:]) { results, token in
+                    results[token.assetID] = token
+                }
+                let recentAssetIDs: [String] = try await session.client.properties.jsonObject(forKey: .transferRecentAssetIDs) ?? []
+                let recentTokens = recentAssetIDs.compactMap { id in
+                    tokensMap[id]
+                }
                 self.recentTokens = recentTokens
                 self.defaultTokens = tokens
                 self.defaultGroups = groups
@@ -74,19 +77,31 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
                     text: R.string.localizable.dont_have_assets(),
                     photo: R.image.emptyIndicator.ic_hidden_assets()!
                 )
+            } catch {
+                session.client.logs.reportWalletError(error, category: "Web3TokenSelector")
             }
         }
     }
     
     override func saveRecentsToStorage(tokens: any Sequence<Web3TokenItem>) {
-        PropertiesDAO.shared.set(
-            jsonObject: tokens.map(\.assetID),
-            forKey: .transferRecentAssetIDs
-        )
+        let ids = tokens.map(\.assetID)
+        Task { [session] in
+            do {
+                try await session.client.properties.set(jsonObject: ids, forKey: .transferRecentAssetIDs)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "Web3TokenSelector")
+            }
+        }
     }
     
     override func clearRecentsStorage() {
-        PropertiesDAO.shared.removeValue(forKey: .transferRecentAssetIDs)
+        Task { [session] in
+            do {
+                try await session.client.properties.delete(key: .transferRecentAssetIDs)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "Web3TokenSelector")
+            }
+        }
     }
     
     override func prepareForSearch(_ textField: UITextField) {
@@ -97,28 +112,20 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
     
     override func search(keyword: String) {
         let walletID = wallet.walletID
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op, weak self, intent, displayZeroBalanceItems] in
-            guard !op.isCancelled else {
-                return
-            }
-            let comparator = TokenComparator<Web3TokenItem>(keyword: keyword)
-            let localResults = Web3TokenDAO.shared
-                .search(
-                    walletID: walletID,
-                    keyword: keyword,
-                    includesZeroBalanceItems: displayZeroBalanceItems,
-                    limit: nil
-                )
-                .sorted(using: comparator)
-            let chainIDs = Set(localResults.compactMap(\.chainID))
-            let localResultGroups = Group.web3Chains(ids: chainIDs)
-            
-            guard !op.isCancelled else {
-                return
-            }
-            DispatchQueue.main.async {
-                guard let self, self.trimmedKeyword == keyword else {
+        searchRequest?.cancel()
+        searchRequest = Task { [weak self, session, intent, displayZeroBalanceItems] in
+            do {
+                let comparator = TokenComparator<Web3TokenItem>(keyword: keyword)
+                let localResults = try await session.web3Store.tokens.search(
+                        walletID: walletID,
+                        keyword: keyword,
+                        includesZeroBalanceItems: displayZeroBalanceItems,
+                        limit: nil
+                    )
+                    .sorted(using: comparator)
+                let chainIDs = Set(localResults.compactMap(\.chainID))
+                let localResultGroups = Group.web3Chains(ids: chainIDs)
+                guard let self, !Task.isCancelled, self.trimmedKeyword == keyword else {
                     return
                 }
                 self.searchResultsKeyword = keyword
@@ -145,35 +152,22 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
                     self.searchBoxView.isBusy = false
                     return
                 }
-                self.searchRequest = AssetAPI.search(
+                let remote = try await session.client.http.searchWalletTokens(keyword: keyword)
+                try Task.checkCancellation()
+                try await self.reloadSearchResults(
                     keyword: keyword,
-                    queue: self.queue
-                ) { [weak self] result in
-                    switch result {
-                    case .success(let tokens):
-                        self?.reloadSearchResults(
-                            keyword: keyword,
-                            localResults: localResults,
-                            remoteResults: tokens,
-                            comparator: comparator
-                        )
-                    case .failure(.emptyResponse):
-                        self?.reloadSearchResults(
-                            keyword: keyword,
-                            localResults: localResults,
-                            remoteResults: [],
-                            comparator: comparator
-                        )
-                    case .failure(let error):
-                        Logger.general.debug(category: "Web3TokenSelector", message: "\(error)")
-                        DispatchQueue.main.async {
-                            self?.searchBoxView.isBusy = false
-                        }
-                    }
+                    localResults: localResults,
+                    remoteResults: remote,
+                    comparator: comparator,
+                )
+            } catch {
+                guard !Task.isCancelled, self?.trimmedKeyword == keyword else {
+                    return
                 }
+                session.client.logs.reportWalletError(error, category: "Web3TokenSelector")
+                self?.searchBoxView.isBusy = false
             }
         }
-        operationQueue.addOperation(op)
     }
     
     override func tokens(from allTokens: [Web3TokenItem], filteredBy group: Group) -> [Web3TokenItem] {
@@ -221,21 +215,22 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
         localResults: [Web3TokenItem],
         remoteResults: [MixinToken],
         comparator: TokenComparator<Web3TokenItem>,
-    ) {
-        assert(!Thread.isMainThread)
+    ) async throws {
         let mixedSearchResults: (items: [Web3TokenItem], groups: OrderedSet<Group>)?
         if remoteResults.isEmpty {
             mixedSearchResults = nil
         } else {
             let walletID = wallet.walletID
-            let supportedChains = Web3ChainDAO.shared.chains(chainIDs: supportedChainIDs)
-            var allItems: [String: Web3TokenItem] = remoteResults.reduce(into: [:]) { result, token in
+            let supportedChains = try await session.web3Store.chains.chains(chainIDs: Array(supportedChainIDs))
+            var allItems: [String: Web3TokenItem] = [:]
+            for token in remoteResults {
+                try Task.checkCancellation()
                 guard let chain = supportedChains[token.chainID] else {
-                    return
+                    continue
                 }
                 let assetID = token.assetID
-                let amount = Web3TokenDAO.shared.amount(walletID: walletID, assetID: assetID)
-                let level = Web3TokenDAO.shared.level(walletID: walletID, assetID: assetID)
+                let amount = try await session.web3Store.tokens.amount(walletID: walletID, assetID: assetID)
+                let level = try await session.web3Store.tokens.level(walletID: walletID, assetID: assetID)
                 let web3Token = Web3Token(
                     walletID: walletID,
                     assetID: assetID,
@@ -251,8 +246,8 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
                     usdChange: token.usdChange,
                     level: level ?? Web3Reputation.Level.verified.rawValue,
                 )
-                let isHidden = Web3TokenExtraDAO.shared.isHidden(walletID: walletID, assetID: assetID)
-                result[assetID] = Web3TokenItem(token: web3Token, hidden: isHidden, chain: chain)
+                let isHidden = try await session.web3Store.tokens.isHidden(walletID: walletID, assetID: assetID)
+                allItems[assetID] = Web3TokenItem(token: web3Token, hidden: isHidden, chain: chain)
             }
             for item in localResults where allItems[item.assetID] == nil {
                 allItems[item.assetID] = item
@@ -262,31 +257,30 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
             let groups = Group.web3Chains(ids: chainIDs)
             mixedSearchResults = (sortedAllItems, groups)
         }
-        DispatchQueue.main.async {
-            guard self.trimmedKeyword == keyword else {
-                return
-            }
-            if let mixedSearchResults {
-                self.searchResultsKeyword = keyword
-                self.searchResults = mixedSearchResults.items
-                self.searchResultGroups = mixedSearchResults.groups
-                if let group = self.selectedGroup, mixedSearchResults.groups.contains(group) {
-                    self.tokensForSelectedGroup = self.tokens(from: mixedSearchResults.items, filteredBy: group)
-                } else {
-                    self.selectedGroup = nil
-                    self.tokensForSelectedGroup = nil
-                }
-                self.collectionView.reloadData()
-                self.reloadGroupSelection()
-                self.reloadTokenSelection()
-            }
-            self.collectionView.checkEmpty(
-                dataCount: self.searchResults?.count ?? 0,
-                text: R.string.localizable.no_results(),
-                photo: R.image.emptyIndicator.ic_search_result()!
-            )
-            self.searchBoxView.isBusy = false
+        try Task.checkCancellation()
+        guard self.trimmedKeyword == keyword else {
+            return
         }
+        if let mixedSearchResults {
+            self.searchResultsKeyword = keyword
+            self.searchResults = mixedSearchResults.items
+            self.searchResultGroups = mixedSearchResults.groups
+            if let group = self.selectedGroup, mixedSearchResults.groups.contains(group) {
+                self.tokensForSelectedGroup = self.tokens(from: mixedSearchResults.items, filteredBy: group)
+            } else {
+                self.selectedGroup = nil
+                self.tokensForSelectedGroup = nil
+            }
+            self.collectionView.reloadData()
+            self.reloadGroupSelection()
+            self.reloadTokenSelection()
+        }
+        self.collectionView.checkEmpty(
+            dataCount: self.searchResults?.count ?? 0,
+            text: R.string.localizable.no_results(),
+            photo: R.image.emptyIndicator.ic_search_result()!
+        )
+        self.searchBoxView.isBusy = false
     }
     
 }

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class NewChatViewController: UIViewController {
     
@@ -15,21 +15,29 @@ final class NewChatViewController: UIViewController {
     private var contacts: [[UserItem]] = []
     private var searchResults: [UserSearchResult] = []
     private var searchingKeyword: String?
+    private var eventTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
+    private var syncTask: Task<Void, Never>?
     private var searchOperation: BlockOperation?
     
-    init(actionNavigationController: UINavigationController?) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, actionNavigationController: UINavigationController?) {
+        self.session = session
         self.actionNavigationController = actionNavigationController
         let nib = R.nib.newChatView
         super.init(nibName: nib.name, bundle: nib.bundle)
     }
     
     required init?(coder: NSCoder) {
-        super.init(coder: coder)
+        fatalError("Storyboard not supported")
     }
     
     deinit {
         queue.cancelAllOperations()
-        NotificationCenter.default.removeObserver(self)
+        eventTask?.cancel()
+        loadTask?.cancel()
+        syncTask?.cancel()
     }
     
     override func viewDidLoad() {
@@ -53,15 +61,30 @@ final class NewChatViewController: UIViewController {
             action: #selector(textFieldEditingChanged(_:)),
             for: .editingChanged,
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(usersDidChange),
-            name: UserDAO.usersDidChangeNotification,
-            object: nil,
-        )
         queue.maxConcurrentOperationCount = 1
         reloadContacts()
-        ContactAPI.syncContacts()
+        eventTask = Task { [weak self, client = session.client] in
+            for await event in await client.events() {
+                switch event {
+                case .usersUpdated:
+                    self?.reloadContacts()
+                default:
+                    break
+                }
+            }
+        }
+        syncTask = Task { [weak self, client = session.client] in
+            do {
+                let users = try await client.http.friends()
+                try Task.checkCancellation()
+                try await client.users.upsertProfiles(users)
+                self?.reloadContacts()
+            } catch {
+                if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.warning(category: "Home", message: "Sync contacts: \(error)")
+                }
+            }
+        }
     }
     
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -93,10 +116,6 @@ final class NewChatViewController: UIViewController {
         }
     }
     
-    @objc private func usersDidChange() {
-        reloadContacts()
-    }
-    
     @objc private func close(_ sender: Any) {
         presentingViewController?.dismiss(animated: true)
     }
@@ -115,32 +134,29 @@ final class NewChatViewController: UIViewController {
             
         }
         
-        queue.cancelAllOperations()
-        let operation = BlockOperation()
-        operation.addExecutionBlock { [unowned operation, weak self] in
-            guard self != nil, !operation.isCancelled else {
-                return
-            }
-            let objcAccessibleUsers = UserDAO.shared
-                .contactsWithoutApp(limit: nil)
-                .map(ObjcAccessibleUser.init)
-            let (titles, objcUsers) = UILocalizedIndexedCollation.current()
-                .catalog(objcAccessibleUsers, usingSelector: #selector(getter: ObjcAccessibleUser.fullName))
-            let contacts = objcUsers.map { $0.map(\.user) }
-            DispatchQueue.main.sync {
-                guard let self, !operation.isCancelled else {
+        loadTask?.cancel()
+        loadTask = Task { [weak self, client = session.client] in
+            do {
+                let users = try await client.users.fetchContactItems()
+                guard let self, !Task.isCancelled else {
                     return
                 }
-                self.sectionTitles = titles
-                self.contacts = contacts
-                if let keyword = self.searchingKeyword {
-                    self.searchResults = []
-                    self.search(keyword: keyword)
+                let objcAccessibleUsers = users.filter { $0.appId == nil }.map(ObjcAccessibleUser.init)
+                let (titles, objcUsers) = UILocalizedIndexedCollation.current()
+                    .catalog(objcAccessibleUsers, usingSelector: #selector(getter: ObjcAccessibleUser.fullName))
+                sectionTitles = titles
+                contacts = objcUsers.map { $0.map(\.user) }
+                if let searchingKeyword {
+                    searchResults = []
+                    search(keyword: searchingKeyword)
                 }
-                self.tableView.reloadData()
+                tableView.reloadData()
+            } catch {
+                if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
             }
         }
-        queue.addOperation(operation)
     }
     
     private func search(keyword: String) {
@@ -258,9 +274,9 @@ extension NewChatViewController: UITableViewDelegate {
         if searchingKeyword == nil, indexPath.section == 0 {
             switch indexPath.row {
             case 0:
-                action = AddMemberViewController.instance(appendingMembersToConversationId: nil)
+                action = AddMemberViewController(session: session, appendingTo: nil)
             default:
-                action = AddContactViewController()
+                action = AddContactViewController(session: session)
             }
         } else {
             let user: UserItem
@@ -269,7 +285,8 @@ extension NewChatViewController: UITableViewDelegate {
             } else {
                 user = contacts[indexPath.section - 1][indexPath.row]
             }
-            action = ConversationViewController.instance(ownerUser: user)
+            let controller = ConversationViewController.instance(session: session, ownerUser: user)
+            action = controller
         }
         presentingViewController.dismiss(animated: true) { [weak actionNavigationController] in
             actionNavigationController?.pushViewController(action, animated: true)

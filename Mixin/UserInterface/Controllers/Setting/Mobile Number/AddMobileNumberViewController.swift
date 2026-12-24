@@ -1,7 +1,8 @@
 import UIKit
-import MixinServices
 
 final class AddMobileNumberViewController: SettingsTableViewController {
+    
+    private let session: SignedInSession
     
     private let dataSource = SettingsDataSource(sections: [
         SettingsSection(rows: [
@@ -10,6 +11,15 @@ final class AddMobileNumberViewController: SettingsTableViewController {
     ])
     
     private let tableHeaderView = R.nib.imageTextTableHeaderView(withOwner: nil)!
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -45,7 +55,7 @@ extension AddMobileNumberViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         UserOperationAnalytics.addMobileNumberSource = .settings
-        let introduction = MobileNumberIntroductionViewController(action: .add)
+        let introduction = MobileNumberIntroductionViewController(session: session, action: .add)
         navigationController?.pushViewController(introduction, animated: true)
     }
     

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class PINValidationViewController: UIViewController {
     
@@ -20,16 +20,33 @@ class PINValidationViewController: UIViewController {
     private var onSuccess: SuccessCallback?
     private var onFailed: FailedCallback?
     
-    convenience init(tips: String? = nil, onSuccess: SuccessCallback? = nil, onFailed: FailedCallback? = nil) {
-        self.init(nib: R.nib.pinValidationView)
+    let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        let nib = R.nib.pinValidationView
+        super.init(nibName: nib.name, bundle: nib.bundle)
+        transitioningDelegate = presentationManager
+        modalPresentationStyle = .custom
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
+    convenience init(
+        session: SignedInSession,
+        tips: String?,
+        onSuccess: SuccessCallback?,
+        onFailed: FailedCallback?,
+    ) {
+        self.init(session: session)
         if let tips = tips {
             loadViewIfNeeded()
             descriptionLabel.text = tips
         }
         self.onSuccess = onSuccess
         self.onFailed = onFailed
-        transitioningDelegate = presentationManager
-        modalPresentationStyle = .custom
     }
     
     override func viewDidLoad() {
@@ -53,53 +70,50 @@ class PINValidationViewController: UIViewController {
     }
     
     @IBAction func showLogs(_ sender: Any) {
-        let logs = LogViewController(category: .all)
+        let logs = LogViewController(client: session.client, category: .all)
         let navigationController = GeneralAppearanceNavigationController(rootViewController: logs)
         present(navigationController, animated: true)
     }
     
     func validate(pin: String) {
-        AccountAPI.verify(pin: pin) { (result) in
-            switch result {
-            case .success:
-                self.loadingIndicator.stopAnimating()
-                let interval = min(PeriodicPinVerificationInterval.max, AppGroupUserDefaults.Wallet.periodicPinVerificationInterval * 2)
-                AppGroupUserDefaults.Wallet.periodicPinVerificationInterval = interval
-                AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
+        let client = session.client
+        Task {
+            do {
+                try await session.tip.encrypt(pin: pin, body: .verify) { encryptedPIN, timestamp in
+                    try await client.http.verifyPIN(encryptedPIN: encryptedPIN, timestamp: timestamp)
+                }
+                loadingIndicator.stopAnimating()
+                client.userDefaults.wallet.modify(.periodicPINVerificationInterval) { interval in
+                    interval = min(PeriodicPINVerificationInterval.max, interval * 2)
+                }
+                client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
                 self.onSuccess?(pin)
                 self.dismiss(animated: true, completion: nil)
-            case let .failure(error):
-                if !pin.isNumeric || pin.trimmingCharacters(in: .whitespacesAndNewlines).count != 6 {
-                    reporter.report(error: MixinError.invalidPin)
-                }
-                self.handle(error: error)
+            } catch {
+                await showFailure(error)
             }
         }
     }
     
-    func handle(error: MixinAPIError) {
+    func showFailure(_ error: Error) async {
         pinField.clear()
         pinField.receivesInput = true
-        switch error {
-        case MixinAPIResponseError.tooManyRequests:
-            self.loadingIndicator.stopAnimating()
+        if case HTTPClient.HTTPClientError.response(.tooManyRequests) = error {
+            loadingIndicator.stopAnimating()
             limitationHintView.isHidden = false
             descriptionLabel.isHidden = true
             numberPadViewBottomConstraint.constant = numberPadView.frame.height
-            UIView.animate(withDuration: 0.5,
-                           delay: 0,
-                           options: .overdampedCurve,
-                           animations: view.layoutIfNeeded)
-        default:
-            PINVerificationFailureHandler.handle(error: error) { (description) in
-                self.loadingIndicator.stopAnimating()
-                self.pinField.isHidden = false
-                self.descriptionLabel.textColor = .mixinRed
-                self.descriptionLabel.text = description
-            }
-            if error.worthReporting {
-                reporter.report(error: error)
-            }
+            UIView.animate(
+                withDuration: 0.5,
+                delay: 0,
+                options: .overdampedCurve,
+                animations: view.layoutIfNeeded,
+            )
+        } else {
+            descriptionLabel.text = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+            loadingIndicator.stopAnimating()
+            pinField.isHidden = false
+            descriptionLabel.textColor = .mixinRed
         }
     }
     

@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class VerifyMobileNumberInputNumberViewController: MobileNumberViewController {
     
@@ -9,9 +10,12 @@ final class VerifyMobileNumberInputNumberViewController: MobileNumberViewControl
     
     private var context: MobileNumberVerificationContext
     
-    private lazy var captcha = Captcha(viewController: self)
+    private lazy var captcha = Captcha(viewController: self, logger: session.client.logs.login)
     
-    init(context: MobileNumberVerificationContext) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, context: MobileNumberVerificationContext) {
+        self.session = session
         self.context = context
         super.init(style: .primary)
     }
@@ -29,7 +33,8 @@ final class VerifyMobileNumberInputNumberViewController: MobileNumberViewControl
         case .periodicVerification:
             callingCodeButton.isUserInteractionEnabled = false
             textField.isUserInteractionEnabled = false
-            if let account = LoginManager.shared.account {
+            Task {
+                let account = await session.client.account
                 assert(!account.isAnonymous, "No periodic verification for anonymous numbers")
                 if let number = account.phone {
                     let text = (textField.text ?? "") as NSString
@@ -77,26 +82,14 @@ final class VerifyMobileNumberInputNumberViewController: MobileNumberViewControl
         continueButton.isBusy = true
         context.newNumber = fullNumber(withSpacing: false)
         context.newNumberRepresentation = fullNumber(withSpacing: true)
-        Task { [pin=context.pin, weak self] in
+        Task { [pin = context.pin, tip = session.tip, weak self] in
             do {
-                guard let account = LoginManager.shared.account else {
-                    return
+                let base64Salt: String
+                do {
+                    base64Salt = try await tip.pinTokenEncryptedSaltForPhoneVerification(pin: pin)
+                } catch TIP.Error.invalidAnonymousSalt {
+                    throw AccountError.invalidAnonymousSalt
                 }
-                guard let pinToken = AppGroupKeychain.pinToken else {
-                    throw TIP.Error.missingPINToken
-                }
-                if account.isAnonymous {
-                    let salt = try await TIP.custodialSalt(pin: pin)
-                    let isSaltLegal = salt.allSatisfy { byte in
-                        byte == 0x00
-                    }
-                    if !isSaltLegal {
-                        throw AccountError.invalidAnonymousSalt
-                    }
-                }
-                let encryptedSalt = try await TIP.encryptedSalt(pin: pin)
-                let pinTokenEncryptedSalt = try AESCryptor.encrypt(encryptedSalt, with: pinToken)
-                let base64Salt = pinTokenEncryptedSalt.base64RawURLEncodedString()
                 await MainActor.run {
                     self?.requestVerificationCode(base64Salt: base64Salt, captchaToken: nil)
                 }
@@ -114,23 +107,20 @@ final class VerifyMobileNumberInputNumberViewController: MobileNumberViewControl
     
     private func requestVerificationCode(base64Salt: String, captchaToken token: CaptchaToken?) {
         var context = self.context
-        AccountAPI.phoneVerifications(
-            phoneNumber: context.newNumber,
-            purpose: context.intent.verificationPurpose,
-            base64Salt: base64Salt,
-            captchaToken: token
-        ) { [weak self] (result) in
-            guard let self else {
-                return
-            }
-            switch result {
-            case .success(let verification):
+        Task {
+            do {
+                let verification = try await session.client.http.requestPhoneVerification(
+                    phone: context.newNumber,
+                    purpose: context.intent.verificationPurpose.rawValue,
+                    salt: base64Salt,
+                    captchaParameters: token?.asVerificationParameters(),
+                )
                 context.verificationID = verification.id
                 context.base64Salt = base64Salt
-                let oneTimeCode = VerifyMobileNumberOneTimeCodeViewController(context: context)
+                let oneTimeCode = VerifyMobileNumberOneTimeCodeViewController(session: session, context: context)
                 self.navigationController?.pushViewController(oneTimeCode, animated: true)
                 self.continueButton.isBusy = false
-            case let .failure(.response(error)) where .requiresCaptcha ~= error:
+            } catch let HTTPClient.HTTPClientError.response(error) where error == .requiresCaptcha {
                 self.captcha.validate(errorDescription: error.description) { [weak self] (result) in
                     switch result {
                     case .success(let token):
@@ -139,7 +129,7 @@ final class VerifyMobileNumberInputNumberViewController: MobileNumberViewControl
                         self?.continueButton.isBusy = false
                     }
                 }
-            case let .failure(error):
+            } catch {
                 self.alert(error.localizedDescription)
                 self.continueButton.isBusy = false
             }

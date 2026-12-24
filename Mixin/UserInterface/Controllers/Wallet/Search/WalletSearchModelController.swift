@@ -1,14 +1,18 @@
 import Foundation
-import MixinServices
+import MixinClient
+import MixinFoundation
 
+@MainActor
 protocol WalletSearchModelController {
+    
+    var session: SignedInSession { get }
     
     associatedtype Item: ValuableToken & OnChainToken & ChangeReportingToken & ComparableToken
     
     var supportedCategories: [WalletSearchCategory] { get }
     
-    func search(keyword: String, category: WalletSearchCategory, limit: Int?) -> [WalletSearchItem<Item>]?
-    func recentItems() -> [WalletSearchItem<Item>]
+    func search(keyword: String, category: WalletSearchCategory, limit: Int?) async throws -> [WalletSearchItem<Item>]?
+    func recentItems() async throws -> [WalletSearchItem<Item>]
     func reportUserSelection(token item: Item)
     
 }
@@ -16,19 +20,12 @@ protocol WalletSearchModelController {
 extension WalletSearchModelController {
     
     func insertRecentSearch(_ item: RecentWalletSearch) {
-        PropertiesDAO.shared.updateValue(
-            forKey: .walletRecentSearches,
-            type: String.self,
-        ) { string in
-            var items = string?.data(using: .utf8).flatMap { data in
-                try? JSONDecoder.default.decode([RecentWalletSearch].self, from: data)
-            } ?? []
-            items.removeAll { $0 == item }
-            items.insert(item, at: 0)
-            guard let data = try? JSONEncoder.default.encode(Array(items.prefix(5))) else {
-                return string
+        Task { [client = session.client] in
+            do {
+                try await client.insertRecentSearch(item)
+            } catch {
+                client.logs.reportWalletError(error, category: "WalletSearchModelController")
             }
-            return String(decoding: data, as: UTF8.self)
         }
     }
     
@@ -40,20 +37,25 @@ final class PrivacyWalletSearchModelController: WalletSearchModelController {
         func privacyWalletSearchModelController(_ controller: PrivacyWalletSearchModelController, didSelectToken token: MixinTokenItem)
     }
     
+    let session: SignedInSession
     let supportedCategories = WalletSearchCategory.allCases
     
     weak var delegate: Delegate?
+    
+    init(session: SignedInSession) {
+        self.session = session
+    }
     
     func search(
         keyword: String,
         category: WalletSearchCategory,
         limit: Int?,
-    ) -> [WalletSearchItem<Item>]? {
+    ) async throws -> [WalletSearchItem<Item>]? {
         switch category {
         case .all:
             return nil
         case .tokens:
-            var tokens = TokenDAO.shared.search(
+            var tokens = try await session.client.searchTokens(
                 keyword: keyword,
                 includesZeroBalanceItems: true,
                 sorting: limit != nil,
@@ -64,23 +66,27 @@ final class PrivacyWalletSearchModelController: WalletSearchModelController {
             }
             return tokens.map { .token($0) }
         case .perps:
-            return PerpsPositionDAO.shared.search(
-                walletID: Wallet.privacy.tradingWalletID,
+            let positions = try await session.perpsStore.positions.search(
+                walletID: Wallet.privacy.tradingWalletID(userID: session.client.userID),
                 keyword: keyword,
                 limit: limit,
-            ).compactMap { position in
-                guard let market = PerpsMarketDAO.shared.market(marketID: position.marketID) else {
-                    return nil
+            )
+            var results: [WalletSearchItem<Item>] = []
+            for position in positions {
+                if let market = try await session.perpsStore.markets.market(marketID: position.marketID) {
+                    results.append(.perps(position, market))
                 }
-                return .perps(position, market)
             }
+            return results
         case .earn:
-            let products = PropertiesDAO.shared.jsonObject(forKey: .earnProducts, type: [EarnProduct].self) ?? []
+            let products: [EarnProduct] = try await session.client.properties.jsonObject(forKey: .earnProducts) ?? []
             guard !products.isEmpty else {
                 return nil
             }
+            let tokens = try await session.client.tokenItems(with: products.map(\.assetID))
+            let byID = Dictionary(uniqueKeysWithValues: tokens.map { ($0.assetID, $0) })
             let matches = products.lazy.compactMap { product -> WalletSearchItem<Item>? in
-                guard let token = TokenDAO.shared.tokenItem(assetID: product.assetID),
+                guard let token = byID[product.assetID],
                       [token.name, token.symbol, product.productionID]
                         .contains(where: { $0.localizedCaseInsensitiveContains(keyword) })
                 else {
@@ -90,36 +96,40 @@ final class PrivacyWalletSearchModelController: WalletSearchModelController {
             }
             return Array(matches.prefix(limit ?? Int.max))
         case .collectibles:
-            return InscriptionDAO.shared.search(keyword: keyword, limit: limit).map { .collectible($0) }
+            let outputs: [InscriptionOutput] = try await session.client.inscriptionOutputs(
+                hash: nil,
+                keyword: keyword,
+                limit: limit,
+            )
+            return outputs.map { .collectible($0) }
         }
     }
     
-    func recentItems() -> [WalletSearchItem<Item>] {
-        let string: String? = PropertiesDAO.shared.value(forKey: .walletRecentSearches)
-        let searches = string?.data(using: .utf8).flatMap { data in
-            try? JSONDecoder.default.decode([RecentWalletSearch].self, from: data)
-        } ?? []
-        let earnings = PropertiesDAO.shared.jsonObject(forKey: .earnProducts, type: [EarnProduct].self) ?? []
-        return searches.compactMap { recent in
+    func recentItems() async throws -> [WalletSearchItem<Item>] {
+        let client = session.client
+        let searches: [RecentWalletSearch] = try await client.properties.jsonObject(forKey: .walletRecentSearches) ?? []
+        let earnings: [EarnProduct] = try await client.properties.jsonObject(forKey: .earnProducts) ?? []
+        var results: [WalletSearchItem<Item>] = []
+        for recent in searches {
             switch recent {
             case .token(let assetID):
-                TokenDAO.shared.tokenItem(assetID: assetID).flatMap { token in
-                    token.isDisplayable ? .token(token) : nil
+                if let token = try await client.tokenItem(assetID: assetID), token.isDisplayable {
+                    results.append(.token(token))
                 }
             case .earn(let productionID):
                 if let product = earnings.first(where: { $0.productionID == productionID }),
-                   let token = TokenDAO.shared.tokenItem(assetID: product.assetID)
+                   let token = try await client.tokenItem(assetID: product.assetID)
                 {
-                    .earn(WalletSearchEarnViewModel(product: product, token: token))
-                } else {
-                    nil
+                    results.append(.earn(WalletSearchEarnViewModel(product: product, token: token)))
                 }
             case .collectible(let hash):
-                InscriptionDAO.shared.inscriptionOutput(inscriptionHash: hash).flatMap { output in
-                        .collectible(output)
+                let outputs: [InscriptionOutput] = try await client.inscriptionOutputs(hash: hash, keyword: nil, limit: 1)
+                if let output = outputs.first {
+                    results.append(.collectible(output))
                 }
             }
         }
+        return results
     }
     
     func reportUserSelection(token item: MixinTokenItem) {
@@ -134,12 +144,14 @@ final class CommonWalletSearchModelController: WalletSearchModelController {
         func commonWalletSearchModelController(_ controller: CommonWalletSearchModelController, didSelectToken token: Web3TokenItem)
     }
     
+    let session: SignedInSession
     let wallet: Web3Wallet
     let supportedCategories: [WalletSearchCategory] = [.all, .tokens]
     
     weak var delegate: Delegate?
     
-    init(wallet: Web3Wallet) {
+    init(session: SignedInSession, wallet: Web3Wallet) {
+        self.session = session
         self.wallet = wallet
     }
     
@@ -147,10 +159,10 @@ final class CommonWalletSearchModelController: WalletSearchModelController {
         keyword: String,
         category: WalletSearchCategory,
         limit: Int?,
-    ) -> [WalletSearchItem<Item>]? {
+    ) async throws -> [WalletSearchItem<Item>]? {
         switch category {
         case .tokens:
-            return Web3TokenDAO.shared.search(
+            return try await session.web3Store.tokens.search(
                 walletID: wallet.walletID,
                 keyword: keyword,
                 includesZeroBalanceItems: true,
@@ -164,21 +176,20 @@ final class CommonWalletSearchModelController: WalletSearchModelController {
         }
     }
     
-    func recentItems() -> [WalletSearchItem<Item>] {
-        let string: String? = PropertiesDAO.shared.value(forKey: .walletRecentSearches)
-        let searches = string?.data(using: .utf8).flatMap { data in
-            try? JSONDecoder.default.decode([RecentWalletSearch].self, from: data)
-        } ?? []
-        return searches.compactMap { recent in
+    func recentItems() async throws -> [WalletSearchItem<Item>] {
+        let searches: [RecentWalletSearch] = try await session.client.properties.jsonObject(forKey: .walletRecentSearches) ?? []
+        var results: [WalletSearchItem<Item>] = []
+        for recent in searches {
             switch recent {
             case .token(let assetID):
-                Web3TokenDAO.shared.token(walletID: wallet.walletID, assetID: assetID).flatMap { token in
-                        .token(token)
+                if let token = try await session.web3Store.tokens.token(walletID: wallet.walletID, assetID: assetID) {
+                    results.append(.token(token))
                 }
             case .earn, .collectible:
-                nil
+                break
             }
         }
+        return results
     }
     
     func reportUserSelection(token item: Web3TokenItem) {

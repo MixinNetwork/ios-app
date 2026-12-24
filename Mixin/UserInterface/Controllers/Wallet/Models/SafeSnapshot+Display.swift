@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 extension SafeSnapshot {
     
@@ -7,6 +7,20 @@ extension SafeSnapshot {
         static let send = R.color.market_red()!
         static let receive = R.color.market_green()!
         static let pending = R.color.text_secondary()!
+    }
+    
+    var decimalAmount: Decimal { Decimal(string: amount, locale: .enUSPOSIX) ?? 0 }
+    
+    var utf8DecodedMemo: String? {
+        if let data = Data(hexEncodedString: memo) {
+            return String(data: data, encoding: .utf8)
+        } else {
+            return nil
+        }
+    }
+    
+    var isInscription: Bool {
+        !(inscriptionHash?.isEmpty ?? true)
     }
     
     func amountColor() -> UIColor {
@@ -22,6 +36,22 @@ extension SafeSnapshot {
                 Color.receive
             }
         }
+    }
+    
+}
+
+extension SafeSnapshot.Deposit {
+    
+    var compactSender: String {
+        Address.compactRepresentation(of: sender)
+    }
+    
+}
+
+extension SafeSnapshot.Withdrawal {
+    
+    var compactReceiver: String {
+        Address.compactRepresentation(of: receiver)
     }
     
 }

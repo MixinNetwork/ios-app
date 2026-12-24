@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AuthenticationViewController: UIViewController {
     
@@ -31,6 +31,7 @@ final class AuthenticationViewController: UIViewController {
     @IBOutlet weak var pinFieldHeightConstraint: NSLayoutConstraint!
     @IBOutlet weak var keyboardPlaceholderHeightConstraint: NSLayoutConstraint!
     
+    private let session: SignedInSession
     private let intent: AuthenticationIntent
     private let presentationManager: any UIViewControllerTransitioningDelegate
     
@@ -45,13 +46,14 @@ final class AuthenticationViewController: UIViewController {
         guard intent.options.contains(.allowsBiometricAuthentication) else {
             return false
         }
-        guard AppGroupUserDefaults.Wallet.payWithBiometricAuthentication else {
+        let userDefaults = session.client.userDefaults
+        guard userDefaults.wallet[.payWithBiometricAuthentication] else {
             return false
         }
-        guard let date = AppGroupUserDefaults.Wallet.lastPINVerifiedDate else {
+        guard let date = userDefaults.wallet[.lastPINVerifiedDate] else {
             return false
         }
-        return -date.timeIntervalSinceNow < AppGroupUserDefaults.Wallet.biometricPaymentExpirationInterval
+        return -date.timeIntervalSinceNow < userDefaults.wallet[.biometricPaymentExpirationInterval]
     }
     
     private var pinFieldWrapperHeight: CGFloat {
@@ -74,7 +76,8 @@ final class AuthenticationViewController: UIViewController {
         return height
     }
     
-    init(intent: AuthenticationIntent) {
+    init(session: SignedInSession, intent: AuthenticationIntent) {
+        self.session = session
         self.intent = intent
         self.presentationManager = if intent.options.contains(.blurBackground) {
             PINValidationPresentationManager()
@@ -345,10 +348,9 @@ final class AuthenticationViewController: UIViewController {
     
     @objc private func enableBiometricAuthentication(_ sender: Any) {
         intent.authenticationViewControllerWillDismiss(self)
-        presentingViewController?.dismiss(animated: true) {
-            let pinSettings = PinSettingsViewController()
-            UIApplication.shared.homeNavigationController?.pushViewController(pinSettings, animated: true)
-        }
+        presentingViewController?.dismiss(animated: true)
+        let pinSettings = PinSettingsViewController(session: session)
+        UIApplication.shared.homeNavigationController?.pushViewController(pinSettings, animated: true)
     }
     
     private func authenticate(with pin: String, onSuccess: (() -> Void)?) {
@@ -366,8 +368,10 @@ final class AuthenticationViewController: UIViewController {
             case .success:
                 onSuccess?()
             case let .failure(error, retryAction):
-                if let error = error as? MixinAPIError, PINVerificationFailureHandler.canHandle(error: error) {
-                    PINVerificationFailureHandler.handle(error: error) { description in
+                if PINVerificationFailureHandler.canHandle(error: error) {
+                    let client = self.session.client
+                    Task { @MainActor in
+                        let description = await PINVerificationFailureHandler.handle(error: error, client: client)
                         self.layoutForAuthenticationFailure(description: description, retryAction: retryAction)
                     }
                 } else {
@@ -439,27 +443,30 @@ extension AuthenticationViewController {
             return
         }
         authenticate(with: pinField.text, onSuccess: {
-            AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
+            self.session.client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
             self.addEnableBiometricAuthButtonIfNeeded()
         })
     }
     
     @objc private func authenticateWithBiometry(_ sender: Any) {
         pinField.receivesInput = false
+        let manager = (view.window?.windowScene?.delegate as? SceneDelegate)?.screenLockManager
         let prompt = R.string.localizable.authorize_payment_via(BiometryType.payment.localizedName)
         DispatchQueue.global().async {
             DispatchQueue.main.sync {
-                ScreenLockManager.shared.hasOtherBiometricAuthInProgress = true
+                manager?.hasOtherBiometricAuthInProgress = true
             }
-            guard let pin = Keychain.shared.getPIN(prompt: prompt) else {
+            guard let defaults = manager?.client.userDefaults,
+                  let pin = Keychain.shared.getPIN(prompt: prompt, userDefaults: defaults)
+            else {
                 DispatchQueue.main.sync {
-                    ScreenLockManager.shared.hasOtherBiometricAuthInProgress = false
+                    manager?.hasOtherBiometricAuthInProgress = false
                     self.pinField.receivesInput = true
                 }
                 return
             }
             DispatchQueue.main.sync {
-                ScreenLockManager.shared.hasOtherBiometricAuthInProgress = false
+                manager?.hasOtherBiometricAuthInProgress = false
                 self.authenticate(with: pin, onSuccess: nil)
             }
         }

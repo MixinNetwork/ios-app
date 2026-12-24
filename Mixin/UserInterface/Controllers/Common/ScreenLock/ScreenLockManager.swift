@@ -1,8 +1,9 @@
 import UIKit
 import SnapKit
 import LocalAuthentication
-import MixinServices
+import MixinClient
 
+@MainActor
 final class ScreenLockManager {
     
     static let didUnlockNotification = Notification.Name("one.mixin.messenger.ScreenLockManager.DidUnlock")
@@ -16,15 +17,13 @@ final class ScreenLockManager {
         case didBecomeActive
     }
     
-    static let shared = ScreenLockManager()
-    
     var hasOtherBiometricAuthInProgress = false
     var screenLockViewDidHide: (() -> Void)?
     
     private(set) var isLocked = false
     private(set) var isLastAuthenticationStillValid = false
     
-    private var context: LAContext!
+    private var context: LAContext?
     private var viewController: ScreenLockViewController?
     private var hasLastBiometricAuthenticationFailed = false
     private var state: State = .none {
@@ -36,7 +35,14 @@ final class ScreenLockManager {
         }
     }
     
-    private init() {
+    let client: MixinClient
+    private let callService: CallService
+    private weak var sceneDelegate: SceneDelegate?
+    
+    init(client: MixinClient, callService: CallService, sceneDelegate: SceneDelegate) {
+        self.client = client
+        self.callService = callService
+        self.sceneDelegate = sceneDelegate
         NotificationCenter.default.addObserver(self, selector: #selector(applicationWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applicationDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applicationDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -45,6 +51,18 @@ final class ScreenLockManager {
 }
 
 extension ScreenLockManager {
+    
+    func invalidate() {
+        NotificationCenter.default.removeObserver(self)
+        context?.invalidate()
+        context = nil
+        screenLockViewDidHide = nil
+        if isLocked {
+            sceneDelegate?.hideScreenLockWindow()
+            isLocked = false
+        }
+        viewController = nil
+    }
     
     func lockScreenIfNeeded() {
         guard needsBiometricAuthentication else {
@@ -63,22 +81,30 @@ extension ScreenLockManager {
         guard isBiometricAuthenticationEnabled else {
             return false
         }
-        if let date = AppGroupUserDefaults.User.lastLockScreenBiometricVerifiedDate {
-            return -date.timeIntervalSinceNow > AppGroupUserDefaults.User.lockScreenTimeoutInterval
+        let settings = client.userDefaults.user
+        if let date = settings[.lastLockScreenBiometricVerifiedDate] {
+            return -date.timeIntervalSinceNow > settings[.lockScreenTimeoutInterval]
         } else {
             return true
         }
     }
     
     func performBiometricAuthentication(completion: ((Bool) -> Void)? = nil) {
-        context = LAContext()
+        context?.invalidate()
+        let context = LAContext()
+        self.context = context
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
             self.state = .authenticationFailed
             return
         }
         let reason = R.string.localizable.screen_lock_unlock(BiometryType.lockScreen.localizedName)
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, error in
+        let contextID = ObjectIdentifier(context)
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, _ in
             DispatchQueue.main.async {
+                guard let self, self.context.map(ObjectIdentifier.init) == contextID else {
+                    completion?(false)
+                    return
+                }
                 self.state = success ? .authenticationSucceed : .authenticationFailed
                 completion?(success)
             }
@@ -86,12 +112,12 @@ extension ScreenLockManager {
     }
     
     private var isBiometricAuthenticationEnabled: Bool {
-        BiometryType.lockScreen != .none && AppGroupUserDefaults.User.lockScreenWithBiometricAuthentication
+        BiometryType.lockScreen != .none && client.userDefaults.user[.lockScreenWithBiometricAuthentication] == true
     }
     
     private func showScreenLockView() {
         guard !isLocked,
-              let sceneDelegate = UIApplication.shared.firstWindowScene?.delegate as? SceneDelegate,
+              let sceneDelegate,
               sceneDelegate.mainWindow != nil
         else {
             return
@@ -107,7 +133,6 @@ extension ScreenLockManager {
     
     private func hideScreenLockView() {
         let wasLocked = isLocked
-        let sceneDelegate = UIApplication.shared.firstWindowScene?.delegate as? SceneDelegate
         viewController = nil
         sceneDelegate?.hideScreenLockWindow()
         isLocked = false
@@ -144,7 +169,7 @@ extension ScreenLockManager {
     private func updateState(from: State, to: State) {
         switch to {
         case .willResignActive:
-            if from == .didBecomeActive && CallService.shared.hasCall && !CallService.shared.isInterfaceMinimized {
+            if from == .didBecomeActive && callService.hasCall && !callService.isInterfaceMinimized {
                 return
             }
             if isBiometricAuthenticationEnabled {
@@ -156,8 +181,8 @@ extension ScreenLockManager {
         case .didBecomeActive:
             if from == .didEnterBackground {
                 if needsBiometricAuthentication {
-                    if CallService.shared.hasCall {
-                        if CallService.shared.isInterfaceMinimized {
+                    if callService.hasCall {
+                        if callService.isInterfaceMinimized {
                             showScreenLockView()
                             performBiometricAuthentication()
                         } else {
@@ -177,7 +202,7 @@ extension ScreenLockManager {
             }
         case .didEnterBackground:
             if !hasLastBiometricAuthenticationFailed {
-                AppGroupUserDefaults.User.lastLockScreenBiometricVerifiedDate = Date()
+                client.userDefaults.user[.lastLockScreenBiometricVerifiedDate] = Date()
             }
             isLastAuthenticationStillValid = false
             viewController?.showUnlockOption(false)
@@ -185,7 +210,7 @@ extension ScreenLockManager {
             isLastAuthenticationStillValid = true
             hasLastBiometricAuthenticationFailed = false
             hideScreenLockView()
-            AppGroupUserDefaults.User.lastLockScreenBiometricVerifiedDate = Date()
+            client.userDefaults.user[.lastLockScreenBiometricVerifiedDate] = Date()
         case .authenticationFailed:
             hasLastBiometricAuthenticationFailed = true
             viewController?.showUnlockOption(true)

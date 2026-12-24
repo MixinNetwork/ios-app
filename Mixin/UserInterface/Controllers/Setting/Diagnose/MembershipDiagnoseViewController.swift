@@ -1,10 +1,21 @@
 import UIKit
 import StoreKit
-import MixinServices
+import MixinClient
 
 final class MembershipDiagnoseViewController: UIViewController {
     
+    private let client: MixinClient
+    
     @IBOutlet weak var textView: UITextView!
+    
+    init(client: MixinClient) {
+        self.client = client
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -18,11 +29,11 @@ final class MembershipDiagnoseViewController: UIViewController {
         textView.layer.masksToBounds = true
         if AppStore.canMakePayments {
             textView.text += "AppStore: Can make payments\n"
-            SafeAPI.membershipPlans { [weak self] result in
-                switch result {
-                case let .success(membership):
+            Task { [weak self, client] in
+                do {
+                    let membership = try await client.http.membershipPlans()
                     self?.reloadData(membership: membership)
-                case let .failure(error):
+                } catch {
                     self?.textView.text += "\(error)"
                 }
             }

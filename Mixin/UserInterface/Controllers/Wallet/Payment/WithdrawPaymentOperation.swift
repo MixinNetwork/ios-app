@@ -1,6 +1,8 @@
 import Foundation
-import MixinServices
+import GRDB
+import MixinClient
 import TIP
+import MixinStorage
 
 struct WithdrawPaymentOperation {
     
@@ -46,6 +48,8 @@ struct WithdrawPaymentOperation {
         static let feeWaived = "mixin free fee"
     }
     
+    let session: SignedInSession
+    
     let traceID: String
     
     let withdrawalToken: MixinTokenItem
@@ -65,11 +69,13 @@ struct WithdrawPaymentOperation {
     private let cashierID = "674d6776-d600-4346-af46-58e77d8df185"
     
     init(
+        session: SignedInSession,
         traceID: String, withdrawalToken: MixinTokenItem, withdrawalTokenAmount: Decimal,
         withdrawalFiatMoneyAmount: Decimal, withdrawalOutputs: UTXOService.OutputCollection,
         feeToken: MixinToken, feeAmount: Decimal, address: WithdrawableAddress,
         addressLabel: AddressLabel? = nil, addressID: String? = nil
     ) {
+        self.session = session
         self.traceID = traceID
         self.withdrawalToken = withdrawalToken
         self.withdrawalTokenAmount = withdrawalTokenAmount
@@ -84,24 +90,25 @@ struct WithdrawPaymentOperation {
     }
     
     func start(pin: String) async throws {
-        let senderID = myUserId
+        let senderID = session.client.userID
         let threshold: Int32 = 1
         let fullAddress = address.fullRepresentation
         let withdrawalAmount = withdrawalTokenAmount
         let withdrawalAmountString = TokenAmountFormatter.string(from: withdrawalAmount)
         let feeAmountString = TokenAmountFormatter.string(from: feeAmount)
         let feeTraceID = UUID.uniqueObjectIDString(traceID, "FEE")
-        Logger.general.info(category: "Withdraw", message: "Withdraw: \(withdrawalAmount) \(withdrawalToken.symbol), fee: \(feeAmount) \(feeToken.symbol), to \(fullAddress), traceID: \(traceID), feeTraceID: \(feeTraceID)")
+        session.client.logs.general.info(category: "Withdraw", message: "Withdraw: \(withdrawalAmount) \(withdrawalToken.symbol), fee: \(feeAmount) \(feeToken.symbol), to \(fullAddress), traceID: \(traceID), feeTraceID: \(feeTraceID)")
         
-        let spendKey = try await TIP.spendPriv(pin: pin).hexEncodedString()
-        Logger.general.info(category: "Withdraw", message: "SpendKey ready")
+        let tip = session.tip
+        let spendKey = try await tip.spendPriv(pin: pin).hexEncodedString()
+        session.client.logs.general.info(category: "Withdraw", message: "SpendKey ready")
         
-        let trace = Trace(traceId: traceID, assetId: feeToken.assetID, amount: withdrawalAmountString, opponentId: nil, destination: address.destination, tag: address.tag)
-        TraceDAO.shared.saveTrace(trace: trace)
+        let trace = Trace(traceId: traceID, assetId: feeToken.assetID, amount: withdrawalAmountString, opponentId: nil, destination: address.destination, tag: address.tag, snapshotId: nil, createdAt: Date().toUTCString())
+        try await session.client.saveTrace(trace, removingBefore: Date().addingTimeInterval(-6 * .hour).toUTCString())
         
         let feeOutputs: UTXOService.OutputCollection?
         if isFeeTokenDifferent {
-            let result = UTXOService.shared.collectAvailableOutputs(
+            let result = try await session.utxoService.collectAvailableOutputs(
                 kernelAssetID: feeToken.kernelAssetID,
                 amount: feeAmount
             )
@@ -116,9 +123,9 @@ struct WithdrawPaymentOperation {
         } else {
             feeOutputs = nil
         }
-        Logger.general.info(category: "Withdraw", message: "Withdraw \(withdrawalOutputs.debugDescription), id: \(withdrawalOutputs.outputs.map(\.id))")
+        session.client.logs.general.info(category: "Withdraw", message: "Withdraw \(withdrawalOutputs.debugDescription), id: \(withdrawalOutputs.outputs.map(\.id))")
         if let feeOutputs {
-            Logger.general.info(category: "Withdraw", message: "Fee \(feeOutputs.debugDescription), id: \(feeOutputs.outputs.map(\.id))")
+            session.client.logs.general.info(category: "Withdraw", message: "Fee \(feeOutputs.debugDescription), id: \(feeOutputs.outputs.map(\.id))")
         }
         
         let ghostKeyRequests: [GhostKeyRequest]
@@ -127,12 +134,12 @@ struct WithdrawPaymentOperation {
         } else {
             ghostKeyRequests = GhostKeyRequest.withdrawSubmit(receiverID: cashierID, senderID: senderID, traceID: traceID)
         }
-        let ghostKeys = try await SafeAPI.ghostKeys(requests: ghostKeyRequests)
+        let ghostKeys = try await session.client.http.ghostKeys(requests: ghostKeyRequests)
         let feeOutputKeys = ghostKeys[0].keys.joined(separator: ",")
         let feeOutputMask = ghostKeys[0].mask
         let changeKeys = ghostKeys[1].keys.joined(separator: ",")
         let changeMask = ghostKeys[1].mask
-        Logger.general.info(category: "Withdraw", message: "GhostKeys ready")
+        session.client.logs.general.info(category: "Withdraw", message: "GhostKeys ready")
         
         var error: NSError?
         
@@ -154,7 +161,7 @@ struct WithdrawPaymentOperation {
         guard let withdrawalTx, error == nil else {
             throw Error.buildWithdrawalTx(error)
         }
-        Logger.general.info(category: "Withdraw", message: "Withdrawal tx built")
+        session.client.logs.general.info(category: "Withdraw", message: "Withdrawal tx built")
         
         var verifyRequests = [TransactionRequest(id: traceID, raw: withdrawalTx.raw)]
         let feeTx: String?
@@ -179,13 +186,13 @@ struct WithdrawPaymentOperation {
             }
             verifyRequests.append(TransactionRequest(id: feeTraceID, raw: tx.raw))
             feeTx = tx.raw
-            Logger.general.info(category: "Withdraw", message: "Fee tx built")
+            session.client.logs.general.info(category: "Withdraw", message: "Fee tx built")
         } else {
             feeTx = nil
         }
         
-        Logger.general.info(category: "Withdraw", message: "Will verify: \(verifyRequests.map(\.id))")
-        let verifyResponses = try await SafeAPI.requestTransaction(requests: verifyRequests)
+        session.client.logs.general.info(category: "Withdraw", message: "Will verify: \(verifyRequests.map(\.id))")
+        let verifyResponses = try await session.client.http.requestTransaction(requests: verifyRequests)
         guard let withdrawalVerifyResponse = verifyResponses.first(where: { $0.requestID == traceID }) else {
             throw Error.missingWithdrawalResponse
         }
@@ -202,7 +209,7 @@ struct WithdrawPaymentOperation {
         guard let signedWithdrawal, error == nil else {
             throw Error.signWithdrawal(error)
         }
-        Logger.general.info(category: "Withdraw", message: "Withdrawal signed")
+        session.client.logs.general.info(category: "Withdraw", message: "Withdrawal signed")
         let now = Date().toUTCString()
         let broadcastRequests: [TransactionRequest]
         let withdrawalSnapshotAmount = isFeeTokenDifferent ? withdrawalAmount : withdrawalAmount + feeAmount
@@ -233,7 +240,7 @@ struct WithdrawPaymentOperation {
             guard let signedFee, error == nil else {
                 throw Error.signFee(error)
             }
-            Logger.general.info(category: "Withdraw", message: "Fee signed")
+            session.client.logs.general.info(category: "Withdraw", message: "Fee signed")
             let feeSnapshot = SafeSnapshot(
                 type: .snapshot,
                 assetID: feeToken.assetID,
@@ -244,7 +251,8 @@ struct WithdrawPaymentOperation {
                 transactionHash: signedFee.hash,
                 createdAt: now,
                 traceID: feeTraceID, 
-                inscriptionHash: nil
+                inscriptionHash: nil,
+                withdrawal: nil,
             )
             broadcastRequests = [
                 TransactionRequest(id: traceID, raw: signedWithdrawal.raw),
@@ -265,43 +273,48 @@ struct WithdrawPaymentOperation {
                                type: .fee,
                                createdAt: now),
             ]
-            Logger.general.info(category: "Withdraw", message: "Will sign: \(spendingOutputIDs)")
-            OutputDAO.shared.signOutputs(with: spendingOutputIDs) { db in
-                if let change = signedWithdrawal.change {
-                    let output = Output(change: change,
-                                        asset: withdrawalToken.kernelAssetID,
-                                        mask: ghostKeys[1].mask,
-                                        keys: ghostKeys[1].keys,
-                                        lastOutput: withdrawalOutputs.lastOutput)
+            session.client.logs.general.info(category: "Withdraw", message: "Will sign: \(spendingOutputIDs)")
+            var outputs: [Output] = []
+            if let change = signedWithdrawal.change {
+                let output = Output(change: change,
+                                    asset: withdrawalToken.kernelAssetID,
+                                    mask: ghostKeys[1].mask,
+                                    keys: ghostKeys[1].keys,
+                                    lastOutput: withdrawalOutputs.lastOutput)
+                outputs.append(output)
+                session.client.logs.general.info(category: "Withdraw", message: "Saved change output: \(output.amount)")
+            } else {
+                session.client.logs.general.info(category: "Withdraw", message: "No change")
+            }
+            if let change = signedFee.change {
+                let output = Output(change: change,
+                                    asset: feeToken.kernelAssetID,
+                                    mask: ghostKeys[1].mask,
+                                    keys: ghostKeys[2].keys,
+                                    lastOutput: feeOutputs.lastOutput)
+                outputs.append(output)
+                session.client.logs.general.info(category: "Withdraw", message: "Saved fee change output: \(output.amount)")
+            } else {
+                session.client.logs.general.info(category: "Withdraw", message: "No fee change")
+            }
+            try await session.client.signOutputs(with: spendingOutputIDs) { [session, outputs, withdrawalToken, feeToken] db in
+                for output in outputs {
                     try output.save(db)
-                    Logger.general.info(category: "Withdraw", message: "Saved change output: \(output.amount)")
-                } else {
-                    Logger.general.info(category: "Withdraw", message: "No change")
                 }
-                if let change = signedFee.change {
-                    let output = Output(change: change,
-                                        asset: feeToken.kernelAssetID,
-                                        mask: ghostKeys[1].mask,
-                                        keys: ghostKeys[2].keys,
-                                        lastOutput: feeOutputs.lastOutput)
-                    try output.save(db)
-                    Logger.general.info(category: "Withdraw", message: "Saved fee change output: \(output.amount)")
-                } else {
-                    Logger.general.info(category: "Withdraw", message: "No fee change")
+                try session.client.savePaymentSnapshots([withdrawalSnapshot, feeSnapshot], db: db)
+                for transaction in rawTransactions {
+                    try transaction.save(db)
                 }
-                try rawTransactions.save(db)
-                try UTXOService.shared.updateBalance(assetID: withdrawalToken.assetID,
-                                                     kernelAssetID: withdrawalToken.kernelAssetID,
-                                                     db: db)
-                try UTXOService.shared.updateBalance(assetID: feeToken.assetID,
-                                                     kernelAssetID: feeToken.kernelAssetID,
-                                                     db: db)
-                try SafeSnapshotDAO.shared.save(snapshot: withdrawalSnapshot, db: db)
-                try SafeSnapshotDAO.shared.save(snapshot: feeSnapshot, db: db)
-                try Trace.filter(key: traceID).updateAll(db, Trace.column(of: .snapshotId).set(to: withdrawalSnapshot.id))
-                db.afterNextTransaction { _ in
-                    Logger.general.info(category: "Withdraw", message: "Outputs signed")
-                }
+                try session.utxoService.updateBalance(
+                    assetID: withdrawalToken.assetID,
+                    kernelAssetID: withdrawalToken.kernelAssetID,
+                    db: db,
+                )
+                try session.utxoService.updateBalance(
+                    assetID: feeToken.assetID,
+                    kernelAssetID: feeToken.kernelAssetID,
+                    db: db,
+                )
             }
         } else {
             broadcastRequests = [
@@ -314,54 +327,45 @@ struct WithdrawPaymentOperation {
                                                 state: .unspent,
                                                 type: .withdrawal,
                                                 createdAt: now)
-            Logger.general.info(category: "Withdraw", message: "Will sign: \(spendingOutputIDs)")
-            OutputDAO.shared.signOutputs(with: spendingOutputIDs) { db in
-                if let change = signedWithdrawal.change {
-                    let output = Output(change: change,
-                                        asset: withdrawalToken.kernelAssetID,
-                                        mask: ghostKeys[1].mask,
-                                        keys: ghostKeys[1].keys,
-                                        lastOutput: withdrawalOutputs.lastOutput)
+            session.client.logs.general.info(category: "Withdraw", message: "Will sign: \(spendingOutputIDs)")
+            var outputs: [Output] = []
+            if let change = signedWithdrawal.change {
+                let output = Output(change: change,
+                                    asset: withdrawalToken.kernelAssetID,
+                                    mask: ghostKeys[1].mask,
+                                    keys: ghostKeys[1].keys,
+                                    lastOutput: withdrawalOutputs.lastOutput)
+                outputs.append(output)
+                session.client.logs.general.info(category: "Withdraw", message: "Saved change output: \(output.id), amount: \(change.amount)")
+            }
+            try await session.client.signOutputs(with: spendingOutputIDs) { [session, outputs, withdrawalToken] db in
+                for output in outputs {
                     try output.save(db)
-                    Logger.general.info(category: "Withdraw", message: "Saved change output: \(output.id), amount: \(change.amount)")
                 }
+                try session.client.savePaymentSnapshots([withdrawalSnapshot], db: db)
                 try rawTransaction.save(db)
-                try UTXOService.shared.updateBalance(assetID: withdrawalToken.assetID,
-                                                     kernelAssetID: withdrawalToken.kernelAssetID,
-                                                     db: db)
-                try SafeSnapshotDAO.shared.save(snapshot: withdrawalSnapshot, db: db)
-                try Trace.filter(key: traceID).updateAll(db, Trace.column(of: .snapshotId).set(to: withdrawalSnapshot.id))
-                db.afterNextTransaction { _ in
-                    Logger.general.info(category: "Withdraw", message: "Outputs signed")
-                }
+                try session.utxoService.updateBalance(
+                    assetID: withdrawalToken.assetID,
+                    kernelAssetID: withdrawalToken.kernelAssetID,
+                    db: db,
+                )
             }
         }
         let broadcastRequestIDs = broadcastRequests.map(\.id)
-        try await SafeAPI.withRetryingOnServerError(maxNumberOfTries: 20) {
-            Logger.general.info(category: "Withdraw", message: "Will broadcast tx: \(broadcastRequestIDs), hash: \(signedWithdrawal.hash)")
-            try await SafeAPI.postTransaction(requests: broadcastRequests)
-        } shouldRetry: {
-            do {
-                _ = try await SafeAPI.transaction(id: traceID)
-                Logger.general.warn(category: "Withdraw", message: "Found tx, stop retrying")
-                return false
-            } catch {
-                Logger.general.warn(category: "Withdraw", message: "Keep retrying: \(error)")
-                return true
-            }
+        _ = try await session.client.broadcast(requests: broadcastRequests, checking: [traceID])
+        await session.markBroadcastTransactionsSigned(requestIDs: broadcastRequestIDs)
+        try? await session.client.userStore { store in
+            try await store.markAddressUsed(
+                chainID: withdrawalToken.chainID,
+                destination: address.destination,
+                tag: address.tag,
+                usedAt: Date(),
+            )
         }
-        Logger.general.info(category: "Withdraw", message: "Will sign raw txs")
-        RawTransactionDAO.shared.signRawTransactions(requestIDs: broadcastRequestIDs)
-        AddressDAO.shared.markAddressUsed(
-            chainID: withdrawalToken.chainID,
-            destination: address.destination,
-            tag: address.tag,
-            usedAt: Date(),
-        )
         NotificationCenter.default.post(onMainThread: dismissSearchNotification, object: nil)
-        Logger.general.info(category: "Withdraw", message: "RawTx signed")
+        session.client.logs.general.info(category: "Withdraw", message: "RawTx signed")
         if let addressID {
-            AppGroupUserDefaults.Wallet.withdrawnAddressIds[addressID] = true
+            session.client.userDefaults.wallet.modify(.withdrawnAddressIDs) { $0[addressID] = true }
         }
     }
     

@@ -1,30 +1,33 @@
 import UIKit
+import MixinClient
 import OrderedCollections
-import Alamofire
-import MixinServices
 
 class TradeTokenSelectorViewController: ChainCategorizedTokenSelectorViewController<BalancedSwapToken> {
     
+    let session: SignedInSession
+    
     let intent: TokenSelectorIntent
-    let recentAssetIDsKey: PropertiesDAO.Key
+    let recentAssetIDsKey: Property.Key
     let stockTokens: [BalancedSwapToken]
     
-    weak var searchRequest: Request?
+    var searchRequest: Task<Void, Never>?
     
     var onSelected: ((BalancedSwapToken) -> Void)?
     
     init(
+        session: SignedInSession,
         intent: TokenSelectorIntent,
         selectedAssetID: String?,
         defaultTokens: [BalancedSwapToken],
         stockTokens: [BalancedSwapToken],
     ) {
+        self.session = session
         self.intent = intent
         self.recentAssetIDsKey = switch intent {
         case .send:
-                .mixinSwapRecentSendIDs
+            .mixinSwapRecentSendIDs
         case .receive:
-                .mixinSwapRecentReceiveIDs
+            .mixinSwapRecentReceiveIDs
         }
         self.stockTokens = stockTokens
         super.init(
@@ -51,14 +54,24 @@ class TradeTokenSelectorViewController: ChainCategorizedTokenSelectorViewControl
     }
     
     override func saveRecentsToStorage(tokens: any Sequence<BalancedSwapToken>) {
-        PropertiesDAO.shared.set(
-            jsonObject: tokens.map(\.assetID),
-            forKey: recentAssetIDsKey
-        )
+        let ids = tokens.map(\.assetID)
+        Task {
+            do {
+                try await session.client.properties.set(jsonObject: ids, forKey: recentAssetIDsKey)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradeTokenSelectorViewController")
+            }
+        }
     }
     
     override func clearRecentsStorage() {
-        PropertiesDAO.shared.removeValue(forKey: recentAssetIDsKey)
+        Task {
+            do {
+                try await session.client.properties.delete(key: recentAssetIDsKey)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradeTokenSelectorViewController")
+            }
+        }
     }
     
     override func tokens(from allTokens: [BalancedSwapToken], filteredBy group: Group) -> [BalancedSwapToken] {
@@ -111,7 +124,7 @@ class TradeTokenSelectorViewController: ChainCategorizedTokenSelectorViewControl
             "asset_symbol": token.symbol,
             "chain": token.chain.name
         ]
-        reporter.report(event: .tradeSpotTokenSelect, tags: tags)
+        EventReporting.report(event: .tradeSpotTokenSelect, tags: tags)
     }
     
     override func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {

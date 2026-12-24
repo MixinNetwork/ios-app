@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinFoundation
 
 enum MarketDashboardOrder: Equatable, CustomDebugStringConvertible {
     
@@ -44,7 +44,8 @@ enum MarketDashboardOrder: Equatable, CustomDebugStringConvertible {
     
     static func derived(
         category: MarketDashboardViewController.Category,
-        subCategoryIndex: Int
+        subCategoryIndex: Int,
+        cryptoMarketChangePeriod: MarketChangePeriod,
     ) -> MarketDashboardOrder {
         switch category {
         case .watchlist:
@@ -56,7 +57,7 @@ enum MarketDashboardOrder: Equatable, CustomDebugStringConvertible {
             }
         case .crypto:
             let subCategory = MarketDashboardViewController.CryptoSubCategory.allCases[subCategoryIndex]
-            return .crypto(.derived(subCategory: subCategory))
+            return .crypto(.derived(subCategory: subCategory, changePeriod: cryptoMarketChangePeriod))
         case .perps:
             let subCategory = MarketDashboardViewController.PerpsSubCategory.allCases[subCategoryIndex]
             return .perps(.derived(subCategory: subCategory))
@@ -79,7 +80,10 @@ extension Market.Ordering {
     static let watchlistDefault = Market.Ordering(field: .addedAt, direction: .descending)
     static let stocksDefault = Market.Ordering(field: .rowid, direction: .ascending)
     
-    static func derived(subCategory: MarketDashboardViewController.CryptoSubCategory) -> Market.Ordering {
+    static func derived(
+        subCategory: MarketDashboardViewController.CryptoSubCategory,
+        changePeriod: MarketChangePeriod,
+    ) -> Market.Ordering {
         switch subCategory {
         case .watchlist:
             watchlistDefault
@@ -89,12 +93,12 @@ extension Market.Ordering {
             stocksDefault
         case .topGainer:
             Market.Ordering(
-                field: .change(AppGroupUserDefaults.User.cryptoMarketChangePeriod),
+                field: .change(changePeriod),
                 direction: .descending
             )
         case .topLoser:
             Market.Ordering(
-                field: .change(AppGroupUserDefaults.User.cryptoMarketChangePeriod),
+                field: .change(changePeriod),
                 direction: .ascending
             )
         case .all:

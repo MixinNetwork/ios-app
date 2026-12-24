@@ -34,10 +34,6 @@ open class Asset: Codable, DatabaseColumnConvertible, FetchableRecord, TableReco
         public let tag: String
         public let properties: [String]?
         
-        public var payToWitness: Bool {
-            properties?.contains("P2WPKH_V0") ?? false
-        }
-        
         public init(destination: String, tag: String, properties: [String]?) {
             self.destination = destination
             self.tag = tag
@@ -67,14 +63,6 @@ open class Asset: Codable, DatabaseColumnConvertible, FetchableRecord, TableReco
     public let reserve: String
     public let depositEntries: [DepositEntry]
     public let withdrawalMemoPossibility: String?
-    
-    public var preferredDepositEntry: DepositEntry? {
-        if depositEntries.count > 1 {
-            return depositEntries.first(where: \.payToWitness) ?? depositEntries.first
-        } else {
-            return depositEntries.first
-        }
-    }
     
     public required init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -162,19 +150,5 @@ extension Asset {
     public var usesTag: Bool {
         assetId == AssetID.xrp
     }
-    
-}
-
-extension Asset {
-    
-    public var isDepositSupported: Bool {
-        !Self.depositNotSupportedAssetIds.contains(assetId)
-    }
-    
-    private static let depositNotSupportedAssetIds: Set<String> = [
-        AssetID.mgd,
-        AssetID.classicBTM,
-        AssetID.omniUSDT,
-    ]
     
 }

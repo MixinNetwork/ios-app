@@ -1,7 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class StickerPreviewViewController: UIViewController {
+    
+    private let stickerStore: StickerStore
     
     @IBOutlet weak var stickersContentView: UIView!
     @IBOutlet weak var activityIndicatorView: ActivityIndicatorView!
@@ -26,7 +28,8 @@ final class StickerPreviewViewController: UIViewController {
         return button
     }()
     
-    init(message: MessageItem) {
+    init(stickerStore: StickerStore, message: MessageItem) {
+        self.stickerStore = stickerStore
         self.message = message
         let nib = R.nib.stickerPreviewView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -50,38 +53,29 @@ final class StickerPreviewViewController: UIViewController {
         stickerView.load(message: message)
         stickerView.startAnimating()
         if let stickerId = message.stickerId {
-            DispatchQueue.global().async { [weak self] in
-                if let album = AlbumDAO.shared.getAlbum(stickerId: stickerId, category: .SYSTEM) {
-                    let stickers = StickerDAO.shared.getStickers(albumId: album.albumId)
-                    let albumItem = AlbumItem(album: album, stickers: stickers)
-                    DispatchQueue.main.async {
-                        self?.reloadData(albumItem: albumItem)
-                    }
+            stickerStore.client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [weak self, stickerStore] in
+                let client = stickerStore.client
+                let local: AlbumItem?
+                if let album = try await client.stickers.systemAlbum(stickerID: stickerId) {
+                    let items = try await client.stickers.items(albumIDs: [album.albumID])
+                    let item = AlbumItem(album: album, stickers: items[album.albumID] ?? [])
+                    self?.reloadData(albumItem: item)
+                    local = item
+                } else {
+                    local = nil
                 }
-                if case let .success(response) = StickerAPI.sticker(stickerId: stickerId) {
-                    if let sticker = StickerDAO.shared.insertOrUpdateSticker(sticker: response) {
-                        DispatchQueue.main.async {
-                            self?.stickerView.load(sticker: sticker)
-                        }
+                let response = try await client.http.stickers(id: stickerId)
+                try await client.stickers.upsertPreservingLastUseAt(response.sticker())
+                self?.stickerView.load(url: response.assetURL, persistent: local?.isAdded ?? false)
+                if let id = response.albumID, !id.isEmpty {
+                    self?.activityIndicatorView.startAnimating()
+                    defer {
+                        self?.activityIndicatorView.stopAnimating()
                     }
-                    if let albumID = response.albumId, !albumID.isEmpty {
-                        DispatchQueue.main.async {
-                            self?.activityIndicatorView.startAnimating()
-                        }
-                        if case let .success(album) = StickerAPI.album(albumId: albumID),
-                           album.category != AlbumCategory.PERSONAL.rawValue,
-                           case let .success(stickers) = StickerAPI.stickers(albumId: albumID)
-                        {
-                            AlbumDAO.shared.insertOrUpdateAblum(album: album)
-                            let stickers = StickerDAO.shared.insertOrUpdateStickers(stickers: stickers, albumId: albumID)
-                            let albumItem = AlbumItem(album: album, stickers: stickers)
-                            DispatchQueue.main.async {
-                                self?.reloadData(albumItem: albumItem)
-                            }
-                        }
-                        DispatchQueue.main.async {
-                            self?.activityIndicatorView.stopAnimating()
-                        }
+                    let album = try await client.http.stickerAlbum(id: id)
+                    if album.category != "PERSONAL" {
+                        let item = try await stickerStore.sync(album: album)
+                        self?.reloadData(albumItem: item)
                     }
                 }
             }
@@ -110,9 +104,9 @@ final class StickerPreviewViewController: UIViewController {
             return
         }
         if albumItem.isAdded {
-            StickerStore.remove(item: albumItem)
+            self.stickerStore.setAdded(false, item: albumItem)
         } else {
-            StickerStore.add(item: albumItem)
+            self.stickerStore.setAdded(true, item: albumItem)
         }
         self.albumItem?.isAdded.toggle()
         updateStickerActionButton()
@@ -160,7 +154,7 @@ extension StickerPreviewViewController {
             collectionView.reloadData()
             updatePreferredContentSizeHeight()
             if let stickerID = message.stickerId,
-               let index = albumItem.stickers.firstIndex(where: { $0.stickerId == stickerID })
+               let index = albumItem.stickers.firstIndex(where: { $0.stickerID == stickerID })
             {
                 let indexPath = IndexPath(item: index, section: 0)
                 collectionView.selectItem(at: indexPath, animated: false, scrollPosition: .centeredHorizontally)

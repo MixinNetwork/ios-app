@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewController {
     
@@ -11,10 +11,10 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
     private var pearlFeeCalculator: Pearl.TaprootFeeCalculator?
     private var solanaFeeCalculatingOperation: SolanaTransferToAddressOperation?
     
-    init(payment: Web3SendingTokenToAddressPayment) {
+    init(session: SignedInSession, payment: Web3SendingTokenToAddressPayment) {
         self.payment = payment
         let token = payment.token
-        super.init(token: token, precision: token.precision)
+        super.init(session: session, token: token, precision: token.precision)
     }
     
     required init?(coder: NSCoder) {
@@ -30,7 +30,7 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
             titleView.subtitle = label
             titleView.subtitleStyle = .label(backgroundColor: R.color.address_label()!)
             navigationItem.titleView = titleView
-        case let .wallet(wallet):
+        case let .wallet(wallet), let .walletWithoutSecret(wallet):
             switch wallet {
             case .privacy:
                 navigationItem.titleView = WalletIdentifyingNavigationTitleView(
@@ -98,20 +98,23 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
                 let operation: Web3TransferOperation
                 switch payment.chain.specification {
                 case .bitcoin:
-                    operation = try BitcoinTransferToAddressOperation(
+                    operation = try await BitcoinTransferToAddressOperation(
+                        signedInSession: session,
                         payment: payment,
-                        decimalAmount: amount
+                        decimalAmount: amount,
                     )
                 case .pearl:
-                    operation = try PearlTransferToAddressOperation(
+                    operation = try await PearlTransferToAddressOperation(
+                        signedInSession: session,
                         payment: payment,
-                        decimalAmount: amount
+                        decimalAmount: amount,
                     )
                 case .evm(let chainID):
                     guard let fee else {
                         throw ReviewError.feeNotReady
                     }
-                    let op = try EVMTransferToAddressOperation(
+                    let op = try await EVMTransferToAddressOperation(
+                        signedInSession: session,
                         evmChainID: chainID,
                         payment: payment,
                         decimalAmount: amount,
@@ -123,7 +126,8 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
                     guard let solanaFeeCalculatingOperation, let fee else {
                         throw ReviewError.feeNotReady
                     }
-                    let op = try SolanaTransferToAddressOperation(
+                    let op = try await SolanaTransferToAddressOperation(
+                        signedInSession: session,
                         payment: payment,
                         decimalAmount: amount,
                         feePolicy: .prefersGasless,
@@ -137,6 +141,7 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
                 }
                 await MainActor.run {
                     let transfer = Web3TransferPreviewViewController(
+                        session: session,
                         operation: operation,
                         proposer: .user(toAddressLabel: payment.toAddressLabel),
                     )
@@ -322,6 +327,7 @@ extension Web3TransferInputAmountViewController: AddTokenMethodSelectorViewContr
         case .trade:
             UserOperationAnalytics.tradeSource = .transfer
             next = TradeViewController(
+                session: session,
                 wallet: .common(payment.wallet),
                 trading: .simpleSpot,
                 sendAssetID: nil,
@@ -330,6 +336,7 @@ extension Web3TransferInputAmountViewController: AddTokenMethodSelectorViewContr
             )
         case .deposit:
             next = DepositViewController(
+                session: session,
                 wallet: payment.wallet,
                 token: feeToken,
                 switchingBetweenNetworks: false
@@ -364,13 +371,14 @@ extension Web3TransferInputAmountViewController {
                 let fee: Web3TransferOperation.Fee
                 switch payment.chain.specification {
                 case .bitcoin:
-                    let feeToken = try payment.chain.feeToken(
-                        walletID: payment.wallet.walletID
+                    let feeToken = try await payment.chain.feeToken(
+                        walletID: payment.wallet.walletID,
+                        web3Store: session.web3Store,
                     )
                     guard let feeToken else {
                         throw FeeEstimationError.missingFeeToken(payment.chain.feeTokenAssetID)
                     }
-                    let outputs = Web3OutputDAO.shared.outputs(
+                    let outputs = try await session.web3Store.outputs.outputs(
                         address: payment.fromAddress.destination,
                         assetID: payment.token.assetID,
                         status: [.unspent, .pending]
@@ -379,7 +387,7 @@ extension Web3TransferInputAmountViewController {
                     if let bitcoinFeeCalculator {
                         calculator = bitcoinFeeCalculator
                     } else {
-                        let info = try await RouteAPI.bitcoinNetworkInfo(feeRate: nil)
+                        let info = try await session.route.rpc.bitcoinNetworkInfo(feeRate: nil)
                         calculator = Bitcoin.P2WPKHFeeCalculator(
                             outputs: outputs,
                             rate: info.decimalFeeRate,
@@ -403,13 +411,14 @@ extension Web3TransferInputAmountViewController {
                         self.solanaFeeCalculatingOperation = nil
                     }
                 case .pearl:
-                    let feeToken = try payment.chain.feeToken(
-                        walletID: payment.wallet.walletID
+                    let feeToken = try await payment.chain.feeToken(
+                        walletID: payment.wallet.walletID,
+                        web3Store: session.web3Store,
                     )
                     guard let feeToken else {
                         throw FeeEstimationError.missingFeeToken(payment.chain.feeTokenAssetID)
                     }
-                    let outputs = Web3OutputDAO.shared.outputs(
+                    let outputs = try await session.web3Store.outputs.outputs(
                         address: payment.fromAddress.destination,
                         assetID: payment.token.assetID,
                         status: [.unspent, .pending]
@@ -418,7 +427,7 @@ extension Web3TransferInputAmountViewController {
                     if let pearlFeeCalculator {
                         calculator = pearlFeeCalculator
                     } else {
-                        let info = try await RouteAPI.pearlNetworkInfo(feeRate: nil)
+                        let info = try await session.route.rpc.pearlNetworkInfo(feeRate: nil)
                         calculator = Pearl.TaprootFeeCalculator(
                             outputs: outputs,
                             rate: info.decimalFeeRate,
@@ -442,7 +451,8 @@ extension Web3TransferInputAmountViewController {
                         self.solanaFeeCalculatingOperation = nil
                     }
                 case .evm(let chainID):
-                    let operation = try EVMTransferToAddressOperation(
+                    let operation = try await EVMTransferToAddressOperation(
+                        signedInSession: session,
                         evmChainID: chainID,
                         payment: payment,
                         decimalAmount: 0,
@@ -455,7 +465,8 @@ extension Web3TransferInputAmountViewController {
                         self.solanaFeeCalculatingOperation = nil
                     }
                 case .solana:
-                    let operation = try SolanaTransferToAddressOperation(
+                    let operation = try await SolanaTransferToAddressOperation(
+                        signedInSession: session,
                         payment: payment,
                         decimalAmount: 0,
                         feePolicy: .prefersGasless,
@@ -486,10 +497,12 @@ extension Web3TransferInputAmountViewController {
                     self.reviewButton.isBusy = false
                     self.reloadViewsWithBalanceRequirements()
                 }
-            } catch MixinAPIResponseError.unauthorized {
+            } catch HTTPClient.HTTPClientError.response(.unauthorized) {
+                return
+            } catch let error as APIResponseError where error == .unauthorized {
                 return
             } catch {
-                Logger.general.debug(category: "Web3InputAmount", message: "\(error)")
+                MixinLogger.debug(category: "Web3InputAmount", message: "\(error)")
                 try await Task.sleep(nanoseconds: 3 * NSEC_PER_SEC)
                 DispatchQueue.main.async { [weak self] in
                     self?.reloadFee(payment: payment, transferAmount: transferAmount)

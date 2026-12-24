@@ -1,9 +1,10 @@
+import MixinClient
 import UIKit
-import MixinServices
+import MessagingEngine
 
 class DataMessageCell: CardMessageCell<DataMessageExtensionIconView, CardMessageTitleView>, AttachmentLoadingMessageCell, AudioCell {
     
-    weak var attachmentLoadingDelegate: AttachmentLoadingMessageCellDelegate?
+    var transferObservation: AttachmentTransferObservation?
     
     var operationButton: NetworkOperationButton! {
         leftView.operationButton
@@ -14,7 +15,7 @@ class DataMessageCell: CardMessageCell<DataMessageExtensionIconView, CardMessage
             guard let mediaStatus = (viewModel as? DataMessageViewModel)?.mediaStatus else {
                 return
             }
-            guard mediaStatus == MediaStatus.DONE.rawValue || mediaStatus == MediaStatus.READ.rawValue else {
+            guard mediaStatus == MediaStatus.done.rawValue || mediaStatus == MediaStatus.read.rawValue else {
                 return
             }
             switch style {
@@ -48,15 +49,15 @@ class DataMessageCell: CardMessageCell<DataMessageExtensionIconView, CardMessage
                                   action: #selector(operationAction(_:)),
                                   for: .touchUpInside)
         titleLabel.textColor = .text
-        titleLabel.font = MessageFontSet.cardTitle.scaled
         titleLabel.adjustsFontForContentSizeCategory = true
         subtitleLabel.textColor = R.color.text_tertiary()!
-        subtitleLabel.font = MessageFontSet.cardSubtitle.scaled
         subtitleLabel.adjustsFontForContentSizeCategory = true
     }
     
     override func render(viewModel: MessageViewModel) {
         super.render(viewModel: viewModel)
+        titleLabel.font = viewModel.fonts.cardTitle
+        subtitleLabel.font = viewModel.fonts.cardSubtitle
         if let viewModel = viewModel as? DataMessageViewModel {
             updateOperationButtonStyle()
             if let mime = viewModel.message.mediaMimeType, let name = FileManager.default.pathExtension(mimeType: mime) {
@@ -65,7 +66,7 @@ class DataMessageCell: CardMessageCell<DataMessageExtensionIconView, CardMessage
                 leftView.extensionNameLabel.text = "FILE"
             }
             titleLabel.text = viewModel.message.name ?? " "
-            let mediaExpired = viewModel.mediaStatus == MediaStatus.EXPIRED.rawValue
+            let mediaExpired = viewModel.mediaStatus == MediaStatus.expired.rawValue
             subtitleLabel.text =  mediaExpired ? R.string.localizable.expired() : viewModel.sizeRepresentation
             if viewModel.isListPlayable && viewModel.transcriptId == nil {
                 PlaylistManager.shared.register(cell: self, for: viewModel.message.messageId)
@@ -74,7 +75,7 @@ class DataMessageCell: CardMessageCell<DataMessageExtensionIconView, CardMessage
     }
     
     @objc func operationAction(_ sender: Any) {
-        attachmentLoadingDelegate?.attachmentLoadingCellDidSelectNetworkOperation(self)
+        toggleAttachmentTransfer()
     }
     
     func updateProgress() {

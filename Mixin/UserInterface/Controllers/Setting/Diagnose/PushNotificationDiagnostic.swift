@@ -1,6 +1,7 @@
 import UIKit
-import MixinServices
+import MixinClient
 
+@MainActor
 final class PushNotificationDiagnostic {
     
     enum TokenStatus {
@@ -8,11 +9,12 @@ final class PushNotificationDiagnostic {
         case unauthorized
         case requested(Date)
         case failed(Error)
-        case sent(Date)
+        case success(Date)
     }
     
     enum RegistrationStatus {
         case unknown
+        case noSession
         case success(Date)
         case failed(Error)
     }
@@ -42,12 +44,14 @@ final class PushNotificationDiagnostic {
             "Request at \(date)"
         case .failed(let error):
             error.localizedDescription
-        case .sent(let date):
-            "Sent at \(date)"
+        case .success(let date):
+            "Success at \(date)"
         }
         let registrationStatus = switch registration {
         case .unknown:
             "Unknown"
+        case .noSession:
+            "No Session"
         case .success(let date):
             "Success at \(date)"
         case .failed(let error):
@@ -59,16 +63,9 @@ final class PushNotificationDiagnostic {
         """
     }
     
-    private init() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(reset),
-            name: LoginManager.didLogoutNotification,
-            object: nil
-        )
-    }
+    private init() {}
     
-    @objc private func reset() {
+    func reset() {
         token = .never
         registration = .unknown
     }

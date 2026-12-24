@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TradeViewController: UIViewController {
     
@@ -25,6 +25,8 @@ final class TradeViewController: UIViewController {
     @IBOutlet weak var collectionView: UICollectionView!
     @IBOutlet weak var containerView: UIView!
     
+    let session: SignedInSession
+    
     private let allTradings: [Trading]
     private let wallet: Wallet
     private let supportedChainIDs: Set<String>? // nil for all
@@ -34,6 +36,7 @@ final class TradeViewController: UIViewController {
     private var tradingViewController: UIViewController?
     
     init?(
+        session: SignedInSession,
         wallet: Wallet,
         supportedChainIDs: Set<String>? = nil, // nil for all
         trading: Trading?,
@@ -41,8 +44,9 @@ final class TradeViewController: UIViewController {
         receiveAssetID: String?,
         referral: String?,
     ) {
+        self.session = session
         var trading = trading
-        ?? Trading(rawValue: AppGroupUserDefaults.Wallet.tradeMode)
+        ?? Trading(rawValue: session.client.userDefaults.wallet[.tradeMode])
         ?? .simpleSpot
         let allTradings: [Trading]
         switch wallet {
@@ -134,7 +138,7 @@ final class TradeViewController: UIViewController {
     }
     
     @objc private func presentOrders(_ sender: Any) {
-        let menu = TradeMoreMenuViewController(wallet: wallet)
+        let menu = TradeMoreMenuViewController(session: session, wallet: wallet)
         let navigation = UINavigationController(rootViewController: menu)
         present(navigation, animated: true)
         let reportingTab = switch trading {
@@ -145,7 +149,7 @@ final class TradeViewController: UIViewController {
         case .perpetualFutures:
             "perps"
         }
-        reporter.report(event: .tradeMoreMenu, tags: ["tab": reportingTab])
+        EventReporting.report(event: .tradeMoreMenu, tags: ["tab": reportingTab])
     }
     
 }
@@ -164,10 +168,10 @@ extension TradeViewController: UICollectionViewDataSource {
             cell.badgeView.isHidden = true
         case .advancedSpot:
             cell.label.text = R.string.localizable.trade_advanced()
-            cell.badgeView.isHidden = BadgeManager.shared.hasViewed(identifier: .advancedTrade)
+            cell.badgeView.isHidden = session.badges.hasViewed(.advancedTrade)
         case .perpetualFutures:
             cell.label.text = R.string.localizable.perpetual()
-            cell.badgeView.isHidden = BadgeManager.shared.hasViewed(identifier: .perps)
+            cell.badgeView.isHidden = session.badges.hasViewed(.perps)
         }
         return cell
     }
@@ -195,14 +199,14 @@ extension TradeViewController {
         case .simpleSpot:
             break
         case .advancedSpot:
-            BadgeManager.shared.setHasViewed(identifier: .advancedTrade)
+            session.badges.markViewed(.advancedTrade)
         case .perpetualFutures:
-            BadgeManager.shared.setHasViewed(identifier: .perps)
+            session.badges.markViewed(.perps)
         }
         if let cell = collectionView.cellForItem(at: indexPath) as? ModernSegmentCell {
             cell.badgeView.isHidden = true
         }
-        AppGroupUserDefaults.Wallet.tradeMode = trading.rawValue
+        session.client.userDefaults.wallet[.tradeMode] = trading.rawValue
         self.trading = trading
         replaceChildViewController(trading: trading, focusOnInput: false)
     }
@@ -234,6 +238,7 @@ extension TradeViewController {
             switch trading {
             case .simpleSpot:
                 tradingViewController = TradeMixinSpotViewController(
+                    session: session,
                     mode: .simple,
                     sendAssetID: context?.sendAssetID,
                     sendAmount: context?.sendAmount,
@@ -243,6 +248,7 @@ extension TradeViewController {
                 )
             case .advancedSpot:
                 tradingViewController = TradeMixinSpotViewController(
+                    session: session,
                     mode: .advanced,
                     sendAssetID: context?.sendAssetID,
                     sendAmount: context?.sendAmount,
@@ -252,6 +258,7 @@ extension TradeViewController {
                 )
             case .perpetualFutures:
                 tradingViewController = TradePerpetualViewController(
+                    session: session,
                     wallet: .privacy
                 )
             }
@@ -259,6 +266,7 @@ extension TradeViewController {
             switch trading {
             case .simpleSpot:
                 tradingViewController = TradeWeb3SpotViewController(
+                    session: session,
                     wallet: wallet,
                     mode: .simple,
                     supportedChainIDs: supportedChainIDs,
@@ -269,6 +277,7 @@ extension TradeViewController {
                 )
             case .advancedSpot:
                 tradingViewController = TradeWeb3SpotViewController(
+                    session: session,
                     wallet: wallet,
                     mode: .advanced,
                     supportedChainIDs: supportedChainIDs,

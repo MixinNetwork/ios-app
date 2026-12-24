@@ -1,10 +1,13 @@
+import MixinStorage
 import UIKit
+import MixinReporting
 import PhotosUI
 import CoreServices
 import SDWebImage
-import MixinServices
 
 final class StickerManagerViewController: UICollectionViewController {
+    
+    private var stickerStore: StickerStore!
     
     private var stickers = [StickerItem]()
     private var isDeleteStickers = false
@@ -29,8 +32,9 @@ final class StickerManagerViewController: UICollectionViewController {
         action: #selector(deleteSelections(_:))
     )
     
-    class func instance() -> UIViewController {
+    class func instance(stickerStore: StickerStore) -> UIViewController {
         let vc = R.storyboard.chat.sticker_manager()!
+        vc.stickerStore = stickerStore
         vc.title = R.string.localizable.my_stickers()
         return vc
     }
@@ -44,14 +48,16 @@ final class StickerManagerViewController: UICollectionViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(fetchStickers),
-            name: StickerDAO.favoriteStickersDidChangeNotification,
-            object: nil
+            name: StickerStore.favoriteStickersDidChangeNotification,
+            object: stickerStore
         )
     }
     
     @objc private func fetchStickers() {
-        DispatchQueue.global().async { [weak self] in
-            let stickers = StickerDAO.shared.getFavoriteStickers()
+        Task { [weak self, stickerStore] in
+            guard let stickers = try? await stickerStore?.client.stickers.favorites() else {
+                return
+            }
             DispatchQueue.main.async {
                 self?.stickers = stickers
                 self?.collectionView?.reloadData()
@@ -74,32 +80,26 @@ final class StickerManagerViewController: UICollectionViewController {
             guard indexPath.row < stickers.count else {
                 return nil
             }
-            return stickers[indexPath.row].stickerId
+            return stickers[indexPath.row].stickerID
         }
         
-        StickerAPI.removeSticker(stickerIds: stickerIds, completion: { [weak self] (result) in
-            switch result {
-            case .success:
-                DispatchQueue.global().async {
-                    if let album = AlbumDAO.shared.getPersonalAlbum() {
-                        StickerRelationshipDAO.shared.removeStickers(albumId: album.albumId, stickerIds: stickerIds)
-                    }
-                    
-                    DispatchQueue.main.async {
-                        guard let weakSelf = self else {
-                            return
-                        }
-                        weakSelf.navigationItem.rightBarButtonItem = weakSelf.selectButton
-                        weakSelf.isDeleteStickers = !weakSelf.isDeleteStickers
-                        weakSelf.collectionView?.allowsMultipleSelection = false
-                        weakSelf.fetchStickers()
-                    }
-                }
-            case let .failure(error):
-                self?.navigationItem.rightBarButtonItem = sender
+        Task { [weak self, stickerStore] in
+            guard let self, let stickerStore else {
+                return
+            }
+            let client = stickerStore.client
+            do {
+                try await client.http.removeStickers(ids: stickerIds)
+                try await client.stickers.removeFavorites(ids: stickerIds)
+                navigationItem.rightBarButtonItem = selectButton
+                isDeleteStickers = false
+                collectionView?.allowsMultipleSelection = false
+                NotificationCenter.default.post(name: StickerStore.favoriteStickersDidChangeNotification, object: stickerStore)
+            } catch {
+                navigationItem.rightBarButtonItem = sender
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
-        })
+        }
     }
     
     @objc private func selectItems(_ sender: Any) {
@@ -180,7 +180,7 @@ extension StickerManagerViewController {
         }
         let handleError = { (error: Error?) in
             if let error = error {
-                reporter.report(error: error)
+                ErrorReporting.report(error: error)
             }
             DispatchQueue.main.async {
                 showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
@@ -200,7 +200,7 @@ extension StickerManagerViewController {
                     guard let self = self else {
                         return
                     }
-                    let vc = StickerAddViewController(source: .image(image))
+                    let vc = StickerAddViewController(stickerStore: self.stickerStore, source: .image(image))
                     self.navigationController?.pushViewController(vc, animated: true)
                 }
             }
@@ -215,7 +215,7 @@ extension StickerManagerViewController {
                     guard let self = self else {
                         return
                     }
-                    let vc = StickerAddViewController(source: .image(image))
+                    let vc = StickerAddViewController(stickerStore: self.stickerStore, source: .image(image))
                     self.navigationController?.pushViewController(vc, animated: true)
                 }
             }

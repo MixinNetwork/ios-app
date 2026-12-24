@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddressBookViewController: UIViewController {
     
@@ -10,6 +10,7 @@ final class AddressBookViewController: UIViewController {
         case pickUp(token: any ValuableToken & OnChainToken, onSelect: (Address) -> Void)
     }
     
+    private let session: SignedInSession
     private let intent: Intent
     
     private weak var searchBoxView: SearchBoxView!
@@ -27,7 +28,8 @@ final class AddressBookViewController: UIViewController {
         }
     }
     
-    init(intent: Intent) {
+    init(session: SignedInSession, intent: Intent) {
+        self.session = session
         self.intent = intent
         switch intent {
         case .manage:
@@ -154,19 +156,19 @@ final class AddressBookViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadLocalAddresses),
-            name: AddressDAO.addressDidChangeNotification,
+            name: UserStore.Addresses.didChangeNotification,
             object: nil
         )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadLocalAddresses),
-            name: ChainDAO.chainsDidChangeNotification,
+            name: UserStore.Chains.didChangeNotification,
             object: nil
         )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadLocalAddresses),
-            name: Web3AddressDAO.addressDidChangeNotification,
+            name: Web3Store.Addresses.addressDidChangeNotification,
             object: nil
         )
         reloadLocalAddresses()
@@ -176,51 +178,52 @@ final class AddressBookViewController: UIViewController {
         case let .pickUp(token, _):
             token.chainID
         }
-        DispatchQueue.global().async {
+        let session = self.session
+        Task {
             let syncingChainIDs: [String]
             if let tokenChainID {
                 syncingChainIDs = [tokenChainID]
             } else {
-                switch AppGroupUserDefaults.Wallet.lastSelectedWallet {
-                case let .common(walletID):
-                    if let wallet = Web3WalletDAO.shared.wallet(id: walletID) {
-                        switch wallet.category.knownCase {
-                        case .importedPrivateKey, .watchAddress:
-                            if Web3AddressDAO.shared.chainIDs(walletID: walletID).isEmpty {
-                                switch RouteAPI.addresses(walletID: walletID) {
-                                case let .success(addresses):
-                                    Web3AddressDAO.shared.save(addresses: addresses)
-                                case let .failure(error):
-                                    Logger.general.error(category: "AddressBook", message: "Failed to sync wallet addresses: \(error)")
-                                }
+                let rawValue = session.client.userDefaults.wallet[.lastSelectedWalletRawValue]
+                if case let .common(walletID) = Wallet.Identifier(rawValue: rawValue),
+                   let wallet = try? await session.web3Store.wallets.wallet(id: walletID)
+                {
+                    switch wallet.category.knownCase {
+                    case .importedPrivateKey, .watchAddress:
+                        let existingChainIDs = (try? await session.web3Store.addresses.chainIDs(walletID: walletID)) ?? []
+                        if existingChainIDs.isEmpty {
+                            do {
+                                let addresses = try await session.route.web3.addresses(walletID: walletID)
+                                try await session.web3Store.addresses.save(addresses: addresses)
+                            } catch {
+                                session.client.logs.general.error(category: "AddressBook", message: "Failed to sync wallet addresses: \(error)")
                             }
-                        case .classic, .importedMnemonic, .none:
-                            break
                         }
+                    case .classic, .importedMnemonic, .none:
+                        break
                     }
-                case .privacy, .safe:
-                    break
                 }
                 // Networks follow all chains, cached ones might be incomplete
-                switch NetworkAPI.chains() {
-                case let .success(chains):
-                    ChainDAO.shared.save(chains)
-                    Web3ChainDAO.shared.save(chains)
-                case let .failure(error):
-                    Logger.general.error(category: "AddressBook", message: "Failed to refresh chains: \(error)")
+                do {
+                    let chains = try await session.client.http.walletChains()
+                    try await session.client.userStore { store in
+                        try await store.chains.save(chains)
+                    }
+                    try await session.web3Store.chains.save(chains)
+                } catch {
+                    session.client.logs.general.error(category: "AddressBook", message: "Failed to refresh chains: \(error)")
                 }
+                let allChains = (try? await session.client.userStore { try await $0.chains.fetchAll() }) ?? [:]
+                let supportedChainIDs = await AddressBookNetwork.currentWalletChainIDs(session: session)
                 syncingChainIDs = AddressBookNetwork.all(
-                    chains: ChainDAO.shared.allChains(),
-                    supportedChainIDs: AddressBookNetwork.currentWalletChainIDs(),
+                    chains: allChains,
+                    supportedChainIDs: supportedChainIDs,
                 ).map(\.chainID)
             }
             for chainID in syncingChainIDs {
-                AddressAPI.addresses(chainID: chainID) { result in
-                    guard case let .success(addresses) = result else {
-                        return
-                    }
-                    DispatchQueue.global().async {
-                        AddressDAO.shared.insertOrUpdateAddress(addresses: addresses)
+                if let addresses = try? await session.client.http.withdrawalAddresses(chainID: chainID) {
+                    try? await session.client.userStore { store in
+                        try await store.saveWithdrawalAddresses(addresses)
                     }
                 }
             }
@@ -250,13 +253,14 @@ final class AddressBookViewController: UIViewController {
     
     @objc private func addAddress(_ sender: Any) {
         searchBoxView.textField.resignFirstResponder()
+        let session = self.session
         let intent = self.intent
         let presenter = presentingViewController
         let onFinish: () -> Void = { [weak presenter] in
             guard let presenter else {
                 return
             }
-            let book = AddressBookViewController(intent: intent)
+            let book = AddressBookViewController(session: session, intent: intent)
             presenter.present(book, animated: true)
         }
         switch intent {
@@ -270,8 +274,9 @@ final class AddressBookViewController: UIViewController {
             }
             presenter?.dismiss(animated: true) {
                 // The native asset of a chain shares the chain's ID
-                AddressBookTokenLoader.load(assetID: network.chainID, chain: network.chain) { token in
+                AddressBookTokenLoader.load(session: session, assetID: network.chainID, chain: network.chain) { token in
                     let input: AddressInfoInputViewController = .newAddress(
+                        session: session,
                         token: token,
                         switchableNetworks: networks,
                         onFinish: onFinish,
@@ -282,6 +287,7 @@ final class AddressBookViewController: UIViewController {
         case let .pickUp(token, _):
             presenter?.dismiss(animated: true) {
                 let input: AddressInfoInputViewController = .newAddress(
+                    session: session,
                     token: token,
                     switchableNetworks: [],
                     onFinish: onFinish,
@@ -299,16 +305,21 @@ final class AddressBookViewController: UIViewController {
         case .pickUp:
             false
         }
-        DispatchQueue.global().async { [weak self] in
-            let supportedChainIDs = usesCurrentWalletChains ? AddressBookNetwork.currentWalletChainIDs() : nil
-            let addresses = AddressDAO.shared.addressItems().filter { address in
+        let session = self.session
+        Task { [weak self] in
+            let supportedChainIDs = usesCurrentWalletChains
+                ? await AddressBookNetwork.currentWalletChainIDs(session: session)
+                : nil
+            let allAddresses = (try? await session.client.userStore { try await $0.withdrawalAddressItems() }) ?? []
+            let addresses = allAddresses.filter { address in
                 (supportedChainIDs?.contains(address.chainId) ?? true)
             }
+            let allChains = (try? await session.client.userStore { try await $0.chains.fetchAll() }) ?? [:]
             let networks = AddressBookNetwork.all(
-                chains: ChainDAO.shared.allChains(),
+                chains: allChains,
                 supportedChainIDs: supportedChainIDs,
             )
-            DispatchQueue.main.async {
+            await MainActor.run {
                 guard let self else {
                     return
                 }
@@ -349,8 +360,9 @@ final class AddressBookViewController: UIViewController {
                 return
             }
             self.searchBoxView.textField.resignFirstResponder()
-            let presentPreview = { [weak self] (token: any OnChainToken) in
+            let presentPreview = { [weak self, session] (token: any OnChainToken) in
                 let preview = EditAddressPreviewViewController(
+                    session: session,
                     token: token,
                     label: address.label,
                     destination: address.destination,
@@ -363,6 +375,7 @@ final class AddressBookViewController: UIViewController {
             case .manage:
                 let network = self.networks.first { $0.chainID == address.chainId }
                 AddressBookTokenLoader.load(
+                    session: self.session,
                     assetID: address.assetId,
                     chain: network?.chain,
                     completion: presentPreview
@@ -404,7 +417,7 @@ extension AddressBookViewController: UICollectionViewDelegate {
         case .manage:
             let network = networks.first { $0.chainID == address.chainId }
             presentingViewController?.dismiss(animated: true) {
-                let detail = AddressViewController(address: address, network: network)
+                let detail = AddressViewController(session: self.session, address: address, network: network)
                 UIApplication.shared.homeNavigationController?.pushViewController(detail, animated: true)
             }
         case let .pickUp(_, onSelect):

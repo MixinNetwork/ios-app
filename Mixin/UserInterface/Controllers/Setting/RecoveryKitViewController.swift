@@ -1,29 +1,46 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class RecoveryKitViewController: SettingsTableViewController {
+    
+    private let session: SignedInSession
     
     private let dataSource = SettingsDataSource(sections: [])
     
     private let tableHeaderView = R.nib.imageTextTableHeaderView(withOwner: nil)!
     private let tableFooterView = RecoveryKitFooterView()
     
-    private var account: Account?
+    private var account: Account
+    private var accountTask: Task<Void, Never>?
+    
+    init(session: SignedInSession) {
+        self.session = session
+        self.account = session.client.accountSnapshot
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     deinit {
-        NotificationCenter.default.removeObserver(self)
+        accountTask?.cancel()
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.recovery_kit()
-        NotificationCenter.default.addObserver(self, selector: #selector(reloadData), name: LoginManager.accountDidChangeNotification, object: nil)
         tableHeaderView.imageView.image = R.image.recovery_header()
         tableHeaderView.textView.attributedText = .walletIntroduction()
         tableView.tableHeaderView = tableHeaderView
         dataSource.tableViewDelegate = self
         dataSource.tableView = tableView
-        reloadData()
+        reloadData(account)
+        accountTask = Task { [weak self, client = session.client] in
+            for await account in await client.accountUpdates() {
+                self?.reloadData(account)
+            }
+        }
     }
     
     override func viewDidLayoutSubviews() {
@@ -40,10 +57,7 @@ final class RecoveryKitViewController: SettingsTableViewController {
         }
     }
     
-    @objc private func reloadData() {
-        guard let account = LoginManager.shared.account else {
-            return
-        }
+    private func reloadData(_ account: Account) {
         self.account = account
         let section = SettingsSection(rows: [
             SettingsRow(
@@ -81,30 +95,27 @@ extension RecoveryKitViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard let account else {
-            return
-        }
         let next: UIViewController
         switch indexPath.row {
         case 0:
             if let number = account.phone, !account.isAnonymous {
-                next = ChangeMobileNumberViewController(phoneNumber: number)
+                next = ChangeMobileNumberViewController(session: session, phoneNumber: number)
             } else {
                 UserOperationAnalytics.addMobileNumberSource = .recoveryKitGuide
-                next = AddMobileNumberViewController()
+                next = AddMobileNumberViewController(session: session)
             }
         case 1:
-            next = ExportMnemonicPhrasesViewController()
+            next = ExportMnemonicPhrasesViewController(session: session)
         default:
             if account.isAnonymous {
                 UserOperationAnalytics.addMobileNumberSource = .recoveryKitGuide
-                let tip = PopupTipViewController(tip: .addMobileNumber(.setRecoveryContact))
+                let tip = PopupTipViewController(session: session, tip: .addMobileNumber(.setRecoveryContact))
                 present(tip, animated: true)
                 return
             } else if account.hasEmergencyContact {
-                next = ViewRecoveryContactViewController()
+                next = ViewRecoveryContactViewController(session: session)
             } else {
-                next = AddRecoveryContactViewController()
+                next = AddRecoveryContactViewController(session: session)
             }
         }
         navigationController?.pushViewController(next, animated: true)

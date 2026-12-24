@@ -1,6 +1,7 @@
 import UIKit
+import MixinReporting
 import StoreKit
-import MixinServices
+import MixinClient
 
 final class HomeViewController: UIViewController {
     
@@ -23,16 +24,36 @@ final class HomeViewController: UIViewController {
     private var conversations = [ConversationItem]()
     private var needRefresh = true
     private var refreshing = false
+    private var hasMoreConversations = false
     private var beginDraggingOffset: CGFloat = 0
     private var loadMoreMessageThreshold = 10
     private var isEditingRow = false
-    private var insufficientBalanceForEmergencyContactBulletinConfirmedDate: Date?
+    private var observationTasks: [Task<Void, Never>] = []
+    private var loadTask: Task<Void, Never>?
+    private var iconTasks: [String: Task<Void, Never>] = [:]
+    private var isConnected = false
+    private var syncTotal = 0
+    private var syncRemaining = 0
 
     private var topLeftTitle: String {
-        AppGroupUserDefaults.User.circleName ?? R.string.localizable.mixin()
+        session.client.userDefaults.user[.circleName] ?? R.string.localizable.mixin()
+    }
+    
+    private let session: SignedInSession
+    
+    init?(session: SignedInSession, coder: NSCoder) {
+        self.session = session
+        super.init(coder: coder)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Use init(session:coder:)")
     }
     
     deinit {
+        observationTasks.forEach { $0.cancel() }
+        iconTasks.values.forEach { $0.cancel() }
+        loadTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
     
@@ -77,8 +98,20 @@ final class HomeViewController: UIViewController {
             ),
         ]
         
-        if let account = LoginManager.shared.account {
-            reporter.updateUserProperties(.all, account: account)
+        let client = session.client
+        EventReporting.updateNotificationAuthorization()
+        Task { [weak self] in
+            do {
+                let balance = try await client.tokens.totalUSDBalance()
+                guard self != nil, !Task.isCancelled else {
+                    return
+                }
+                EventReporting.updateAssetLevel(balance)
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    ErrorReporting.report(error: error)
+                }
+            }
         }
         presentPopupTipIfNeeded()
         tableView.dataSource = self
@@ -89,29 +122,75 @@ final class HomeViewController: UIViewController {
         dragDownIndicator.center = CGPoint(x: tableView.frame.width / 2, y: -40)
         dragDownIndicator.isHidden = true
         tableView.addSubview(dragDownIndicator)
-        NotificationCenter.default.addObserver(self, selector: #selector(dataDidChange), name: MixinServices.conversationDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(dataDidChange), name: MessageDAO.didInsertMessageNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(dataDidChange), name: MessageDAO.didRedecryptMessageNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(usersDidChange(_:)), name: UserDAO.usersDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(reloadAccount), name: LoginManager.accountDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(circleConversationDidChange(_:)), name: CircleConversationDAO.circleConversationsDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(webSocketDidConnect(_:)), name: WebSocketService.didConnectNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(webSocketDidDisconnect(_:)), name: WebSocketService.didDisconnectNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(syncStatusChange), name: ReceiveMessageService.progressNotification, object: nil)
+        observationTasks.append(Task { [weak self] in
+            let events = await client.events()
+            self?.isConnected = await client.connectionState == .connected
+            self?.updateTitle()
+            for await event in events {
+                guard let self else {
+                    return
+                }
+                switch event {
+                case let .connectionStateChanged(state):
+                    isConnected = state == .connected
+                    syncTotal = 0
+                    syncRemaining = 0
+                    updateTitle()
+                case let .syncProgress(remaining):
+                    syncRemaining = remaining
+                    syncTotal = remaining == 0 ? 0 : max(syncTotal, remaining)
+                    updateTitle()
+                case let .groupParticipantsChanged(id):
+                    regenerateIcon(conversationID: id, force: true)
+                case let .circleDeleted(id):
+                    if id == client.userDefaults.user[.circleID] {
+                        client.userDefaults.user[.circleID] = nil
+                        client.userDefaults.user[.circleName] = nil
+                        updateTitle()
+                        dataDidChange()
+                    }
+                case let .circleUpdated(id):
+                    if let circle = try? await client.circles.fetch(id: id), id == client.userDefaults.user[.circleID] {
+                        client.userDefaults.user[.circleName] = circle.name
+                        updateTitle()
+                    }
+                case .messageInserted, .messageRedecrypted, .messageStatusUpdated, .messagesDeleted,
+                     .messagesExpired, .messageRecalled, .mentionsMarkedRead, .conversationMarkedRead, .conversationSynced,
+                     .conversationStatusChanged, .conversationExpireInChanged, .usersUpdated,
+                     .circleConversationsChanged, .messagesPinned, .messagesUnpinned:
+                    dataDidChange()
+                default:
+                    break
+                }
+            }
+        })
+        observationTasks.append(Task { [weak self] in
+            for await _ in await client.accountUpdates() {
+                self?.reloadAccount()
+            }
+        })
+        observationTasks.append(Task { [weak self] in
+            for await event in await client.lifecycleEvents() {
+                switch event {
+                case .didResumeAccess:
+                    self?.dataDidChange()
+                default:
+                    break
+                }
+            }
+        })
         NotificationCenter.default.addObserver(self, selector: #selector(applicationDidBecomeActive(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(groupConversationParticipantDidChange(_:)), name: ReceiveMessageService.groupConversationParticipantDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(circleNameDidChange), name: AppGroupUserDefaults.User.circleNameDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(circleIDDidChange), name: AppGroupUserDefaults.User.circleIDDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(dismissSearch), name: dismissSearchNotification, object: nil)
-        
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(dismissSearch),
+            name: dismissSearchNotification,
+            object: nil,
+        )
     }
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if needRefresh {
-            fetchConversations()
-        }
-        checkServerStatus()
+        fetchConversations()
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -121,17 +200,12 @@ final class HomeViewController: UIViewController {
             let alert = UIAlertController(title: R.string.localizable.setting_emergency_change_mobile(), message: nil, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: R.string.localizable.later(), style: .cancel, handler: nil))
             alert.addAction(UIAlertAction(title: R.string.localizable.change(), style: .default, handler: { (_) in
-                let verify = VerifyMobileNumberPINValidationViewController(intent: .changeMobileNumber)
+                let verify = VerifyMobileNumberPINValidationViewController(session: self.session, intent: .changeMobileNumber)
                 self.navigationController?.pushViewController(verify, animated: true)
             }))
             present(alert, animated: true, completion: nil)
         }
-        ConcurrentJobQueue.shared.addJob(job: RecoverRawTransactionJob())
-        if CheckTIPCountersJob.isTIPCounterChecked {
-            ConcurrentJobQueue.shared.addJob(job: RefreshAccountJob())
-        } else {
-            ConcurrentJobQueue.shared.addJob(job: CheckTIPCountersJob())
-        }
+        session.managedTasks.submit(RecoverRawTransactionTask())
     }
 
     override func viewWillLayoutSubviews() {
@@ -140,23 +214,29 @@ final class HomeViewController: UIViewController {
     }
     
     @IBAction func guideAction(_ sender: Any) {
-        if let circleID = AppGroupUserDefaults.User.circleID,
-           let name = AppGroupUserDefaults.User.circleName
+        if let circleID = session.client.userDefaults.user[.circleID],
+           let name = session.client.userDefaults.user[.circleName]
         {
             let editor = CircleEditorViewController.instance(
+                session: session,
                 name: name,
-                circleId: circleID,
-                isNewCreatedCircle: false
-            )
+                circleID: circleID,
+            ) { [weak self] in
+                self?.setNeedsRefresh()
+            }
             present(editor, animated: true, completion: nil)
         } else {
-            let vc = ContactsViewController(showAddContactButton: false)
-            navigationController?.pushViewController(vc, animated: true)
+            let contacts = ContactsViewController(session: session, showAddContactButton: false)
+            navigationController?.pushViewController(contacts, animated: true)
         }
     }
     
     @IBAction func toggleCircles(_ sender: Any) {
-        let circles = CirclesViewController()
+        let circles = CirclesViewController(session: session)
+        circles.onChange = { [weak self] in
+            self?.updateTitle()
+            self?.setNeedsRefresh()
+        }
         let navigation = GeneralAppearanceNavigationController(rootViewController: circles)
         present(navigation, animated: true)
     }
@@ -169,12 +249,15 @@ final class HomeViewController: UIViewController {
         guard navigationController?.topViewController === self else {
             return
         }
-        let search = R.storyboard.home.search()!
+        let storyboard = UIStoryboard(name: "Home", bundle: nil)
+        let search = storyboard.instantiateViewController(identifier: "search") { coder in
+            HomeAggregatedSearchViewController(session: self.session, coder: coder)
+        }
         navigationController?.pushViewController(search, animated: true)
     }
     
     @objc private func newChat(_ sender: Any) {
-        let newChat = NewChatViewController(actionNavigationController: navigationController)
+        let newChat = NewChatViewController(session: session, actionNavigationController: navigationController)
         let navigationController = GeneralAppearanceNavigationController(rootViewController: newChat)
         present(navigationController, animated: true)
     }
@@ -192,69 +275,28 @@ final class HomeViewController: UIViewController {
         fetchConversations()
     }
     
-    @objc private func usersDidChange(_ sender: Notification) {
-        guard let users = sender.userInfo?[UserDAO.UserInfoKey.users] as? [UserResponse], users.count == 1 else {
-            return
-        }
-        dataDidChange()
-    }
-    
     @objc private func reloadAccount() {
-        if LoginManager.shared.isLoggedIn {
-            StickerStore.refreshStickersIfNeeded()
-            ExpiredMessageManager.shared.removeExpiredMessages()
+        session.stickers.refreshStickersIfNeeded()
+        Task {
+            _ = try? await session.client.withMessaging { try await $0.processExpiredMessagesNow() }
         }
         DispatchQueue.main.async {
             self.presentPopupTipIfNeeded()
         }
     }
     
-    @objc private func circleConversationDidChange(_ notification: Notification) {
-        guard let circleID = notification.userInfo?[CircleConversationDAO.circleIdUserInfoKey] as? String else {
-            return
-        }
-        guard circleID == AppGroupUserDefaults.User.circleID else {
-            return
-        }
-        setNeedsRefresh()
-    }
-    
-    @objc private func webSocketDidConnect(_ notification: Notification) {
-        connectingView.stopAnimating()
-        titleButton.setTitle(topLeftTitle, for: .normal)
-    }
-    
-    @objc private func webSocketDidDisconnect(_ notification: Notification) {
-        connectingView.startAnimating()
-        titleButton.setTitle(R.string.localizable.in_connecting(), for: .normal)
-    }
-    
-    @objc private func syncStatusChange(_ notification: Notification) {
-        guard let progress = notification.userInfo?[ReceiveMessageService.UserInfoKey.progress] as? Int else {
-            return
-        }
-        if progress >= 100 {
-            if WebSocketService.shared.isConnected {
-                titleButton.setTitle(topLeftTitle, for: .normal)
-                connectingView.stopAnimating()
-            } else {
-                titleButton.setTitle(R.string.localizable.in_connecting(), for: .normal)
-                connectingView.startAnimating()
-                WebSocketService.shared.connectIfNeeded()
-            }
-        } else if WebSocketService.shared.isConnected {
-            let title = R.string.localizable.syncing_progress(progress)
-            titleButton.setTitle(title, for: .normal)
+    private func updateTitle() {
+        if !isConnected {
             connectingView.startAnimating()
+            titleButton.setTitle(R.string.localizable.in_connecting(), for: .normal)
+        } else if syncTotal > 0 {
+            let progress = (syncTotal - syncRemaining) * 100 / syncTotal
+            connectingView.startAnimating()
+            titleButton.setTitle(R.string.localizable.syncing_progress(progress), for: .normal)
+        } else {
+            connectingView.stopAnimating()
+            titleButton.setTitle(topLeftTitle, for: .normal)
         }
-    }
-    
-    @objc private func groupConversationParticipantDidChange(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[ReceiveMessageService.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        let job = RegenerateGroupIconJob(conversationId: conversationId)
-        ConcurrentJobQueue.shared.addJob(job: job)
     }
     
     @objc func cancelSearching(_ sender: Any) {
@@ -269,17 +311,6 @@ final class HomeViewController: UIViewController {
         }
         let viewControllers = navigationController.viewControllers.filter { !($0 is HomeSearchViewController) }
         navigationController.setViewControllers(viewControllers, animated: false)
-    }
-    
-    @objc private func circleNameDidChange() {
-        titleButton.setTitle(topLeftTitle, for: .normal)
-    }
-    
-    @objc private func circleIDDidChange() {
-        if AppGroupUserDefaults.User.circleID == nil {
-            titleButton.showsTopRightDot = false
-        }
-        setNeedsRefresh()
     }
     
     func setNeedsRefresh() {
@@ -297,7 +328,7 @@ extension HomeViewController: UITableViewDataSource {
     
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.conversation, for: indexPath)!
-        cell.render(item: conversations[indexPath.row])
+        cell.render(item: conversations[indexPath.row], currentUserID: session.client.userID)
         return cell
     }
     
@@ -308,12 +339,21 @@ extension HomeViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let conversation = conversations[indexPath.row]
-        if conversation.status == ConversationStatus.START.rawValue {
-            let job = CreateConversationJob(conversationId: conversation.conversationId)
-            ConcurrentJobQueue.shared.addJob(job: job)
+        if conversation.status == ConversationStatus.start.rawValue {
+            let id = conversation.conversationId
+            Task { [client = session.client] in
+                do {
+                    try await client.withMessaging { try await $0.createPendingConversation(conversationID: id) }
+                    dataDidChange()
+                } catch {
+                    if !MixinClientError.isLifecycleInterruption(error) {
+                        showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                    }
+                }
+            }
         } else {
             conversation.unseenMessageCount = 0
-            let vc = ConversationViewController.instance(conversation: conversation)
+            let vc = ConversationViewController.instance(session: session, conversation: conversation)
             navigationController?.pushViewController(vc, animated: true)
         }
     }
@@ -343,7 +383,7 @@ extension HomeViewController: UITableViewDelegate {
     }
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        guard conversations.count >= messageCountPerPage else {
+        guard hasMoreConversations else {
             return
         }
         guard indexPath.row > conversations.count - loadMoreMessageThreshold else {
@@ -390,84 +430,124 @@ extension HomeViewController: UIScrollViewDelegate {
 
 extension HomeViewController {
 
-    private func checkServerStatus() {
-        guard LoginManager.shared.isLoggedIn else {
-            return
-        }
-        guard !WebSocketService.shared.isConnected else {
-            return
-        }
-        AccountAPI.me { _ in
-            // Any interruption like clock skew or update required is automatically handled by API framework
-        }
-    }
-    
     private func fetchConversations() {
-        guard LoginManager.shared.isLoggedIn else {
-            return
-        }
-        guard !refreshing else {
+        guard !refreshing, !isEditingRow else {
             needRefresh = true
             return
         }
         refreshing = true
         needRefresh = false
-
-        DispatchQueue.main.async { [self] in
-            let circleID = AppGroupUserDefaults.User.circleID
-            if circleID == nil {
-                self.titleButton.showsTopRightDot = false
+        let client = session.client
+        let circleID = client.userDefaults.user[.circleID]
+        let limit = (tableView.indexPathsForVisibleRows?.last?.row ?? 0) + messageCountPerPage
+        loadTask = Task { [weak self] in
+            defer {
+                self?.refreshing = false
+                if self?.needRefresh == true, self?.isEditingRow == false, self?.view.window != nil {
+                    self?.fetchConversations()
+                }
             }
-            let limit = (self.tableView.indexPathsForVisibleRows?.first?.row ?? 0) + self.messageCountPerPage
-
-            DispatchQueue.global().async { [weak self] in
-                let conversations = ConversationDAO.shared.conversationList(limit: limit, circleId: circleID)
-                let pendingIconRegenerateGroups = conversations.filter { conversation in
-                    guard conversation.isGroup() else {
-                        return false
+            do {
+                let list = try await client.conversations.fetchList(circleID: circleID, limit: limit + 1)
+                let items = list.items.prefix(limit)
+                let icons = items.compactMap { item -> (String, String)? in
+                    guard item.isGroup(), URL(string: item.iconUrl)?.scheme == nil else {
+                        return nil
                     }
-                    switch Conversation.groupIconType(iconURL: conversation.iconUrl) {
-                    case .none:
-                        return true
-                    case .localGenerated:
-                        let url = AppGroupContainer.groupIconsUrl.appendingPathComponent(conversation.iconUrl)
-                        return !FileManager.default.fileExists(atPath: url.path)
-                    case .remote:
-                        return false
-                    }
+                    return (item.conversationId, item.iconUrl)
                 }
-                for group in pendingIconRegenerateGroups {
-                    ConcurrentJobQueue.shared.addJob(
-                        job: RegenerateGroupIconJob(conversationId: group.conversationId)
-                    )
-                }
-                let hasUnreadMessagesOutsideCircle: Bool = {
-                    if let id = circleID {
-                        return ConversationDAO.shared.hasUnreadMessage(outsideCircleWith: id)
-                    } else {
-                        return false
+                let missingIcons = await Task.detached(priority: .utility) { [directory = client.groupIconsURL] in
+                    icons.compactMap { id, filename in
+                        filename.isEmpty || !FileManager.default.fileExists(atPath: directory.appendingPathComponent(filename).path) ? id : nil
                     }
-                }()
-                DispatchQueue.main.async {
-                    guard circleID == AppGroupUserDefaults.User.circleID else {
-                        self?.refreshing = false
-                        self?.fetchConversations()
+                }.value
+                guard let self, !Task.isCancelled, !isEditingRow else {
+                    return
+                }
+                guard circleID == client.userDefaults.user[.circleID] else {
+                    needRefresh = true
+                    return
+                }
+                for id in missingIcons {
+                    regenerateIcon(conversationID: id, force: false)
+                }
+                hasMoreConversations = list.items.count > limit
+                conversations = Array(items)
+                tableView.reloadData()
+                titleButton.showsTopRightDot = list.hasUnreadOutsideCircle
+                updateGuideView()
+                try await Task.sleep(for: .milliseconds(330))
+            } catch {
+                if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.warning(category: "Home", message: "Load conversations: \(error)")
+                }
+            }
+        }
+    }
+    
+    private func regenerateIcon(conversationID: String, force: Bool) {
+        if !force, iconTasks[conversationID] != nil {
+            return
+        }
+        iconTasks[conversationID]?.cancel()
+        iconTasks[conversationID] = Task { [weak self, client = session.client] in
+            defer {
+                if !Task.isCancelled {
+                    self?.iconTasks[conversationID] = nil
+                }
+            }
+            do {
+                guard let group = try await client.conversations.fetch(id: conversationID) else {
+                    return
+                }
+                let previous = group.iconURL ?? ""
+                guard URL(string: previous)?.scheme == nil else {
+                    return
+                }
+                let directory = client.groupIconsURL
+                if !force, !previous.isEmpty, FileManager.default.fileExists(atPath: directory.appendingPathComponent(previous).path) {
+                    return
+                }
+                let participants = try await client.participants.fetchGroupIconParticipants(
+                    GroupProfileViewController.IconParticipant.self,
+                    conversationID: conversationID,
+                )
+                if participants.count < 4 {
+                    let all = try await client.participants.fetch(conversationID: conversationID)
+                    guard participants.count == all.count else {
                         return
                     }
-                    guard self?.tableView != nil, !(self?.isEditingRow ?? false) else {
-                         self?.refreshing = false
-                        return
+                }
+                try Task.checkCancellation()
+                let filename = try await Task.detached(priority: .utility) { () throws -> String? in
+                    guard let image = GroupIconMaker.make(participants: participants) else {
+                        return nil
                     }
-                    self?.conversations = conversations
-                    self?.tableView.reloadData()
-                    self?.titleButton.showsTopRightDot = hasUnreadMessagesOutsideCircle
-                    self?.updateGuideView()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.33, execute: {
-                        self?.refreshing = false
-                        if self?.needRefresh ?? false {
-                            self?.fetchConversations()
-                        }
-                    })
+                    do {
+                        return try GroupIconSaver.save(
+                            image: image,
+                            forGroupWith: conversationID,
+                            participants: participants,
+                            directory: directory,
+                        )
+                    } catch GroupIconSaver.Error.fileExists(let filename) {
+                        return filename
+                    }
+                }.value
+                try Task.checkCancellation()
+                guard let filename else {
+                    return
+                }
+                if try await client.conversations.updateGeneratedIcon(
+                    conversationID: conversationID,
+                    previousIcon: previous,
+                    filename: filename,
+                ) {
+                    self?.dataDidChange()
+                }
+            } catch {
+                if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.warning(category: "Home", message: "Generate group icon: \(error)")
                 }
             }
         }
@@ -478,7 +558,7 @@ extension HomeViewController {
             guideView.isHidden = true
             return
         }
-        if AppGroupUserDefaults.User.circleID == nil {
+        if session.client.userDefaults.user[.circleID] == nil {
             guideLabel.text = R.string.localizable.chat_list_empty_info()
             guideButton.setTitle(R.string.localizable.start_messaging(), for: .normal)
         } else {
@@ -489,34 +569,40 @@ extension HomeViewController {
     }
     
     private func tableViewCommitPinAction(action: UIContextualAction, indexPath: IndexPath, completionHandler: (Bool) -> Void) {
-        let dao = ConversationDAO.shared
         let conversation = conversations[indexPath.row]
         let destinationIndex: Int
         if conversation.pinTime == nil {
             let pinTime = Date().toUTCString()
             conversation.pinTime = pinTime
-            dao.updateConversation(
-                with: conversation.conversationId,
-                inCirleOf: AppGroupUserDefaults.User.circleID,
-                pinTime: pinTime
-            )
             conversations.remove(at: indexPath.row)
             destinationIndex = 0
         } else {
             conversation.pinTime = nil
-            dao.updateConversation(
-                with: conversation.conversationId,
-                inCirleOf: AppGroupUserDefaults.User.circleID,
-                pinTime: nil
-            )
             conversations.remove(at: indexPath.row)
             destinationIndex = conversations.firstIndex(where: { $0.pinTime == nil && $0.createdAt < conversation.createdAt }) ?? conversations.count
+        }
+        let client = session.client
+        let circleID = client.userDefaults.user[.circleID]
+        let pinTime = conversation.pinTime
+        Task {
+            do {
+                try await client.conversations.updatePinTime(
+                    pinTime,
+                    conversationID: conversation.conversationId,
+                    circleID: circleID,
+                )
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
+            }
+            dataDidChange()
         }
         conversations.insert(conversation, at: destinationIndex)
         let destinationIndexPath = IndexPath(row: destinationIndex, section: 0)
         tableView.moveRow(at: indexPath, to: destinationIndexPath)
         if let cell = tableView.cellForRow(at: destinationIndexPath) as? ConversationCell {
-            cell.render(item: conversation)
+            cell.render(item: conversation, currentUserID: session.client.userID)
         }
         completionHandler(true)
         tableView.setEditing(false, animated: true)
@@ -527,16 +613,16 @@ extension HomeViewController {
         let alc = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
 
         alc.addAction(UIAlertAction(title: R.string.localizable.clear_chat(), style: .destructive, handler: { [weak self](action) in
-            self?.clearChatAction(indexPath: indexPath)
+            self?.clearChatAction(conversation: conversation)
         }))
 
-        if conversation.category == ConversationCategory.GROUP.rawValue && conversation.status != ConversationStatus.QUIT.rawValue {
+        if conversation.category == ConversationCategory.group.rawValue && conversation.status != ConversationStatus.quit.rawValue {
             alc.addAction(UIAlertAction(title: R.string.localizable.exit_group(), style: .destructive, handler: { [weak self](action) in
-                self?.exitGroupAction(indexPath: indexPath)
+                self?.exitGroupAction(conversation: conversation)
             }))
         } else {
             alc.addAction(UIAlertAction(title: R.string.localizable.delete_chat(), style: .destructive, handler: { [weak self](action) in
-                self?.deleteChatAction(indexPath: indexPath)
+                self?.deleteChatAction(conversation: conversation)
             }))
         }
 
@@ -545,80 +631,75 @@ extension HomeViewController {
         tableView.setEditing(false, animated: true)
     }
 
-    private func deleteChatAction(indexPath: IndexPath) {
-        let conversation = conversations[indexPath.row]
+    private func deleteChatAction(conversation: ConversationItem) {
         let conversationId = conversation.conversationId
         let alert: UIAlertController
-        if conversation.category == ConversationCategory.GROUP.rawValue {
+        if conversation.category == ConversationCategory.group.rawValue {
             alert = UIAlertController(title: R.string.localizable.delete_group_chat_confirmation(conversation.name), message: nil, preferredStyle: .actionSheet)
         } else {
             alert = UIAlertController(title: R.string.localizable.delete_contact_chat_confirmation(conversation.ownerFullName), message: nil, preferredStyle: .actionSheet)
         }
         alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         alert.addAction(UIAlertAction(title: R.string.localizable.delete_chat(), style: .destructive, handler: { (_) in
-            self.tableView.beginUpdates()
-            self.conversations.remove(at: indexPath.row)
-            self.tableView.deleteRows(at: [indexPath], with: .fade)
-            self.tableView.endUpdates()
-            DispatchQueue.global().async {
-                ConversationDAO.shared.deleteChat(conversationId: conversationId)
+            Task { [client = self.session.client] in
+                do {
+                    try await client.withMessaging { try await $0.deleteChat(conversationID: conversationId) }
+                    self.dataDidChange()
+                } catch {
+                    if !MixinClientError.isLifecycleInterruption(error) {
+                        showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                    }
+                }
             }
         }))
         present(alert, animated: true, completion: nil)
     }
     
-    private func clearChatAction(indexPath: IndexPath) {
-        let conversation = conversations[indexPath.row]
+    private func clearChatAction(conversation: ConversationItem) {
         let conversationId = conversation.conversationId
         let alert: UIAlertController
-        if conversation.category == ConversationCategory.GROUP.rawValue {
+        if conversation.category == ConversationCategory.group.rawValue {
             alert = UIAlertController(title: R.string.localizable.clear_group_chat_confirmation(conversation.name), message: nil, preferredStyle: .actionSheet)
         } else {
             alert = UIAlertController(title: R.string.localizable.clear_contact_chat_confirmation(conversation.ownerFullName), message: nil, preferredStyle: .actionSheet)
         }
         alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         alert.addAction(UIAlertAction(title: R.string.localizable.clear_chat(), style: .destructive, handler: { (_) in
-            self.tableView.beginUpdates()
-            self.conversations[indexPath.row].contentType = MessageCategory.UNKNOWN.rawValue
-            self.conversations[indexPath.row].messageId = ""
-            self.conversations[indexPath.row].unseenMessageCount = 0
-            self.tableView.reloadRows(at: [indexPath], with: .automatic)
-            self.tableView.endUpdates()
-            DispatchQueue.global().async {
-                ConversationDAO.shared.clearChat(conversationId: conversationId)
+            Task { [client = self.session.client] in
+                do {
+                    try await client.withMessaging { try await $0.clearChat(conversationID: conversationId) }
+                    self.dataDidChange()
+                } catch {
+                    if !MixinClientError.isLifecycleInterruption(error) {
+                        showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                    }
+                }
             }
         }))
         present(alert, animated: true, completion: nil)
     }
 
-    private func exitGroupAction(indexPath: IndexPath) {
-        let conversation = conversations[indexPath.row]
+    private func exitGroupAction(conversation: ConversationItem) {
         let conversationId = conversation.conversationId
         let alert = UIAlertController(title: R.string.localizable.exit_confirmation(conversation.name), message: nil, preferredStyle: .actionSheet)
         alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         alert.addAction(UIAlertAction(title: R.string.localizable.exit_group(), style: .destructive, handler: { (_) in
             let hud = Hud()
             hud.show(style: .busy, text: "")
-            ConversationAPI.exitConversation(conversationId: conversationId) { [weak self](result) in
-                switch result {
-                case .success:
+            Task { [client = self.session.client] in
+                do {
+                    do {
+                        try await client.http.exitConversation(id: conversationId)
+                    } catch HTTPClient.HTTPClientError.response(let error) where error == .forbidden || error == .notFound {
+                        // Already removed from this group.
+                    }
+                    try Task.checkCancellation()
+                    try await client.withMessaging { try await $0.exitGroup(conversationID: conversationId) }
                     hud.hide()
-                    self?.conversations[indexPath.row].status = ConversationStatus.QUIT.rawValue
-                    DispatchQueue.global().async {
-                        ConversationDAO.shared.exitGroup(conversationId: conversationId)
-                    }
-                case let .failure(error):
-                    switch error {
-                    case .forbidden, .notFound:
-                        hud.hide()
-                        self?.conversations[indexPath.row].status = ConversationStatus.QUIT.rawValue
-                        DispatchQueue.global().async {
-                            ConversationDAO.shared.exitGroup(conversationId: conversationId)
-                        }
-                    default:
-                        hud.set(style: .error, text: error.localizedDescription)
-                        hud.scheduleAutoHidden()
-                    }
+                    self.dataDidChange()
+                } catch {
+                    hud.set(style: .error, text: error.localizedDescription)
+                    hud.scheduleAutoHidden()
                 }
             }
         }))
@@ -627,7 +708,9 @@ extension HomeViewController {
     
     @objc private func presentPopupTipIfNeeded() {
         Task { [weak self] in
-            guard let tip = await PopupTip.inspect() else {
+            guard let client = self?.session.client,
+                  let tip = await PopupTip.inspect(client: client)
+            else {
                 return
             }
             await MainActor.run {
@@ -646,7 +729,7 @@ extension HomeViewController {
                     if let scene = self.view.window?.windowScene,
                        scene.activationState == .foregroundActive
                     {
-                        AppGroupUserDefaults.appRatingRequestDate = Date()
+                        client.userDefaults.global[.appRatingRequestDate] = Date()
 #if !DEBUG
                         if #available(iOS 16.0, *) {
                             AppStore.requestReview(in: scene)
@@ -656,7 +739,7 @@ extension HomeViewController {
 #endif
                     }
                 default:
-                    let controller = PopupTipViewController(tip: tip)
+                    let controller = PopupTipViewController(session: self.session, tip: tip)
                     self.present(controller, animated: true)
                 }
             }

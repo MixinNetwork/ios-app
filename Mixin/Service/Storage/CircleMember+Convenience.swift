@@ -1,13 +1,13 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 extension CircleMember {
     
-    convenience init(user: UserItem) {
-        let conversationId = ConversationDAO.shared.makeConversationId(userId: user.userId, ownerUserId: myUserId)
+    convenience init(user: UserItem, accountID: String) {
+        let conversationId = UUID.uniqueObjectIDString(min(accountID, user.userId) + max(accountID, user.userId))
         self.init(conversationId: conversationId,
                   userId: user.userId,
-                  category: ConversationCategory.CONTACT.rawValue,
+                  category: ConversationCategory.contact.rawValue,
                   name: user.fullName,
                   iconUrl: user.avatarUrl,
                   identityNumber: user.identityNumber,
@@ -17,10 +17,10 @@ extension CircleMember {
     }
     
     convenience init(conversation: ConversationItem) {
-        let isGroup = conversation.category == ConversationCategory.GROUP.rawValue
+        let isGroup = conversation.category == ConversationCategory.group.rawValue
         self.init(conversationId: conversation.conversationId,
                   userId: conversation.ownerId,
-                  category: conversation.category ?? ConversationCategory.CONTACT.rawValue,
+                  category: conversation.category ?? ConversationCategory.contact.rawValue,
                   name: conversation.getConversationName(),
                   iconUrl: isGroup ? conversation.iconUrl : conversation.ownerAvatarUrl,
                   identityNumber: conversation.ownerIdentityNumber,

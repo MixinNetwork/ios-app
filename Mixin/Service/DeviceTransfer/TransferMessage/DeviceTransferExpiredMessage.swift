@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct DeviceTransferExpiredMessage {
     
@@ -8,15 +8,17 @@ struct DeviceTransferExpiredMessage {
     var expireAt: Int64?
     
     init(expiredMessage: ExpiredMessage) {
-        messageId = expiredMessage.messageId
+        messageId = expiredMessage.messageID
         expireIn = expiredMessage.expireIn
         expireAt = expiredMessage.expireAt
     }
     
     func toExpiredMessage() -> ExpiredMessage {
-        ExpiredMessage(messageId: messageId,
-                       expireIn: expireIn,
-                       expireAt: expireAt)
+        ExpiredMessage(
+            messageID: messageId,
+            expireIn: expireIn,
+            expireAt: expireAt,
+        )
     }
     
 }

@@ -1,5 +1,5 @@
+import MixinFoundation
 import VisionKit
-import MixinServices
 import SDWebImage
 
 @available(iOS 16.0, *)
@@ -11,7 +11,7 @@ class LiveTextImageView: SDAnimatedImageView {
     
     private let analyzer = ImageAnalyzer()
     private let interaction = ImageAnalysisInteraction()
-
+    
     override init(frame: CGRect) {
         super.init(frame: frame)
         addInteraction(interaction)
@@ -21,7 +21,7 @@ class LiveTextImageView: SDAnimatedImageView {
         fatalError("init(coder:) has not been implemented")
     }
     
-    func startAnalysis() {
+    func startAnalysis(logger: MixinLogger) {
         interaction.analysis = nil
         interaction.preferredInteractionTypes = []
         guard let image = image else {
@@ -36,7 +36,7 @@ class LiveTextImageView: SDAnimatedImageView {
                     interaction.preferredInteractionTypes = .automatic
                 }
             } catch {
-                Logger.general.error(category: "LiveTextImageView", message: "Error in live text analysis: \(error.localizedDescription)")
+                logger.error(category: "LiveTextImageView", message: "Error in live text analysis: \(error.localizedDescription)")
             }
         }
     }
@@ -46,11 +46,11 @@ class LiveTextImageView: SDAnimatedImageView {
 //MARK: - UIImageView Live Text
 extension UIImageView {
     
-    func startImageLiveTextAnalysisIfNeeded() {
+    func startImageLiveTextAnalysisIfNeeded(logger: MixinLogger) {
         guard #available(iOS 16, *), let liveTextImageView = self as? LiveTextImageView else {
             return
         }
-        liveTextImageView.startAnalysis()
+        liveTextImageView.startAnalysis(logger: logger)
     }
     
 }

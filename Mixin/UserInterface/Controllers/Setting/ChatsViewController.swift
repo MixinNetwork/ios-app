@@ -1,7 +1,8 @@
 import UIKit
-import MixinServices
 
 class ChatsViewController: SettingsTableViewController {
+    
+    private let session: SignedInSession
     
     private let dataSource = SettingsDataSource(sections: [
         SettingsSection(rows: [
@@ -15,6 +16,15 @@ class ChatsViewController: SettingsTableViewController {
             SettingsRow(title: R.string.localizable.restore_from_pc(), accessory: .disclosure),
         ]),
     ])
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -36,16 +46,16 @@ extension ChatsViewController: UITableViewDelegate {
                 alert(R.string.localizable.backup_disable_hint())
                 return
             } else {
-                vc = BackupViewController()
+                vc = BackupViewController(session: session)
             }
         case 1:
             if indexPath.row == 0 {
-                vc = TransferToDesktopViewController()
+                vc = TransferToDesktopViewController(session: session)
             } else {
-                vc = TransferToPhoneViewController()
+                vc = TransferToPhoneViewController(session: session)
             }
         default:
-            vc = RestoreFromDesktopViewController()
+            vc = RestoreFromDesktopViewController(session: session)
         }
         navigationController?.pushViewController(vc, animated: true)
     }

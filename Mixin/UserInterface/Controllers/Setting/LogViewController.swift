@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class LogViewController: UIViewController {
     
@@ -16,7 +16,10 @@ final class LogViewController: UIViewController {
     private var isLoading = false
     private var isPageEnded = false
     
-    init(category: AccountLog.Category) {
+    private let client: MixinClient
+    
+    init(client: MixinClient, category: AccountLog.Category) {
+        self.client = client
         self.category = category
         let nib = R.nib.logView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -40,25 +43,22 @@ final class LogViewController: UIViewController {
         tableView.dataSource = self
         tableView.delegate = self
         tableView.tableFooterView = UIView()
-        fetchLogs()
+        fetchLogs(offset: nil)
     }
     
     @objc private func close(_ sender: Any) {
         navigationController?.presentingViewController?.dismiss(animated: true)
     }
     
-    private func fetchLogs(offset: String? = nil) {
+    private func fetchLogs(offset: String?) {
         guard !isLoading else {
             return
         }
         isLoading = true
-        AccountAPI.logs(category: category, offset: offset) { [weak self] (result) in
-            guard let self = self else {
-                return
-            }
-            self.isLoading = false
-            switch result {
-            case let .success(logs):
+        Task {
+            defer { isLoading = false }
+            do {
+                let logs = try await client.http.accountLogs(category: category, offset: offset)
                 if logs.count < self.loadNextPageThreshold {
                     self.isPageEnded = true
                 }
@@ -70,7 +70,7 @@ final class LogViewController: UIViewController {
                     photo: R.image.emptyIndicator.ic_data()!
                 )
                 self.view.layoutIfNeeded()
-            case let .failure(error):
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
             if self.activityIndicator.isAnimating {

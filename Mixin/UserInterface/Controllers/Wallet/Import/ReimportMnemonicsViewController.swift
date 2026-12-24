@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ReimportMnemonicsViewController: InputBIP39MnemonicsViewController {
     
@@ -19,9 +19,9 @@ final class ReimportMnemonicsViewController: InputBIP39MnemonicsViewController {
     private var addresses: [Web3Address]?
     private var importable: Importable?
     
-    init(wallet: Web3Wallet, encryptionKey: Data) {
+    init(session: SignedInSession, wallet: Web3Wallet, encryptionKey: Data) {
         self.wallet = wallet
-        super.init(encryptionKey: encryptionKey)
+        super.init(session: session, encryptionKey: encryptionKey)
     }
     
     required init?(coder: NSCoder) {
@@ -30,14 +30,16 @@ final class ReimportMnemonicsViewController: InputBIP39MnemonicsViewController {
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        DispatchQueue.global().async { [weak self, walletID=wallet.walletID] in
-            let addresses = Web3AddressDAO.shared.addresses(walletID: walletID)
-            DispatchQueue.main.async {
+        Task { [weak self, session, walletID=wallet.walletID] in
+            do {
+                let addresses = try await session.web3Store.addresses.addresses(walletID: walletID)
                 guard let self else {
                     return
                 }
                 self.addresses = addresses
                 self.detectPhrases(self)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "ReimportMnemonicsViewController")
             }
         }
     }
@@ -50,20 +52,16 @@ final class ReimportMnemonicsViewController: InputBIP39MnemonicsViewController {
             confirmButton.isBusy = true
             Task {
                 do {
-                    let addresses = try await RouteAPI.updateWallet(
+                    let addresses = try await session.route.web3.updateWallet(
                         id: wallet.walletID,
                         appendingAddresses: addresses
                     )
-                    Web3AddressDAO.shared.save(addresses: addresses)
-                    await MainActor.run {
-                        self.save(mnemonics: importable.encryptedMnemonics)
-                    }
+                    try await session.web3Store.addresses.save(addresses: addresses)
+                    self.save(mnemonics: importable.encryptedMnemonics)
                 } catch {
-                    await MainActor.run {
-                        self.errorDescriptionLabel.text = error.localizedDescription
-                        self.errorDescriptionLabel.isHidden = false
-                        self.confirmButton.isBusy = false
-                    }
+                    self.errorDescriptionLabel.text = error.localizedDescription
+                    self.errorDescriptionLabel.isHidden = false
+                    self.confirmButton.isBusy = false
                 }
             }
         } else {
@@ -120,7 +118,7 @@ final class ReimportMnemonicsViewController: InputBIP39MnemonicsViewController {
                     destination: derivation.address,
                     chainID: ChainID.bitcoin,
                     path: path.string,
-                    userID: myUserId
+                    userID: session.client.userID
                 ) { message in
                     try Bitcoin.sign(message: message, with: derivation.privateKey)
                 }
@@ -133,7 +131,7 @@ final class ReimportMnemonicsViewController: InputBIP39MnemonicsViewController {
                     destination: derivation.address,
                     chainID: ChainID.pearl,
                     path: path.string,
-                    userID: myUserId
+                    userID: session.client.userID
                 ) { message in
                     try Pearl.sign(message: message, with: derivation.privateKey)
                 }
@@ -150,7 +148,7 @@ final class ReimportMnemonicsViewController: InputBIP39MnemonicsViewController {
             errorDescriptionLabel.isHidden = true
             confirmButton.isEnabled = true
         } catch {
-            Logger.general.error(category: "ReimportMnemonics", message: "\(error)")
+            session.client.logs.general.error(category: "ReimportMnemonics", message: "\(error)")
             importable = nil
             errorDescriptionLabel.text = switch error {
             case ReimportError.mismatched:
@@ -164,9 +162,19 @@ final class ReimportMnemonicsViewController: InputBIP39MnemonicsViewController {
     }
     
     private func save(mnemonics: EncryptedBIP39Mnemonics) {
-        AppGroupKeychain.setImportedMnemonics(mnemonics, forWalletID: wallet.walletID)
-        showAutoHiddenHud(style: .notification, text: R.string.localizable.wallet_candidate_imported())
-        navigationController?.popViewController(animated: true)
+        Task {
+            do {
+                try await session.client.secrets { [walletID = wallet.walletID, mnemonics] store in
+                    try store.setImportedMnemonics(mnemonics, forWalletID: walletID)
+                }
+                showAutoHiddenHud(style: .notification, text: R.string.localizable.wallet_candidate_imported())
+                navigationController?.popViewController(animated: true)
+            } catch {
+                confirmButton.isBusy = false
+                errorDescriptionLabel.text = error.localizedDescription
+                errorDescriptionLabel.isHidden = false
+            }
+        }
     }
     
 }

@@ -1,6 +1,6 @@
 import UIKit
 import Alamofire
-import MixinServices
+import MixinFoundation
 
 final class TIPIntroViewController: UIViewController {
     
@@ -21,6 +21,8 @@ final class TIPIntroViewController: UIViewController {
         case noInputNeeded(TIPActionViewController.Action, Error)
     }
     
+    private let session: SignedInSession
+    private let logger: MixinLogger
     private let intent: TIP.Action
     private let checkCounterTimeoutInterval: TimeInterval = 10
     
@@ -30,18 +32,21 @@ final class TIPIntroViewController: UIViewController {
         navigationController as? TIPNavigationController
     }
     
-    convenience init(intent: TIP.Action) {
-        Logger.tip.info(category: "TIPIntro", message: "Init with intent: \(intent)")
-        self.init(intent: intent, interruption: .unknown)
+    convenience init(session: SignedInSession, intent: TIP.Action) {
+        self.init(session: session, intent: intent, interruption: .unknown)
+        logger.info(category: "TIPIntro", message: "Init with intent: \(intent)")
     }
     
-    convenience init(context: TIP.InterruptionContext) {
-        Logger.tip.info(category: "TIPIntro", message: "Init with context: \(context)")
-        self.init(intent: context.action, interruption: .inputNeeded(context))
+    convenience init(session: SignedInSession, context: TIP.InterruptionContext) {
+        self.init(session: session, intent: context.action, interruption: .inputNeeded(context))
+        logger.info(category: "TIPIntro", message: "Init with context: \(context)")
     }
     
-    convenience init(action: TIPActionViewController.Action, changedNothingWith error: Error) {
-        Logger.tip.info(category: "TIPIntro", message: "Init with action: \(action.debugDescription), error: \(error)")
+    convenience init(
+        session: SignedInSession,
+        action: TIPActionViewController.Action,
+        changedNothingWith error: Error,
+    ) {
         let intent: TIP.Action
         switch action {
         case .create:
@@ -51,14 +56,17 @@ final class TIPIntroViewController: UIViewController {
         case .migrate:
             intent = .migrate
         }
-        self.init(intent: intent, interruption: .noInputNeeded(action, error))
+        self.init(session: session, intent: intent, interruption: .noInputNeeded(action, error))
+        logger.info(category: "TIPIntro", message: "Init with action: \(action.debugDescription), error: \(error)")
     }
     
     required init?(coder: NSCoder) {
         fatalError("Storyboard is not supported")
     }
     
-    private init(intent: TIP.Action, interruption: Interruption) {
+    private init(session: SignedInSession, intent: TIP.Action, interruption: Interruption) {
+        self.session = session
+        logger = session.client.logs.tip
         self.intent = intent
         self.interruption = interruption
         let nib = R.nib.tipIntroView
@@ -79,7 +87,7 @@ final class TIPIntroViewController: UIViewController {
                 description = R.string.localizable.tip_creation_introduction()
             case .inputNeeded, .noInputNeeded:
                 description = R.string.localizable.creating_wallet_terminated_unexpectedly()
-                reporter.report(event: .accountRecoverPIN, tags: ["type": "pin_create"])
+                EventReporting.report(event: .accountRecoverPIN, tags: ["type": "pin_create"])
             }
             setNoticeHidden(false)
         case .change:
@@ -89,7 +97,7 @@ final class TIPIntroViewController: UIViewController {
                 description = R.string.localizable.tip_introduction()
             case .inputNeeded, .noInputNeeded:
                 description = R.string.localizable.changing_pin_terminated_unexpectedly()
-                reporter.report(event: .accountRecoverPIN, tags: ["type": "pin_change"])
+                EventReporting.report(event: .accountRecoverPIN, tags: ["type": "pin_change"])
             }
             setNoticeHidden(false)
         case .migrate:
@@ -99,7 +107,7 @@ final class TIPIntroViewController: UIViewController {
                 description = R.string.localizable.tip_introduction()
             case .inputNeeded, .noInputNeeded:
                 description = R.string.localizable.upgrading_tip_terminated_unexpectedly()
-                reporter.report(event: .accountRecoverPIN, tags: ["type": "pin_upgrade"])
+                EventReporting.report(event: .accountRecoverPIN, tags: ["type": "pin_upgrade"])
             }
             setNoticeHidden(false)
         }
@@ -143,15 +151,15 @@ final class TIPIntroViewController: UIViewController {
         case .none:
             switch intent {
             case .create:
-                let input = TIPFullscreenInputViewController(action: .create(.input))
+                let input = TIPFullscreenInputViewController(session: session, action: .create(.input))
                 navigationController?.pushViewController(input, animated: true)
             case .change:
                 let fromLegacy = false
-                let input = TIPFullscreenInputViewController(action: .change(fromLegacy, .verify))
+                let input = TIPFullscreenInputViewController(session: session, action: .change(fromLegacy, .verify))
                 navigationController?.pushViewController(input, animated: true)
             case .migrate:
-                let validator = TIPPopupInputViewController(action: .migrate({ pin in
-                    let action = TIPActionViewController(action: .migrate(pin: pin))
+                let validator = TIPPopupInputViewController(session: session, action: .migrate({ pin in
+                    let action = TIPActionViewController(session: self.session, action: .migrate(pin: pin))
                     self.navigationController?.setViewControllers([action], animated: true)
                 }))
                 present(validator, animated: true)
@@ -161,10 +169,10 @@ final class TIPIntroViewController: UIViewController {
             let action: TIPPopupInputViewController.ContinueActionSuccess = { [weak navigationController] pin in
                 navigationController?.finish(pin: pin)
             }
-            let validator = TIPPopupInputViewController(action: .continue(context, action))
+            let validator = TIPPopupInputViewController(session: session, action: .continue(context, action))
             present(validator, animated: true)
         case let .noInputNeeded(action, _):
-            let viewController = TIPActionViewController(action: action)
+            let viewController = TIPActionViewController(session: session, action: action)
             navigationController?.setViewControllers([viewController], animated: true)
         }
     }
@@ -175,6 +183,7 @@ final class TIPIntroViewController: UIViewController {
     
     @objc func presentCustomerService(_ sender: Any) {
         CustomerServiceViewController.invoke(
+            session: session,
             presentLoginLogsOnLongPressingTitle: true,
             reportingTags: ["source": "tip_intro"],
         )
@@ -183,7 +192,7 @@ final class TIPIntroViewController: UIViewController {
     @objc private func presentMoreActions(_ sender: Any) {
         let sheet = UIAlertController(title: R.string.localizable.help(), message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: R.string.localizable.logs(), style: .default, handler: { _ in
-            let logs = LogViewController(category: .all)
+            let logs = LogViewController(client: self.session.client, category: .all)
             let navigationController = GeneralAppearanceNavigationController(rootViewController: logs)
             self.present(navigationController, animated: true)
         }))
@@ -275,26 +284,25 @@ extension TIPIntroViewController {
     
     private func checkCounter() {
         updateNextButtonAndStatusLabel(with: .checkingCounter)
-        Logger.tip.info(category: "TIPIntro", message: "Checking counter")
+        logger.info(category: "TIPIntro", message: "Checking counter")
         Task {
             do {
-                let context = try await TIP.checkCounter(timeoutInterval: checkCounterTimeoutInterval)
-                await MainActor.run {
-                    Logger.tip.info(category: "TIPIntro", message: "Got context: \(String(describing: context))")
-                    if let context = context {
-                        let intro = TIPIntroViewController(context: context)
-                        navigationController?.setViewControllers([intro], animated: true)
-                    } else {
-                        interruption = .none
-                        updateNextButtonAndStatusLabel(with: .waitingForUser)
-                        updateNavigationItem()
-                    }
+                let context = try await session.tip.checkCounter(
+                    with: nil,
+                    timeoutInterval: checkCounterTimeoutInterval,
+                )
+                logger.info(category: "TIPIntro", message: "Got context: \(String(describing: context))")
+                if let context = context {
+                    let intro = TIPIntroViewController(session: session, context: context)
+                    navigationController?.setViewControllers([intro], animated: true)
+                } else {
+                    interruption = .none
+                    updateNextButtonAndStatusLabel(with: .waitingForUser)
+                    updateNavigationItem()
                 }
             } catch {
-                await MainActor.run {
-                    Logger.tip.error(category: "TIPIntro", message: "Failed to check counter: \(error)")
-                    updateNextButtonAndStatusLabel(with: .counterCheckingFails)
-                }
+                logger.error(category: "TIPIntro", message: "Failed to check counter: \(error)")
+                updateNextButtonAndStatusLabel(with: .counterCheckingFails)
             }
         }
     }

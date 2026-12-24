@@ -1,25 +1,53 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class DataAndStorageSettingsViewController: SettingsTableViewController {
     
-    private let dataSource = SettingsDataSource(sections: [
-        SettingsSection(footer: R.string.localizable.auto_download_hint(), rows: [
-            SettingsRow(title: R.string.localizable.photos(),
-                        subtitle: AppGroupUserDefaults.User.autoDownloadPhotos.description,
-                        accessory: .disclosure),
-            SettingsRow(title: R.string.localizable.videos(),
-                        subtitle: AppGroupUserDefaults.User.autoDownloadVideos.description,
-                        accessory: .disclosure),
-            SettingsRow(title: R.string.localizable.files(),
-                        subtitle: AppGroupUserDefaults.User.autoDownloadFiles.description,
-                        accessory: .disclosure)
-        ]),
-        SettingsSection(rows: [
-            SettingsRow(title: R.string.localizable.storage_usage(),
-                        accessory: .disclosure)
+    private let client: MixinClient
+    
+    private lazy var dataSource: SettingsDataSource = {
+        let settings = client.userDefaults.user
+        let photos = AppGroupUserDefaults.User.AutoDownload(
+            rawValue: settings[.autoDownloadPhotosRawValue],
+        ) ?? .wifiAndCellular
+        let videos = AppGroupUserDefaults.User.AutoDownload(
+            rawValue: settings[.autoDownloadVideosRawValue],
+        ) ?? .never
+        let files = AppGroupUserDefaults.User.AutoDownload(
+            rawValue: settings[.autoDownloadFilesRawValue],
+        ) ?? .never
+        return SettingsDataSource(sections: [
+            SettingsSection(footer: R.string.localizable.auto_download_hint(), rows: [
+                SettingsRow(
+                    title: R.string.localizable.photos(),
+                    subtitle: photos.description,
+                    accessory: .disclosure,
+                ),
+                SettingsRow(
+                    title: R.string.localizable.videos(),
+                    subtitle: videos.description,
+                    accessory: .disclosure,
+                ),
+                SettingsRow(
+                    title: R.string.localizable.files(),
+                    subtitle: files.description,
+                    accessory: .disclosure,
+                ),
+            ]),
+            SettingsSection(rows: [
+                SettingsRow(title: R.string.localizable.storage_usage(), accessory: .disclosure),
+            ]),
         ])
-    ])
+    }()
+    
+    init(client: MixinClient) {
+        self.client = client
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -36,14 +64,14 @@ extension DataAndStorageSettingsViewController: UITableViewDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0 {
             
-            func setAutoDownload(_ value: AutoDownload) {
+            func setAutoDownload(_ value: AppGroupUserDefaults.User.AutoDownload) {
                 switch indexPath.row {
                 case 0:
-                    AppGroupUserDefaults.User.autoDownloadPhotos = value
+                    client.userDefaults.user[.autoDownloadPhotosRawValue] = value.rawValue
                 case 1:
-                    AppGroupUserDefaults.User.autoDownloadVideos = value
+                    client.userDefaults.user[.autoDownloadVideosRawValue] = value.rawValue
                 default:
-                    AppGroupUserDefaults.User.autoDownloadFiles = value
+                    client.userDefaults.user[.autoDownloadFilesRawValue] = value.rawValue
                 }
                 dataSource.row(at: indexPath).subtitle = .text(value.description)
             }
@@ -62,14 +90,14 @@ extension DataAndStorageSettingsViewController: UITableViewDelegate {
             alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
             present(alert, animated: true, completion: nil)
         } else {
-            let storageUsage = StorageUsageViewController()
+            let storageUsage = StorageUsageViewController(client: client)
             navigationController?.pushViewController(storageUsage, animated: true)
         }
     }
     
 }
 
-fileprivate extension AutoDownload {
+fileprivate extension AppGroupUserDefaults.User.AutoDownload {
     
     var description: String {
         switch self {

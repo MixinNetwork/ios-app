@@ -1,7 +1,7 @@
 import UIKit
-import MixinServices
+import MixinClient
 
-class FullscreenPINValidationViewController: KeyboardBasedLayoutViewController {
+class FullscreenPINInputViewController: KeyboardBasedLayoutViewController {
     
     @IBOutlet weak var contentStackView: UIStackView!
     @IBOutlet weak var titleLabel: UILabel!
@@ -55,21 +55,42 @@ class FullscreenPINValidationViewController: KeyboardBasedLayoutViewController {
     }
     
     @IBAction func continueAction(_ sender: Any) {
+        
+    }
+    
+}
+
+class FullscreenPINValidationViewController: FullscreenPINInputViewController {
+    
+    let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
+    override func continueAction(_ sender: Any) {
+        guard !isBusy else {
+            return
+        }
         isBusy = true
         let pin = pinField.text
-        AccountAPI.verify(pin: pin) { [weak self] (result) in
-            guard let weakSelf = self else {
-                return
-            }
-            weakSelf.isBusy = false
-            switch result {
-            case .success:
-                weakSelf.pinIsVerified(pin: pin)
-            case let .failure(error):
-                weakSelf.pinField.clear()
-                PINVerificationFailureHandler.handle(error: error) { [weak self] (description) in
-                    self?.alert(description)
+        Task { [weak self, session] in
+            do {
+                try await session.tip.encrypt(pin: pin, body: .verify) { encryptedPIN, timestamp in
+                    try await session.client.http.verifyPIN(encryptedPIN: encryptedPIN, timestamp: timestamp)
                 }
+                self?.isBusy = false
+                self?.pinIsVerified(pin: pin)
+            } catch {
+                let description = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+                self?.isBusy = false
+                self?.pinField.clear()
+                self?.alert(description)
             }
         }
     }

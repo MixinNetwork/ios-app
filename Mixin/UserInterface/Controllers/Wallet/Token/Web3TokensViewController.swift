@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class Web3TokensViewController: TokensViewController {
     
@@ -24,9 +25,9 @@ final class Web3TokensViewController: TokensViewController {
         )
     }
     
-    init(wallet: Web3Wallet) {
+    init(session: SignedInSession, wallet: Web3Wallet) {
         self.wallet = wallet
-        super.init()
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -84,6 +85,7 @@ final class Web3TokensViewController: TokensViewController {
         )
         
         let pendingTransactionLoader = CommonWalletPendingTransactionLoader(
+            session: session,
             walletID: wallet.walletID
         )
         self.pendingTransactionObserver = pendingTransactionLoader
@@ -107,13 +109,8 @@ final class Web3TokensViewController: TokensViewController {
     }
     
     @objc private func reloadTokensFromRemote() {
-        let jobs = [
-            RefreshWeb3WalletTokenJob(walletID: wallet.walletID),
-            SyncWeb3TransactionJob(walletID: wallet.walletID),
-        ]
-        for job in jobs {
-            ConcurrentJobQueue.shared.addJob(job: job)
-        }
+        session.managedTasks.submit(RefreshWeb3WalletTokenTask(walletID: wallet.walletID))
+        session.managedTasks.submit(SyncWeb3TransactionTask(walletID: wallet.walletID))
     }
     
     @objc private func reloadDataIfWalletMatch(_ notification: Notification) {
@@ -127,86 +124,93 @@ final class Web3TokensViewController: TokensViewController {
     }
     
     @objc private func reloadData() {
-        DispatchQueue.global().async { [weak self, wallet] in
-            let walletID = wallet.walletID
-            let addresses = Web3AddressDAO.shared.addresses(walletID: walletID)
-            let chainIDs = Set(addresses.map(\.chainID))
-            let importedSecret: CommonWalletImportedSecret?
-            let action: WalletOverview.Action?
-            let watchingAddresses: WatchingAddresses?
-            switch wallet.category.knownCase {
-            case .classic:
-                importedSecret = nil
-                action = .general
-                watchingAddresses = nil
-            case .importedMnemonic:
-                if let mnemonics = AppGroupKeychain.importedMnemonics(walletID: walletID) {
-                    importedSecret = .mnemonics(mnemonics)
-                } else {
+        Task { [weak self, session, wallet] in
+            do {
+                let walletID = wallet.walletID
+                let addresses = try await session.web3Store.addresses.addresses(walletID: walletID)
+                let chainIDs = Set(addresses.map(\.chainID))
+                let importedSecret: CommonWalletImportedSecret?
+                let action: WalletOverview.Action?
+                let watchingAddresses: WatchingAddresses?
+                switch wallet.category.knownCase {
+                case .classic:
                     importedSecret = nil
-                }
-                action = importedSecret == nil ? .importSecret(.importMnemonics) : .general
-                watchingAddresses = nil
-            case .importedPrivateKey:
-                if let privateKey = AppGroupKeychain.importedPrivateKey(walletID: walletID) {
-                    let kind: Web3Chain.Kind? = .singleKindWallet(chainIDs: chainIDs)
-                    switch kind {
-                    case .bitcoin:
-                        importedSecret = .privateKey(privateKey, .bitcoin)
-                    case .pearl:
-                        importedSecret = .privateKey(privateKey, .pearl)
-                    case .evm:
-                        importedSecret = .privateKey(privateKey, .evm)
-                    case .solana:
-                        importedSecret = .privateKey(privateKey, .solana)
-                    case .none:
+                    action = .general
+                    watchingAddresses = nil
+                case .importedMnemonic:
+                    let mnemonics = try await session.client.secrets { [walletID] store in
+                        try store.importedMnemonics(walletID: walletID)
+                    }
+                    if let mnemonics {
+                        importedSecret = .mnemonics(mnemonics)
+                    } else {
                         importedSecret = nil
                     }
-                } else {
+                    action = importedSecret == nil ? .importSecret(.importMnemonics) : .general
+                    watchingAddresses = nil
+                case .importedPrivateKey:
+                    let privateKey = try await session.client.secrets { [walletID] store in
+                        try store.importedPrivateKey(walletID: walletID)
+                    }
+                    if let privateKey {
+                        let kind: Web3Chain.Kind? = .singleKindWallet(chainIDs: chainIDs)
+                        switch kind {
+                        case .bitcoin:
+                            importedSecret = .privateKey(privateKey, .bitcoin)
+                        case .pearl:
+                            importedSecret = .privateKey(privateKey, .pearl)
+                        case .evm:
+                            importedSecret = .privateKey(privateKey, .evm)
+                        case .solana:
+                            importedSecret = .privateKey(privateKey, .solana)
+                        case .none:
+                            importedSecret = nil
+                        }
+                    } else {
+                        importedSecret = nil
+                    }
+                    action = importedSecret == nil ? .importSecret(.importPrivateKey) : .general
+                    watchingAddresses = nil
+                case .watchAddress, .none:
                     importedSecret = nil
+                    action = nil
+                    watchingAddresses = WatchingAddresses(addresses: addresses)
                 }
-                action = importedSecret == nil ? .importSecret(.importPrivateKey) : .general
-                watchingAddresses = nil
-            case .watchAddress, .none:
-                importedSecret = nil
-                action = nil
-                watchingAddresses = WatchingAddresses(addresses: addresses)
-            }
-            
-            let tray: WalletOverview.Tray?
-            let pendingTransactions = Web3TransactionDAO.shared.pendingTransactions(walletID: walletID)
-            if let watchingAddresses {
-                let description = R.string.localizable.you_are_watching_address(
-                    watchingAddresses.prettyFormatted
+                
+                let tray: WalletOverview.Tray?
+                let pendingTransactions = try await session.web3Store.transactions.pendingTransactions(walletID: walletID)
+                if let watchingAddresses {
+                    let description = R.string.localizable.you_are_watching_address(
+                        watchingAddresses.prettyFormatted
+                    )
+                    tray = .watching(description: description)
+                } else if !pendingTransactions.isEmpty {
+                    tray = .pendingTransactions(pendingTransactions)
+                } else {
+                    tray = nil
+                }
+                
+                let tokensValue = try await session.web3Store.tokens.notHiddenUSDBalanceSum(walletID: walletID)
+                let btcPrice = try await session.client.usdPrice(assetID: AssetID.btc)
+                let overview = WalletOverview(
+                    currency: session.client.fiatCurrency,
+                    tokensValue: tokensValue,
+                    perpsValue: 0,
+                    cashValue: 0,
+                    earnValue: 0,
+                    btcPrice: btcPrice
                 )
-                tray = .watching(description: description)
-            } else if !pendingTransactions.isEmpty {
-                tray = .pendingTransactions(pendingTransactions)
-            } else {
-                tray = nil
-            }
-            
-            let tokensValue = Web3TokenDAO.shared.notHiddenUSDBalanceSum(walletID: walletID)
-            let btcPrice = TokenDAO.shared.usdPrice(assetID: AssetID.btc)
-            let overview = WalletOverview(
-                tokensValue: tokensValue,
-                perpsValue: 0,
-                cashValue: 0,
-                earnValue: 0,
-                btcPrice: btcPrice
-            )
-            let tokens = Web3TokenDAO.shared.notHiddenTokens(
-                walletID: walletID,
-                includesZeroBalanceItems: true,
-                limit: nil,
-            )
-            var sections: [Section] = [.overview]
-            if tokens.isEmpty {
-                sections.append(.emptyIndicator)
-            } else {
-                sections.append(.tokens)
-            }
-            DispatchQueue.main.async {
+                let tokens = try await session.web3Store.tokens.notHiddenTokens(
+                    walletID: walletID,
+                    includesZeroBalanceItems: true,
+                    limit: nil,
+                )
+                var sections: [Section] = [.overview]
+                if tokens.isEmpty {
+                    sections.append(.emptyIndicator)
+                } else {
+                    sections.append(.tokens)
+                }
                 guard let self = self else {
                     return
                 }
@@ -219,6 +223,7 @@ final class Web3TokensViewController: TokensViewController {
                 self.tokens = tokens
                 self.watchingAddresses = watchingAddresses
                 self.overviewActionHandler = CommonWalletOverviewActionHandler(
+                    session: self.session,
                     wallet: wallet,
                     availability: self.availability,
                     supportedChainIDs: chainIDs,
@@ -227,16 +232,19 @@ final class Web3TokensViewController: TokensViewController {
                     responder: self
                 )
                 self.collectionView.reloadData()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "Web3TokensViewController")
             }
         }
     }
     
     @objc private func presentSearch(_ sender: Any) {
         let modelController = CommonWalletSearchModelController(
+            session: session,
             wallet: wallet
         )
         modelController.delegate = self
-        let search = WalletSearchViewController(modelController: modelController)
+        let search = WalletSearchViewController(session: session, modelController: modelController)
         navigationController?.pushViewController(search, animated: true)
     }
     
@@ -245,6 +253,7 @@ final class Web3TokensViewController: TokensViewController {
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: R.string.localizable.all_transactions(), style: .default, handler: { (_) in
             let history = Web3TransactionHistoryViewController(
+                session: self.session,
                 wallet: wallet,
                 type: nil,
                 availability: self.availability,
@@ -252,7 +261,7 @@ final class Web3TokensViewController: TokensViewController {
             self.navigationController?.pushViewController(history, animated: true)
         }))
         sheet.addAction(UIAlertAction(title: R.string.localizable.hidden_assets(), style: .default, handler: { (_) in
-            let hidden = HiddenWeb3TokensViewController(wallet: wallet, availability: self.availability)
+            let hidden = HiddenWeb3TokensViewController(session: self.session, wallet: wallet, availability: self.availability)
             self.navigationController?.pushViewController(hidden, animated: true)
         }))
         if #available(iOS 26.0, *), let source = sender as? UIBarButtonItem {
@@ -287,14 +296,14 @@ extension Web3TokensViewController: UICollectionViewDataSource {
         case .overview:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.wallet_overview, for: indexPath)!
             cell.load(overview: overview)
-            cell.load(action: overviewAction)
+            cell.load(action: overviewAction, badges: session.badges)
             cell.load(tray: overviewTray)
             cell.delegate = overviewActionHandler
             return cell
         case .tokens:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.token, for: indexPath)!
             if let token = tokens?[indexPath.item] {
-                cell.load(web3Token: token)
+                cell.load(web3Token: token, currency: session.client.fiatCurrency)
             }
             return cell
         case .emptyIndicator:
@@ -311,6 +320,7 @@ extension Web3TokensViewController: UICollectionViewDelegate {
             return
         }
         let viewController = Web3TokenViewController(
+            session: session,
             wallet: wallet,
             token: token,
             availability: availability
@@ -327,6 +337,7 @@ extension Web3TokensViewController: CommonWalletSearchModelController.Delegate {
         didSelectToken token: Web3TokenItem,
     ) {
         let controller = Web3TokenViewController(
+            session: session,
             wallet: wallet,
             token: token,
             availability: availability,

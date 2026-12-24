@@ -1,6 +1,7 @@
 import UIKit
+import MixinReporting
 import AVFoundation
-import MixinServices
+import MixinFoundation
 
 class AudioInputViewController: UIViewController, ConversationInputAccessible {
     
@@ -21,6 +22,9 @@ class AudioInputViewController: UIViewController, ConversationInputAccessible {
     
     @IBOutlet var recordGestureRecognizer: UILongPressGestureRecognizer!
     @IBOutlet var tapGestureRecognizer: UITapGestureRecognizer!
+    
+    var logger: MixinLogger!
+    weak var callService: CallService?
     
     var isRecording: Bool {
         if let recorder = recorder {
@@ -217,7 +221,7 @@ extension AudioInputViewController: OggOpusRecorderDelegate {
         layoutForStopping()
         stopRedDotAnimation()
         if reason != .userInitiated {
-            Logger.general.info(category: "AudioInput", message: "Recording is cancelled with \(reason.rawValue)")
+            logger.info(category: "AudioInput", message: "Recording is cancelled with \(reason.rawValue)")
         }
     }
     
@@ -225,8 +229,8 @@ extension AudioInputViewController: OggOpusRecorderDelegate {
         resetTimerAndRecorder()
         layoutForStopping()
         stopRedDotAnimation()
-        reporter.report(error: error)
-        Logger.general.error(category: "AudioInput", message: "Recording failed with: \(error)")
+        ErrorReporting.report(error: error)
+        logger.error(category: "AudioInput", message: "Recording failed with: \(error)")
     }
     
     func oggOpusRecorder(_ recorder: OggOpusRecorder, didFinishRecordingWithMetadata metadata: AudioMetadata) {
@@ -243,7 +247,7 @@ extension AudioInputViewController: OggOpusRecorderDelegate {
     }
     
     func oggOpusRecorderDidDetectAudioSessionInterruptionEnd(_ recorder: OggOpusRecorder) {
-        Logger.general.info(category: "AudioInput", message: "Recorder detects an interruption end")
+        logger.info(category: "AudioInput", message: "Recorder detects an interruption end")
     }
     
 }
@@ -255,7 +259,7 @@ extension AudioInputViewController {
         case .denied:
             alertSettings(R.string.localizable.permission_denied_microphone_hint())
         case .granted:
-            if CallService.shared.hasCall {
+            if callService?.hasCall == true {
                 alert(R.string.localizable.call_on_another_call_hint())
             } else {
                 startRecording()
@@ -283,7 +287,7 @@ extension AudioInputViewController {
                 displayAwakeningToken = DisplayAwakener.shared.retain()
             }
         } catch {
-            reporter.report(error: error)
+            ErrorReporting.report(error: error)
         }
     }
     

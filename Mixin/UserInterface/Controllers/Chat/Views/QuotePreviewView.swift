@@ -1,5 +1,8 @@
+import MixinFoundation
+import SDWebImage
 import UIKit
-import MixinServices
+import MessagingEngine
+import MixinClient
 
 final class QuotePreviewView: UIView, XibDesignable {
     
@@ -28,7 +31,17 @@ final class QuotePreviewView: UIView, XibDesignable {
         dismissAction?()
     }
     
-    func render(message: MessageItem, contentImageThumbnail: UIImage?) {
+    func updateFonts(_ fonts: MessageFontSet.Snapshot) {
+        titleLabel?.font = fonts.quoteTitle
+        subtitleLabel?.font = fonts.normalQuoteSubtitle
+    }
+    
+    func render(
+        message: MessageItem,
+        contentImageThumbnail: UIImage?,
+        attachments: AttachmentStorageLocation,
+        fonts: MessageFontSet.Snapshot,
+    ) {
         if !isXibLoaded {
             let contentView = loadXib()
             if #available(iOS 26, *) {
@@ -38,6 +51,7 @@ final class QuotePreviewView: UIView, XibDesignable {
             isXibLoaded = true
             dismissButton.imageView?.contentMode = .center
         }
+        updateFonts(fonts)
         avatarImageView.prepareForReuse()
         imageView.sd_cancelCurrentImageLoad()
         imageView.image = nil
@@ -49,9 +63,7 @@ final class QuotePreviewView: UIView, XibDesignable {
         }
         titleLabel.text = message.userFullName
         titleLabel.textColor = tintColor
-        titleLabel.font = MessageFontSet.quoteTitle.scaled
         subtitleLabel.text = message.quoteSubtitle
-        subtitleLabel.font = MessageFontSet.normalQuoteSubtitle.scaled
         
         if message.category.hasSuffix("_CONTACT") {
             contentImageWrapperView.isHidden = false
@@ -73,12 +85,12 @@ final class QuotePreviewView: UIView, XibDesignable {
         if message.category.hasSuffix("_STICKER") {
             if let assetUrl = message.assetUrl {
                 let url = URL(string: assetUrl)
-                let context = stickerLoadContext(persistent: message.isStickerAdded)
+                let context: [SDWebImageContextOption: Any]? = message.isStickerAdded == true ? [.customManager: StickerStore.manager] : nil
                 imageView.sd_setImage(with: url, placeholderImage: contentImageThumbnail, context: context)
             }
         } else if message.category.hasSuffix("_IMAGE") {
             if let mediaUrl = message.mediaUrl, !mediaUrl.isEmpty {
-                let url = AttachmentContainer.url(for: .photos, filename: mediaUrl)
+                let url = attachments.fileURL(for: .photos, filename: mediaUrl)
                 imageView.sd_setImage(with: url, placeholderImage: contentImageThumbnail, context: localImageContext)
             } else {
                 imageView.image = contentImageThumbnail

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TokenPriceChartCell: UICollectionViewCell {
     
@@ -74,18 +74,6 @@ final class TokenPriceChartCell: UICollectionViewCell {
             periodSelectorStackView.addArrangedSubview(button)
             button.addTarget(self, action: #selector(changePeriod(_:)), for: .touchUpInside)
         }
-        switch AppGroupUserDefaults.User.marketColorAppearance {
-        case .greenUpRedDown:
-            longPerpsBackgroundView.tintColor = R.color.market_perps_action_background_green()
-            longPerpsButton.configuration?.baseForegroundColor = R.color.market_perps_action_foreground_green()
-            shortPerpsBackgroundView.tintColor = R.color.market_perps_action_background_red()
-            shortPerpsButton.configuration?.baseForegroundColor = R.color.market_perps_action_foreground_red()
-        case .redUpGreenDown:
-            longPerpsBackgroundView.tintColor = R.color.market_perps_action_background_red()
-            longPerpsButton.configuration?.baseForegroundColor = R.color.market_perps_action_foreground_red()
-            shortPerpsBackgroundView.tintColor = R.color.market_perps_action_background_green()
-            shortPerpsButton.configuration?.baseForegroundColor = R.color.market_perps_action_foreground_green()
-        }
         longPerpsButton.configuration?.attributedTitle = AttributedString(
             string: R.string.localizable.long(),
             font: .systemFont(ofSize: 14, weight: .medium)
@@ -102,6 +90,21 @@ final class TokenPriceChartCell: UICollectionViewCell {
     
     @IBAction func short(_ sender: Any) {
         delegate?.tokenPriceChartCell(self, didSelectPerpsOn: .short)
+    }
+    
+    func updateColors(_ appearance: MarketColorAppearance) {
+        switch appearance {
+        case .greenUpRedDown:
+            longPerpsBackgroundView.tintColor = R.color.market_perps_action_background_green()
+            longPerpsButton.configuration?.baseForegroundColor = R.color.market_perps_action_foreground_green()
+            shortPerpsBackgroundView.tintColor = R.color.market_perps_action_background_red()
+            shortPerpsButton.configuration?.baseForegroundColor = R.color.market_perps_action_foreground_red()
+        case .redUpGreenDown:
+            longPerpsBackgroundView.tintColor = R.color.market_perps_action_background_red()
+            longPerpsButton.configuration?.baseForegroundColor = R.color.market_perps_action_foreground_red()
+            shortPerpsBackgroundView.tintColor = R.color.market_perps_action_background_green()
+            shortPerpsButton.configuration?.baseForegroundColor = R.color.market_perps_action_foreground_green()
+        }
     }
     
     func setPeriodSelection(period: PriceHistoryPeriod) {
@@ -150,12 +153,12 @@ final class TokenPriceChartCell: UICollectionViewCell {
         }
     }
     
-    func updatePriceAndChangeByChart(base: ChartView.Point, now: ChartView.Point) {
+    func updatePriceAndChangeByChart(base: ChartView.Point, now: ChartView.Point, currency: FiatCurrency) {
         priceLabel.text = CurrencyFormatter.localizedString(
-            from: now.value * Currency.current.decimalRate,
+            from: now.value * currency.decimalRate,
             format: .fiatMoneyPrice,
             sign: .never,
-            symbol: .currencySymbol
+            symbol: .currencySymbol(currency)
         )
         updateChange(base: base, now: now)
     }

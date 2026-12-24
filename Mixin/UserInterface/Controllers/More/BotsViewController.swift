@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class BotsViewController: UIViewController {
     
@@ -14,6 +14,9 @@ final class BotsViewController: UIViewController {
     private var users: [[User]] = []
     private var searchResults: [AppUserSearchResult] = []
     private var searchingKeyword: String?
+    private var eventsTask: Task<Void, Never>?
+    private var reloadTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
     private var searchOperation: BlockOperation?
     
     private var isSearching: Bool {
@@ -22,7 +25,21 @@ final class BotsViewController: UIViewController {
     
     deinit {
         queue.cancelAllOperations()
+        eventsTask?.cancel()
+        reloadTask?.cancel()
+        refreshTask?.cancel()
         NotificationCenter.default.removeObserver(self)
+    }
+    
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -132,31 +149,37 @@ final class BotsViewController: UIViewController {
         }
         collectionView.contentInset.top = 6
         
-        for name in [
-            UserDAO.usersDidChangeNotification,
-            FavoriteAppsDAO.favoriteAppsDidChangeNotification,
-        ] {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(reloadBots),
-                name: name,
-                object: nil,
-            )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(reloadBots),
+            name: UserStore.Users.favoriteAppsDidChangeNotification,
+            object: nil,
+        )
+        let client = session.client
+        eventsTask = Task { [weak self] in
+            for await event in await client.events() {
+                if case .usersUpdated = event {
+                    self?.reloadBots()
+                }
+            }
         }
         queue.maxConcurrentOperationCount = 1
         reloadBots()
-        UserAPI.getFavoriteApps(ofUserWith: myUserId) { result in
-            guard case let .success(apps) = result else {
-                return
-            }
-            DispatchQueue.global().async {
-                FavoriteAppsDAO.shared.updateFavoriteApps(apps, forUserWith: myUserId)
-                UserAPI.showUsers(userIds: apps.map(\.appId)) { result in
-                    guard case let .success(users) = result else {
-                        return
-                    }
-                    UserDAO.shared.updateUsers(users: users)
+        refreshTask = Task { [weak self] in
+            do {
+                let apps = try await client.http.favoriteApps(userID: client.userID)
+                try await client.users.replaceFavoriteApps(
+                    userID: client.userID,
+                    apps: apps.map { (id: $0.appID, createdAt: $0.createdAt ?? "") },
+                )
+                let appIDs = apps.map(\.appID)
+                if !appIDs.isEmpty {
+                    let users = try await client.http.fetchUsers(ids: appIDs)
+                    try await client.users.upsertProfiles(users)
+                    self?.reloadBots()
                 }
+            } catch {
+                // Keep existing behavior of ignoring background refresh failures.
             }
         }
     }
@@ -203,27 +226,36 @@ final class BotsViewController: UIViewController {
                 super.init()
             }
         }
-        queue.addOperation { [weak self] in
-            let favorites = FavoriteAppsDAO.shared.favoriteAppUsersOfUser(withId: myUserId)
-            let favoriteBotIDs = Set(favorites.map(\.userId))
-            let allUsers = UserDAO.shared.friendAppUsers(limit: nil)
+        reloadTask?.cancel()
+        let client = session.client
+        reloadTask = Task { [weak self] in
+            guard let (favorites, allUsers) = try? await client.readChat({ db in
+                (
+                    try db.favoriteAppUsers(userID: client.userID),
+                    try db.friendAppUsers(limit: nil),
+                )
+            }) else {
+                return
+            }
+            guard !Task.isCancelled else {
+                return
+            }
+            let favoriteBotIDs = Set(favorites.map(\.userID))
             let objcAccessibleUsers = allUsers.map(ObjcAccessibleUser.init)
             let (titles, objcUsers) = UILocalizedIndexedCollation.current()
                 .catalog(objcAccessibleUsers, usingSelector: #selector(getter: ObjcAccessibleUser.fullName))
             let users = objcUsers.map({ $0.map(\.user) })
-            DispatchQueue.main.sync {
-                guard let self else {
-                    return
-                }
-                self.allUsers = favorites + allUsers.filter { !favoriteBotIDs.contains($0.userId) }
-                self.favoriteBotIDs = favoriteBotIDs
-                self.sectionTitles = [R.string.localizable.favorite()] + titles
-                self.users = [favorites] + users
-                if let keyword = self.searchingKeyword {
-                    self.search(keyword: keyword)
-                } else {
-                    self.reloadData()
-                }
+            guard let self, !Task.isCancelled else {
+                return
+            }
+            self.allUsers = favorites + allUsers.filter { !favoriteBotIDs.contains($0.userID) }
+            self.favoriteBotIDs = favoriteBotIDs
+            self.sectionTitles = [R.string.localizable.favorite()] + titles
+            self.users = [favorites] + users
+            if let keyword = self.searchingKeyword {
+                self.search(keyword: keyword)
+            } else {
+                self.reloadData()
             }
         }
     }
@@ -295,7 +327,7 @@ extension BotsViewController: UICollectionViewDataSource, UICollectionViewDelega
         cell.peerInfoViewHeight = 50
         if isSearching {
             let result = searchResults[indexPath.item]
-            cell.load(result: result, isFavorite: favoriteBotIDs.contains(result.user.userId))
+            cell.load(result: result, isFavorite: favoriteBotIDs.contains(result.user.userID))
         } else if indexPath.section == 0 && indexPath.item == users[0].count {
             cell.loadAsFavoriteAppManager()
         } else {
@@ -353,7 +385,7 @@ extension BotsViewController: UICollectionViewDataSource, UICollectionViewDelega
     ) {
         collectionView.deselectItem(at: indexPath, animated: true)
         if !isSearching && indexPath.section == 0 && indexPath.item == users[0].count {
-            let editor = EditFavoriteAppsViewController()
+            let editor = EditFavoriteAppsViewController(client: session.client)
             navigationController?.pushViewController(editor, animated: true)
             return
         }
@@ -361,23 +393,27 @@ extension BotsViewController: UICollectionViewDataSource, UICollectionViewDelega
         let isFavorite: Bool
         if isSearching {
             user = searchResults[indexPath.item].user
-            isFavorite = favoriteBotIDs.contains(user.userId)
+            isFavorite = favoriteBotIDs.contains(user.userID)
         } else {
             user = users[indexPath.section][indexPath.item]
             isFavorite = indexPath.section == 0
         }
         if isFavorite {
-            guard let app = AppDAO.shared.getApp(ofUserId: user.userId) else {
-                return
+            let client = session.client
+            Task { [weak self, session] in
+                guard let app = try? await client.apps.fetch(userID: user.userID) else {
+                    return
+                }
+                client.userDefaults.user.insertRecentlyUsedAppID(app.appId)
+                let appHome = MixinWebViewController(
+                    session: session,
+                    context: .init(conversationID: "", app: app, isAppVerified: user.isVerified),
+                )
+                self?.navigationController?.pushViewController(appHome, animated: true)
             }
-            AppGroupUserDefaults.User.insertRecentlyUsedAppId(id: app.appId)
-            let appHome = MixinWebViewController(
-                context: .init(conversationID: "", app: app, isAppVerified: user.isVerified),
-            )
-            navigationController?.pushViewController(appHome, animated: true)
         } else {
             let item = UserItem.createUser(from: user)
-            let profile = UserProfileViewController(user: item)
+            let profile = UserProfileViewController(session: session, user: item)
             present(profile, animated: true, completion: nil)
         }
     }

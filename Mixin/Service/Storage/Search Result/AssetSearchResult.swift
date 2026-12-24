@@ -1,24 +1,18 @@
-import Foundation
-import MixinServices
+import UIKit
+import MixinClient
 
 struct AssetSearchResult {
     
-    static let highlightedAttributes: [NSAttributedString.Key: Any] = {
-        var attrs = AssetCell.symbolAttributes
-        attrs[.foregroundColor] = UIColor.highlightedText
-        return attrs
-    }()
-    
-    let attributedSymbol: NSMutableAttributedString?
     let asset: MixinTokenItem
+    let attributedSymbol: NSAttributedString?
     
     init(asset: MixinTokenItem, keyword: String) {
         self.asset = asset
-        let range = (asset.symbol.lowercased() as NSString).range(of: keyword)
-        if range.length != 0 {
-            let str = NSMutableAttributedString(string: asset.symbol, attributes: AssetCell.symbolAttributes)
-            str.setAttributes(AssetSearchResult.highlightedAttributes, range: range)
-            self.attributedSymbol = str
+        let range = (asset.symbol as NSString).range(of: keyword, options: .caseInsensitive)
+        if range.location != NSNotFound {
+            let text = NSMutableAttributedString(string: asset.symbol, attributes: AssetCell.symbolAttributes)
+            text.addAttribute(.foregroundColor, value: UIColor.highlightedText, range: range)
+            self.attributedSymbol = text
         } else {
             self.attributedSymbol = nil
         }

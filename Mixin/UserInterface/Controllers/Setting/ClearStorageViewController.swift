@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 class ClearStorageViewController: UITableViewController {
     
@@ -16,13 +17,25 @@ class ClearStorageViewController: UITableViewController {
     @IBOutlet weak var audiosLabel: UILabel!
     @IBOutlet weak var filesLabel: UILabel!
 
-    private var conversation: ConversationStorageUsage!
+    private let client: MixinClient
+    private let conversation: ConversationStorageUsage
     private var isClearPhotos = true
     private var isClearVideos = true
     private var isClearAudios = true
     private var isClearFiles = true
     private var categorys = [String: ConversationCategoryStorage]()
 
+    init?(coder: NSCoder, client: MixinClient, conversation: ConversationStorageUsage) {
+        self.client = client
+        self.conversation = conversation
+        super.init(coder: coder)
+        title = conversation.getConversationName()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Use instance(client:conversation:)")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.rightBarButtonItem = .button(
@@ -31,10 +44,10 @@ class ClearStorageViewController: UITableViewController {
             action: #selector(confirmClear(_:))
         )
         tableView.tableFooterView = UIView()
-        let conversationId = conversation.conversationId
-        DispatchQueue.global().async { [weak self] in
-            let categoryStorages = ConversationDAO.shared.getCategoryStorages(conversationId: conversationId)
-            DispatchQueue.main.async {
+        let conversationId = conversation.conversationID
+        Task { [weak self, client] in
+            do {
+                let categoryStorages = try await client.categoryStorageUsage(conversationID: conversationId)
                 for categoryStorage in categoryStorages {
                     let mediaSize = categoryStorage.mediaSize
                     if categoryStorage.category.hasSuffix("_IMAGE") {
@@ -53,15 +66,18 @@ class ClearStorageViewController: UITableViewController {
                 }
 
                 self?.tableView.reloadData()
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
             }
         }
     }
-
-    class func instance(conversation: ConversationStorageUsage) -> UIViewController {
-        let vc = R.storyboard.setting.clear_storage()!
-        vc.conversation = conversation
-        vc.title = conversation.getConversationName()
-        return vc
+    
+    class func instance(client: MixinClient, conversation: ConversationStorageUsage) -> ClearStorageViewController {
+        R.storyboard.setting.clear_storage { coder in
+            ClearStorageViewController(coder: coder, client: client, conversation: conversation)
+        }
     }
     
     @objc private func confirmClear(_ button: UIBarButtonItem) {
@@ -109,33 +125,39 @@ class ClearStorageViewController: UITableViewController {
         let clearFiles = isClearFiles && categorys["_DATA"]?.messageCount ?? 0 > 0
         navigationItem.rightBarButtonItem = .busyIndicator()
 
-        let conversationId = conversation.conversationId
-        DispatchQueue.global().async { [weak self] in
+        let conversationId = conversation.conversationID
+        Task {
             var categories = [MessageCategory]()
             if clearPhotos {
-                categories += AttachmentContainer.Category.photos.messageCategory
+                categories += AttachmentStorageDirectory.photos.messageCategories
             }
             if clearVideos {
-                categories += AttachmentContainer.Category.videos.messageCategory
+                categories += AttachmentStorageDirectory.videos.messageCategories
             }
             if clearAudios {
-                categories += AttachmentContainer.Category.audios.messageCategory
+                categories += AttachmentStorageDirectory.audios.messageCategories
             }
             if clearFiles {
-                categories += AttachmentContainer.Category.files.messageCategory
+                categories += AttachmentStorageDirectory.files.messageCategories
             }
 
-            let mediaUrls = MessageDAO.shared.getMediaUrls(conversationId: conversationId, categories: categories)
-            let job = AttachmentCleanUpJob(conversationId: conversationId, mediaUrls: mediaUrls, transcriptIds: [])
-            ConcurrentJobQueue.shared.addJob(job: job)
-            MessageDAO.shared.deleteMediaMessages(conversationId: conversationId, categories: categories)
-
-            DispatchQueue.main.async {
-                guard let weakSelf = self else {
-                    return
+            do {
+                let ids = try await client.mediaMessageIDs(
+                    conversationID: conversationId,
+                    categories: categories.map(\.rawValue),
+                )
+                if !ids.isEmpty {
+                    try await client.withMessaging { engine in
+                        try await engine.deleteMessages(conversationID: conversationId, ids: ids)
+                    }
                 }
-                NotificationCenter.default.post(name: MixinServices.storageUsageDidChangeNotification, object: self)
-                weakSelf.navigationController?.popViewController(animated: true)
+                NotificationCenter.default.post(name: StorageUsageViewController.didChangeNotification, object: self)
+                navigationController?.popViewController(animated: true)
+            } catch {
+                navigationItem.rightBarButtonItem = button
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
             }
         }
     }

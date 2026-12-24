@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class CollectiblesViewController: UIViewController {
     
@@ -8,11 +8,24 @@ final class CollectiblesViewController: UIViewController {
     @IBOutlet weak var contentSegmentedControl: OutlineSegmentedControl!
     @IBOutlet weak var sortButton: ConfigurationBasedOutlineButton!
     
-    private var order = AppGroupUserDefaults.User.collectibleOrdering
-    private var content = AppGroupUserDefaults.User.collectibleContent
+    private let session: SignedInSession
+    
+    private var order: CollectibleDisplayOrdering
+    private var content: CollectibleDisplayContent
     private var items: [InscriptionOutput] = []
     private var collections: [InscriptionCollectionPreview] = []
     private var lastLayoutWidth: CGFloat?
+    
+    init(session: SignedInSession) {
+        self.session = session
+        self.order = session.client.userDefaults.user.collectibleOrdering
+        self.content = session.client.userDefaults.user.collectibleContent
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard is not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -62,19 +75,19 @@ final class CollectiblesViewController: UIViewController {
         collectionView.delegate = self
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(reloadCollection(_:)),
-                                               name: InscriptionDAO.didSaveCollectionNotification,
+                                               name: UserStore.Inscriptions.didSaveCollectionNotification,
                                                object: nil)
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(reloadItem(_:)),
-                                               name: RefreshInscriptionJob.didFinishNotification,
+                                               name: RefreshInscriptionTask.didFinishNotification,
+                                               object: session.client)
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(reloadData),
+                                               name: UserStore.Outputs.didSignOutputNotification,
                                                object: nil)
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(reloadData),
-                                               name: OutputDAO.didSignOutputNotification,
-                                               object: nil)
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(reloadData),
-                                               name: OutputDAO.didInsertInscriptionOutputsNotification,
+                                               name: UserStore.Outputs.didInsertInscriptionOutputsNotification,
                                                object: nil)
         reloadData()
     }
@@ -111,12 +124,12 @@ final class CollectiblesViewController: UIViewController {
             return
         }
         self.content = content
-        AppGroupUserDefaults.User.collectibleContent = content
+        session.client.userDefaults.user.collectibleContent = content
         reloadData()
     }
     
     @IBAction func search(_ sender: Any) {
-        let search = SearchCollectibleViewController()
+        let search = SearchCollectibleViewController(session: session)
         navigationController?.pushViewController(search, animated: true)
     }
     
@@ -130,7 +143,7 @@ final class CollectiblesViewController: UIViewController {
     @objc private func reloadItem(_ notification: Notification) {
         guard
             content == .item,
-            let newItem = notification.userInfo?[RefreshInscriptionJob.UserInfoKey.item] as? InscriptionItem,
+            let newItem = notification.userInfo?[RefreshInscriptionTask.UserInfoKey.item] as? InscriptionItem,
             let index = items.firstIndex(where: { $0.inscriptionHash == newItem.inscriptionHash })
         else {
             return
@@ -143,23 +156,23 @@ final class CollectiblesViewController: UIViewController {
     @objc private func reloadData() {
         let order = self.order
         let content = self.content
-        DispatchQueue.global().async {
-            let items: [InscriptionOutput]
-            let collections: [InscriptionCollectionPreview]
-            switch content {
-            case .item:
-                items = InscriptionDAO.shared.allInscriptionOutputs(
-                    collectionHash: nil,
-                    sortedBy: order,
-                    limit: nil,
-                )
-                collections = []
-            case .collection:
-                items = []
-                collections = InscriptionDAO.shared.allCollections(sortedBy: order)
-            }
-            DispatchQueue.main.async {
-                guard order == self.order, content == self.content else {
+        Task { [weak self, session] in
+            do {
+                let items: [InscriptionOutput]
+                let collections: [InscriptionCollectionPreview]
+                switch content {
+                case .item:
+                    items = try await session.client.allInscriptionOutputs(
+                        collectionHash: nil,
+                        sortedBy: order,
+                        limit: nil,
+                    )
+                    collections = []
+                case .collection:
+                    items = []
+                    collections = try await session.client.allCollections(sortedBy: order)
+                }
+                guard let self, order == self.order, content == self.content else {
                     return
                 }
                 self.items = items
@@ -174,13 +187,15 @@ final class CollectiblesViewController: UIViewController {
                 self.collectionView.checkEmpty(dataCount: count,
                                                text: R.string.localizable.no_collectibles(),
                                                photo: R.image.inscription_relief()!)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "CollectiblesViewController")
             }
         }
     }
     
     private func sort(by order: CollectibleDisplayOrdering) {
         self.order = order
-        AppGroupUserDefaults.User.collectibleOrdering = order
+        session.client.userDefaults.user.collectibleOrdering = order
         updateOrderingSelection()
         reloadData()
     }
@@ -240,8 +255,7 @@ extension CollectiblesViewController: UICollectionViewDelegate {
         case .item:
             let item = items[indexPath.item]
             if item.inscription == nil, let hash = item.output.inscriptionHash, !hash.isEmpty {
-                let job = RefreshInscriptionJob(inscriptionHash: hash)
-                ConcurrentJobQueue.shared.addJob(job: job)
+                session.managedTasks.submit(RefreshInscriptionTask(hash: hash))
             }
         case .collection:
             break
@@ -252,12 +266,11 @@ extension CollectiblesViewController: UICollectionViewDelegate {
         collectionView.deselectItem(at: indexPath, animated: true)
         switch content {
         case .item:
-            let item = items[indexPath.item]
-            let preview = InscriptionViewController(output: item)
+            let preview = InscriptionViewController(session: session, output: items[indexPath.item])
             navigationController?.pushViewController(preview, animated: true)
         case .collection:
             let collection = collections[indexPath.item]
-            let preview = CollectibleCollectionViewController(collection: collection)
+            let preview = CollectibleCollectionViewController(session: session, collection: collection)
             navigationController?.pushViewController(preview, animated: true)
         }
     }

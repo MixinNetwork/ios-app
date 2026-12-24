@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class Web3TokenSenderSelectorViewController: UIViewController {
     
@@ -8,18 +8,14 @@ final class Web3TokenSenderSelectorViewController: UIViewController {
         case address = 1
     }
     
+    let session: SignedInSession
+    
     private let receivingWallet: Web3Wallet
     private let receivingToken: Web3TokenItem
     private let tableView = UITableView()
     
-    private var receivingAddress: Web3Address? {
-        Web3AddressDAO.shared.address(
-            walletID: receivingWallet.walletID,
-            chainID: receivingToken.chainID
-        )
-    }
-    
-    init(receivingWallet: Web3Wallet, receivingToken: Web3TokenItem) {
+    init(session: SignedInSession, receivingWallet: Web3Wallet, receivingToken: Web3TokenItem) {
+        self.session = session
         self.receivingWallet = receivingWallet
         self.receivingToken = receivingToken
         super.init(nibName: nil, bundle: nil)
@@ -77,6 +73,7 @@ extension Web3TokenSenderSelectorViewController: UITableViewDelegate {
         switch destination {
         case .myWallets:
             let selector = WalletSelectorViewController(
+                session: session,
                 intent: .pickSender,
                 excluding: .common(receivingWallet),
                 supportingChainWith: receivingToken.chainID
@@ -85,6 +82,7 @@ extension Web3TokenSenderSelectorViewController: UITableViewDelegate {
             present(selector, animated: true)
         case .address:
             let deposit = DepositViewController(
+                session: session,
                 wallet: receivingWallet,
                 token: receivingToken,
                 switchingBetweenNetworks: true
@@ -98,76 +96,82 @@ extension Web3TokenSenderSelectorViewController: UITableViewDelegate {
 extension Web3TokenSenderSelectorViewController: WalletSelectorViewController.Delegate {
     
     func walletSelectorViewController(_ viewController: WalletSelectorViewController, didSelectWallet wallet: Wallet) {
-        guard let receivingAddress else {
-            return
-        }
-        switch wallet {
-        case .privacy:
-            let tokenItem: MixinTokenItem
-            if let item = TokenDAO.shared.tokenItem(assetID: receivingToken.assetID) {
-                tokenItem = item
-            } else {
-                // XXX: It's terrible, but since this token cannot be found in the database,
-                // the balance must be zero. Anyway, operations cannot succeed with a zero
-                // balance, so just make up some random values to get by.
-                let mixinToken = MixinToken(
-                    assetID: receivingToken.assetID,
-                    kernelAssetID: receivingToken.kernelAssetID,
-                    symbol: receivingToken.symbol,
-                    name: receivingToken.name,
-                    iconURL: receivingToken.iconURL,
-                    btcPrice: "0",
-                    usdPrice: receivingToken.usdPrice,
-                    chainID: receivingToken.chainID,
-                    usdChange: receivingToken.usdChange,
-                    btcChange: "0",
-                    dust: "0",
-                    confirmations: -1,
-                    assetKey: receivingToken.assetKey,
-                    precision: receivingToken.precision,
-                    collectionHash: nil,
-                    primitiveAssetID: nil,
-                )
-                tokenItem = MixinTokenItem(
-                    token: mixinToken,
-                    balance: "0",
-                    isHidden: false,
-                    chain: receivingToken.chain
-                )
-            }
-            let input = WithdrawInputAmountViewController(
-                tokenItem: tokenItem,
-                destination: .commonWallet(receivingWallet, receivingAddress)
-            )
-            navigationController?.pushViewController(input, animated: true)
-        case .common(let sendingWallet):
-            guard let chain = Web3Chain.chain(chainID: receivingToken.chainID) else {
+        Task {
+            guard let receivingAddress = try await session.web3Store.addresses.address(
+                walletID: receivingWallet.walletID,
+                chainID: receivingToken.chainID,
+            ) else {
                 return
             }
-            guard let sendingAddress = Web3AddressDAO.shared.address(walletID: sendingWallet.walletID, chainID: chain.chainID) else {
+            switch wallet {
+            case .privacy:
+                let tokenItem: MixinTokenItem
+                if let item = try await session.client.tokenItem(assetID: receivingToken.assetID) {
+                    tokenItem = item
+                } else {
+                    // XXX: It's terrible, but since this token cannot be found in the database,
+                    // the balance must be zero. Anyway, operations cannot succeed with a zero
+                    // balance, so just make up some random values to get by.
+                    let mixinToken = MixinToken(
+                        assetID: receivingToken.assetID,
+                        kernelAssetID: receivingToken.kernelAssetID,
+                        symbol: receivingToken.symbol,
+                        name: receivingToken.name,
+                        iconURL: receivingToken.iconURL,
+                        btcPrice: "0",
+                        usdPrice: receivingToken.usdPrice,
+                        chainID: receivingToken.chainID,
+                        usdChange: receivingToken.usdChange,
+                        btcChange: "0",
+                        dust: "0",
+                        confirmations: -1,
+                        assetKey: receivingToken.assetKey,
+                        precision: receivingToken.precision,
+                        collectionHash: nil,
+                        primitiveAssetID: nil,
+                    )
+                    tokenItem = MixinTokenItem(
+                        token: mixinToken,
+                        balance: "0",
+                        isHidden: false,
+                        chain: receivingToken.chain
+                    )
+                }
+                let input = WithdrawInputAmountViewController(
+                    session: session,
+                    tokenItem: tokenItem,
+                    destination: .commonWallet(receivingWallet, receivingAddress)
+                )
+                navigationController?.pushViewController(input, animated: true)
+            case .common(let sendingWallet):
+                guard let chain = Web3Chain.chain(chainID: receivingToken.chainID) else {
+                    return
+                }
+                guard let sendingAddress = try await session.web3Store.addresses.address(walletID: sendingWallet.walletID, chainID: chain.chainID) else {
+                    return
+                }
+                let sendingToken = if let token = try await session.web3Store.tokens.token(walletID: sendingWallet.walletID, assetID: receivingToken.assetID) {
+                    token
+                } else {
+                    // XXX: It's terrible, but since this token cannot be found in the database,
+                    // the balance must be zero. Anyway, operations cannot succeed with a zero
+                    // balance, so just make up some random values to get by.
+                    Web3TokenItem(token: receivingToken, replacingAmountWith: "0")
+                }
+                let payment = Web3SendingTokenToAddressPayment(
+                    chain: chain,
+                    token: sendingToken,
+                    fromWallet: sendingWallet,
+                    fromAddress: sendingAddress,
+                    toAddress: receivingAddress.destination,
+                    toAddressLabel: try await .receivingWallet(receivingWallet, client: session.client),
+                )
+                let input = Web3TransferInputAmountViewController(session: session, payment: payment)
+                navigationController?.pushViewController(input, animated: true)
+            case .safe:
+                // Cannot send tokens from safe wallets
                 return
             }
-            let sendingToken = if let token = Web3TokenDAO.shared.token(walletID: sendingWallet.walletID, assetID: receivingToken.assetID) {
-                token
-            } else {
-                // XXX: It's terrible, but since this token cannot be found in the database,
-                // the balance must be zero. Anyway, operations cannot succeed with a zero
-                // balance, so just make up some random values to get by.
-                Web3TokenItem(token: receivingToken, replacingAmountWith: "0")
-            }
-            let payment = Web3SendingTokenToAddressPayment(
-                chain: chain,
-                token: sendingToken,
-                fromWallet: sendingWallet,
-                fromAddress: sendingAddress,
-                toAddress: receivingAddress.destination,
-                toAddressLabel: .wallet(.common(receivingWallet)),
-            )
-            let input = Web3TransferInputAmountViewController(payment: payment)
-            navigationController?.pushViewController(input, animated: true)
-        case .safe:
-            // Cannot send tokens from safe wallets
-            return
         }
     }
     

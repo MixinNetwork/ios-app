@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class AddWalletInputOnChainInfoViewController: InputOnChainInfoViewController {
     
@@ -7,11 +7,12 @@ class AddWalletInputOnChainInfoViewController: InputOnChainInfoViewController {
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        DispatchQueue.global().async {
-            let destinations = Web3AddressDAO.shared.allDestinations()
-            DispatchQueue.main.async {
-                self.importedAddresses = destinations
+        Task { [session] in
+            do {
+                self.importedAddresses = try await session.web3Store.addresses.allDestinations()
                 self.detectInput()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "AddWalletInputOnChainInfoViewController")
             }
         }
     }

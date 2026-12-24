@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 final class MarketPeriodicRequester {
     
@@ -20,6 +20,7 @@ final class MarketPeriodicRequester {
     
     weak var delegate: Delegate?
     
+    private let session: SignedInSession
     private let category: Market.RequestCategory
     private let limit: Int?
     private let modelName: String
@@ -30,7 +31,8 @@ final class MarketPeriodicRequester {
     
     private weak var timer: Timer?
     
-    init(category: Market.RequestCategory) {
+    init(session: SignedInSession, category: Market.RequestCategory) {
+        self.session = session
         self.category = category
         self.limit = switch category {
         case .all, .trending:
@@ -56,62 +58,69 @@ final class MarketPeriodicRequester {
         isRunning = true
         let delay = lastReloadingDate.addingTimeInterval(refreshInterval).timeIntervalSinceNow
         if delay <= 0 {
-            Logger.general.debug(category: "MarketPeriodicRequester", message: "Load \(modelName) now")
+            MixinLogger.debug(category: "MarketPeriodicRequester", message: "Load \(modelName) now")
             requestData()
         } else {
-            Logger.general.debug(category: "MarketPeriodicRequester", message: "Load \(modelName) after \(delay)s")
+            MixinLogger.debug(category: "MarketPeriodicRequester", message: "Load \(modelName) after \(delay)s")
             scheduleNextRequestIfRunning(timeInterval: delay)
         }
     }
     
     func pause() {
         assert(Thread.isMainThread)
-        Logger.general.debug(category: "MarketPeriodicRequester", message: "Pause loading \(modelName)")
+        MixinLogger.debug(category: "MarketPeriodicRequester", message: "Pause loading \(modelName)")
         isRunning = false
         timer?.invalidate()
     }
     
-    func requestOnce(completion: @escaping (MixinAPI.Result<[Market]>) -> Void) {
-        assert(Thread.isMainThread)
-        Logger.general.debug(category: "MarketPeriodicRequester", message: "Request \(modelName)")
-        guard LoginManager.shared.isLoggedIn else {
+    func requestOnce(completion: @escaping (Result<[Market], Error>) -> Void) {
+        let source: MarketDAO.DataSource = switch category {
+        case .all: .all
+        case .favorite: .favorite
+        case .trending: .categorized(.trending)
+        case .stocks: .categorized(.stock)
+        case .topGainers: .categorized(.topGainer)
+        case .topLosers: .categorized(.topLoser)
+        case .featured: .categorized(.featured)
+        }
+        let list: UserStore.MarketList
+        switch source {
+        case .all:
+            list = .all
+        case .favorite:
+            list = .favorite
+        case .categorized(let category):
+            list = .category(category.rawValue)
+        case .other:
             return
         }
-        let topMoversDuration: MarketChangePeriod? = switch category {
+        let duration: MarketChangePeriod? = switch category {
         case .topGainers, .topLosers:
-            AppGroupUserDefaults.User.cryptoMarketChangePeriod
-        case .all, .favorite, .trending, .stocks, .featured:
+            MarketChangePeriod(rawValue: session.client.userDefaults.user[.cryptoMarketChangePeriodRawValue]) ?? .twentyFourHours
+        default:
             nil
         }
-        RouteAPI.markets(
-            category: category,
-            topMoversDuration: topMoversDuration,
-            limit: limit,
-            queue: .global(),
-        ) { [category, modelName] result in
-            switch result {
-            case let .success(markets):
-                Logger.general.debug(category: "MarketPeriodicRequester", message: "Loaded \(markets.count) \(modelName)")
-                switch category {
-                case .all:
-                    MarketDAO.shared.save(markets: markets, dataSource: .all)
-                case .favorite:
-                    MarketDAO.shared.save(markets: markets, dataSource: .favorite)
-                case .trending:
-                    MarketDAO.shared.save(markets: markets, dataSource: .categorized(.trending))
-                case .stocks:
-                    MarketDAO.shared.save(markets: markets, dataSource: .categorized(.stock))
-                case .topGainers:
-                    MarketDAO.shared.save(markets: markets, dataSource: .categorized(.topGainer))
-                case .topLosers:
-                    MarketDAO.shared.save(markets: markets, dataSource: .categorized(.topLoser))
-                case .featured:
-                    MarketDAO.shared.save(markets: markets, dataSource: .categorized(.featured))
+        Task { @MainActor [session, category, limit] in
+            do {
+                let markets = try await session.route.markets.markets(
+                    category: category,
+                    topMoversDuration: duration,
+                    limit: limit,
+                )
+                try Task.checkCancellation()
+                let records = try markets.map {
+                    try UserStore.MarketRecord(record: $0, coinID: $0.coinID, assetIDs: $0.assetIDs ?? [])
                 }
-            case let .failure(error):
-                Logger.general.debug(category: "MarketPeriodicRequester", message: "Load \(modelName): \(error)")
+                try await session.client.saveMarkets(records, list: list, createdAt: Date().toUTCString())
+                NotificationCenter.default.post(
+                    name: MarketDAO.didUpdateNotification,
+                    object: self,
+                    userInfo: [MarketDAO.UserInfoKey.dataSource: source],
+                )
+                completion(.success(markets))
+            } catch {
+                completion(.failure(error))
             }
-            completion(result)
         }
     }
     
@@ -131,16 +140,16 @@ final class MarketPeriodicRequester {
                 }
                 DispatchQueue.main.async {
                     guard let self else {
-                        Logger.general.debug(category: "MarketPeriodicRequester", message: "Not reloading after deinit")
+                        MixinLogger.debug(category: "MarketPeriodicRequester", message: "Not reloading after deinit")
                         return
                     }
                     self.lastReloadingDate = Date()
                     switch decision {
                     case .allow:
-                        Logger.general.debug(category: "MarketPeriodicRequester", message: "Reload \(modelName) after \(refreshInterval)s")
+                        MixinLogger.debug(category: "MarketPeriodicRequester", message: "Reload \(modelName) after \(refreshInterval)s")
                         self.scheduleNextRequestIfRunning(timeInterval: refreshInterval)
                     case .cancel:
-                        Logger.general.debug(category: "MarketPeriodicRequester", message: "Reloading cancelled")
+                        MixinLogger.debug(category: "MarketPeriodicRequester", message: "Reloading cancelled")
                     }
                 }
             case .failure:

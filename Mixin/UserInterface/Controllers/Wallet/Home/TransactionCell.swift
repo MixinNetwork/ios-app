@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TransactionCell: UICollectionViewCell {
     
@@ -102,13 +102,14 @@ final class TransactionCell: UICollectionViewCell {
         } else {
             switch transaction.transactionType.knownCase {
             case .transferIn, .transferOut, .swap, .unknown, .none:
-                let count = min(3, transaction.assetChanges.count)
+                let assetChanges = transaction.assetChanges
+                let count = min(3, assetChanges.count)
                 let rowStyle: RowStackView.Style = count == 1 ? .singleTransfer : .multipleTransfer
                 loadRowViews(count: count)
                 for i in 0..<count {
                     let row = rowViews[i]
                     row.style = rowStyle
-                    let change = transaction.assetChanges[i]
+                    let change = assetChanges[i]
                     row.amountLabel.text = change.amount.formatted(
                         Decimal.FormatStyle.number
                             .locale(.current)
@@ -155,7 +156,8 @@ final class TransactionCell: UICollectionViewCell {
         }
     }
     
-    func load(snapshot: SafeSnapshotItem) {
+    func load(snapshot item: SafeSnapshotItem) {
+        let snapshot = item.snapshot
         // Disable alpha animation for `progressLayer`
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -172,7 +174,7 @@ final class TransactionCell: UICollectionViewCell {
             iconView.imageView.contentMode = .center
             iconView.image = R.image.wallet.snapshot_deposit()
             iconButton.isUserInteractionEnabled = false
-            if var finished = snapshot.confirmations, let total = snapshot.tokenConfirmations {
+            if var finished = snapshot.confirmations, let total = item.tokenConfirmations {
                 finished = min(total, finished)
                 progress = CGFloat(finished) / CGFloat(total)
                 let progressLayer: CAGradientLayer
@@ -210,11 +212,11 @@ final class TransactionCell: UICollectionViewCell {
                 iconView.image = R.image.wallet.snapshot_withdrawal()
                 iconButton.isUserInteractionEnabled = false
                 setTitle(withdrawal.compactReceiver)
-            } else if let userID = snapshot.opponentUserID, let name = snapshot.opponentFullname, let url = snapshot.opponentAvatarURL {
+            } else if let userID = item.opponentUserID, let name = item.opponentFullname, let url = item.opponentAvatarURL {
                 iconView.imageView.contentMode = .scaleAspectFill
                 iconView.setImage(with: url, userId: userID, name: name)
                 iconButton.isUserInteractionEnabled = true
-                setTitle(snapshot.opponentFullname)
+                setTitle(item.opponentFullname)
             } else {
                 iconView.imageView.contentMode = .center
                 iconView.image = R.image.wallet.snapshot_anonymous()
@@ -243,7 +245,7 @@ final class TransactionCell: UICollectionViewCell {
                 }
                 self.inscriptionIconView = inscriptionIconView
             }
-            inscriptionIconView.content = snapshot.inscriptionContent
+            inscriptionIconView.content = item.inscriptionContent
         } else {
             row.amountLabel.text = CurrencyFormatter.localizedString(
                 from: snapshot.decimalAmount,
@@ -251,7 +253,7 @@ final class TransactionCell: UICollectionViewCell {
                 sign: .always
             )
             row.symbolLabel.isHidden = false
-            row.symbolLabel.text = snapshot.tokenSymbol
+            row.symbolLabel.text = item.tokenSymbol
             inscriptionIconView?.isHidden = true
         }
     }

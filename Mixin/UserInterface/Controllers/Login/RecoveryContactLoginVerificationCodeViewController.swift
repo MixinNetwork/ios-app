@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class RecoveryContactLoginVerificationCodeViewController: LoginVerificationCodeViewController {
     
@@ -20,39 +20,27 @@ final class RecoveryContactLoginVerificationCodeViewController: LoginVerificatio
         resendButton.isHidden = true
     }
     
-    override func login(code: String, registrationId: Int, sessionKey: Ed25519PrivateKey) {
-        let sessionSecret = sessionKey.publicKey.rawRepresentation.base64EncodedString()
-        EmergencyAPI.verifySession(
-            id: context.verificationID,
+    override func verify(
+        code: String,
+        registrationID: Int,
+        sessionPublicKey: Ed25519PublicKey,
+    ) async throws -> Account {
+        let id = context.verificationID
+        let account = try await client.http.emergencyVerifications(
+            id: id,
             code: code,
-            sessionSecret: sessionSecret,
-            registrationId: registrationId
-        ) { [weak self] (result) in
-            switch result {
-            case let .success(account):
-                HomeViewController.showChangePhoneNumberTips = true
-                guard let self else {
-                    return
-                }
-                let error = self.login(
-                    account: account,
-                    intent: .signIn(.mobileNumber),
-                    sessionKey: sessionKey
-                )
-                if let error {
-                    self.handleVerificationCodeError(error)
-                }
-            case let .failure(error):
-                self?.handleVerificationCodeError(error)
-            }
-        }
+            sessionPublicKey: sessionPublicKey,
+            registrationID: registrationID,
+        )
+        HomeViewController.showChangePhoneNumberTips = true
+        return account
     }
     
 }
 
 extension RecoveryContactLoginVerificationCodeViewController: Captcha.Reporting {
     
-    var reportingContent: (event: Reporter.Event, type: String?) {
+    var reportingContent: (event: EventReporting.Event, type: String?) {
         (event: .loginCAPTCHA, type: "recovery_contact")
     }
     

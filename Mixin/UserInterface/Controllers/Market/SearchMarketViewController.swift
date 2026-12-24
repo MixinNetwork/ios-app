@@ -1,14 +1,18 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class SearchMarketViewController: UIViewController, SearchNavigationAnimating {
     
-    private let recommendationViewController = SearchMarketRecommendationViewController()
-    private let resultsViewController = SearchMarketResultsViewController()
+    private let session: SignedInSession
+    private let recommendationViewController: SearchMarketRecommendationViewController
+    private let resultsViewController: SearchMarketResultsViewController
     
     private weak var searchBoxView: SearchBoxView!
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
+        self.recommendationViewController = SearchMarketRecommendationViewController(session: session)
+        self.resultsViewController = SearchMarketResultsViewController(session: session)
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -112,12 +116,12 @@ final class SearchMarketViewController: UIViewController, SearchNavigationAnimat
     
     func viewCrypto(_ market: FavorableMarket) {
         searchBoxView.textField.resignFirstResponder()
-        AppGroupUserDefaults.User.insertRecentMarketSearch(
+        session.client.userDefaults.user.insertRecentMarketSearch(
             .crypto(coinID: market.coinID)
         )
-        let controller = MarketViewController(market: market)
+        let controller = MarketViewController(session: session, market: market)
         navigationController?.pushViewController(controller, animated: true)
-        reporter.report(
+        EventReporting.report(
             event: .marketDetail,
             tags: [
                 "type": "spot",
@@ -128,16 +132,17 @@ final class SearchMarketViewController: UIViewController, SearchNavigationAnimat
     
     func viewPerpetual(_ market: PerpetualMarket) {
         searchBoxView.textField.resignFirstResponder()
-        AppGroupUserDefaults.User.insertRecentMarketSearch(
+        session.client.userDefaults.user.insertRecentMarketSearch(
             .perps(marketID: market.marketID)
         )
         let viewModel = PerpetualMarketViewModel(market: market)
         let controller = PerpetualMarketViewController(
+            session: session,
             wallet: .privacy,
             viewModel: viewModel,
         )
         navigationController?.pushViewController(controller, animated: true)
-        reporter.report(
+        EventReporting.report(
             event: .marketDetail,
             tags: [
                 "type": "perps",

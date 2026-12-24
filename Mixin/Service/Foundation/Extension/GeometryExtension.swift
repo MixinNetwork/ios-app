@@ -40,8 +40,70 @@ extension CGPoint {
     
 }
 
+// Keep these in the app target. In MixinFoundation, public CGSize functions crash
+// the Swift 6.4 optimizer when it deserializes them for the app's Release build.
+extension CGSize {
+
+    static let blurHashThumbnail = CGSize(width: 32, height: 32)
+
+    static func +(lhs: CGSize, rhs: CGSize) -> CGSize {
+        return CGSize(width: lhs.width + rhs.width, height: lhs.height + rhs.height)
+    }
+
+    static func -(lhs: CGSize, rhs: CGSize) -> CGSize {
+        return CGSize(width: lhs.width - rhs.width, height: lhs.height - rhs.height)
+    }
+
+    static func *(lhs: CGSize, rhs: CGFloat) -> CGSize {
+        return CGSize(width: lhs.width * rhs, height: lhs.height * rhs)
+    }
+
+    static func /(lhs: CGSize, rhs: CGFloat) -> CGSize {
+        return CGSize(width: lhs.width / rhs, height: lhs.height / rhs)
+    }
+
+    func rect(fittingSize containerSize: CGSize) -> CGRect {
+        let containerRatio = containerSize.width / containerSize.height
+        let myRatio = width / height
+        let size: CGSize, origin: CGPoint
+        if myRatio > containerRatio {
+            size = CGSize(width: containerSize.width, height: ceil(containerSize.width / myRatio))
+            origin = CGPoint(x: 0, y: (containerSize.height - size.height) / 2)
+        } else {
+            size = CGSize(width: ceil(containerSize.height * myRatio), height: containerSize.height)
+            origin = CGPoint(x: (containerSize.width - size.width) / 2, y: 0)
+        }
+        return CGRect(origin: origin, size: size)
+    }
+
+    func sizeThatFits(_ canvasSize: CGSize) -> CGSize {
+        let containerRatio = canvasSize.width / canvasSize.height
+        let myRatio = width / height
+        let size: CGSize
+        if myRatio > containerRatio {
+            size = CGSize(width: canvasSize.width, height: round(canvasSize.width / myRatio))
+        } else {
+            size = CGSize(width: round(canvasSize.height * myRatio), height: canvasSize.height)
+        }
+        return size
+    }
+
+    func sizeThatFills(_ canvasSize: CGSize) -> CGSize {
+        let containerRatio = canvasSize.width / canvasSize.height
+        let myRatio = width / height
+        let size: CGSize
+        if myRatio > containerRatio {
+            size = CGSize(width: round(canvasSize.height * myRatio), height: canvasSize.height)
+        } else {
+            size = CGSize(width: canvasSize.width, height: round(canvasSize.width / myRatio))
+        }
+        return size
+    }
+
+}
+
 extension UIEdgeInsets {
-    
+
     var horizontal: CGFloat {
         return left + right
     }

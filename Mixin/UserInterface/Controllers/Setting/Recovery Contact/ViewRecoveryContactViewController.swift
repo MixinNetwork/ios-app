@@ -1,7 +1,8 @@
 import UIKit
-import MixinServices
 
 final class ViewRecoveryContactViewController: SettingsTableViewController {
+    
+    private let session: SignedInSession
     
     private let dataSource = SettingsDataSource(sections: [
         SettingsSection(rows: [
@@ -14,6 +15,15 @@ final class ViewRecoveryContactViewController: SettingsTableViewController {
             SettingsRow(title: R.string.localizable.remove_emergency_contact(), titleStyle: .destructive)
         ]),
     ])
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -40,16 +50,16 @@ extension ViewRecoveryContactViewController: UITableViewDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         switch indexPath.section {
         case 0:
-            let validator = ShowRecoveryContactValidationViewController()
+            let validator = ShowRecoveryContactValidationViewController(session: session)
             present(validator, animated: true, completion: nil)
         case 1:
-            let verifyPIN = RecoveryContactVerifyPINViewController()
+            let verifyPIN = RecoveryContactVerifyPINViewController(session: session)
             navigationController?.pushViewController(verifyPIN, animated: true)
         default:
             let alert = UIAlertController(title: R.string.localizable.remove_emergency_contact_for_sure(), message: nil, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
             alert.addAction(UIAlertAction(title: R.string.localizable.delete(), style: .destructive, handler: { (_) in
-                let validator = RemoveRecoveryContactValidationViewController()
+                let validator = RemoveRecoveryContactValidationViewController(session: self.session)
                 self.present(validator, animated: true, completion: nil)
             }))
             present(alert, animated: true, completion: nil)

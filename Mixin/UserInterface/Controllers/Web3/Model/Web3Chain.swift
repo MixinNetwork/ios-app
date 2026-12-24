@@ -1,7 +1,8 @@
 import Foundation
 import OrderedCollections
 import WalletConnectUtils
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class Web3Chain {
     
@@ -56,17 +57,7 @@ final class Web3Chain {
     let failsafeRPCServerURL: URL?
     let caip2: Blockchain
     
-    private(set) var dapps: [Web3Dapp] = []
-    
-    var rpcServerURL: URL? {
-        if let string = AppGroupUserDefaults.web3RPCURL[chainID],
-           let url = URL(string: string)
-        {
-            url
-        } else {
-            failsafeRPCServerURL
-        }
-    }
+    var dapps: [Web3Dapp] = []
     
     private init(
         specification: KindSpecification, mixinChainID: String,
@@ -91,6 +82,16 @@ final class Web3Chain {
         self.name = name
         self.failsafeRPCServerURL = failsafeRPCServerURL
         self.caip2 = caip2
+    }
+    
+    func rpcServerURL(userDefaults: UserDefaultsService.Global) -> URL? {
+        if let string = userDefaults[.web3RPCURL][chainID],
+           let url = URL(string: string)
+        {
+            return url
+        } else {
+            return failsafeRPCServerURL
+        }
     }
     
     static func evm(
@@ -175,8 +176,11 @@ extension Web3Chain {
 
 extension Web3Chain {
     
-    func feeToken(walletID: String) throws -> Web3TokenItem? {
-        Web3TokenDAO.shared.token(walletID: walletID, assetID: feeTokenAssetID)
+    func feeToken(
+        walletID: String,
+        web3Store: Web3Store,
+    ) async throws -> Web3TokenItem? {
+        try await web3Store.tokens.token(walletID: walletID, assetID: feeTokenAssetID)
     }
     
 }
@@ -322,41 +326,5 @@ extension Web3Chain {
         failsafeRPCServerURL: URL(string: "https://api.devnet.solana.com")!
     )
 #endif
-    
-}
-
-// MARK: - Dapp Sync
-extension Web3Chain {
-    
-    static func synchronize() {
-        RouteAPI.dapps(queue: .global()) { result in
-            switch result {
-            case .success(let updates):
-                Logger.web3.info(category: "Web3Chain", message: "Loaded \(updates.count) updates")
-                var rpcURLs: [String: String] = [:]
-                var dapps: [String: [Web3Dapp]] = [:]
-                for update in updates {
-                    rpcURLs[update.chainID] = update.rpcURLs
-                        .lazy
-                        .compactMap { string in
-                            URL(string: string)?.absoluteString
-                        }
-                        .first
-                    dapps[update.chainID] = update.dapps
-                }
-                DispatchQueue.main.async {
-                    AppGroupUserDefaults.web3RPCURL = rpcURLs
-                    for chain in Web3Chain.all {
-                        chain.dapps = dapps[chain.chainID] ?? []
-                    }
-                }
-            case .failure(.httpTransport(.requestAdaptationFailed)):
-                // Logout
-                break
-            case .failure:
-                DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: synchronize)
-            }
-        }
-    }
     
 }

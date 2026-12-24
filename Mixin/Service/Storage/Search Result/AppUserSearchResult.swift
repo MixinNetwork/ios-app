@@ -1,5 +1,5 @@
-import Foundation
-import MixinServices
+import UIKit
+import MixinClient
 
 final class AppUserSearchResult: SearchResult {
     
@@ -10,9 +10,18 @@ final class AppUserSearchResult: SearchResult {
     init(user: User, keyword: String) {
         self.user = user
         self.keyword = keyword
+        let badgeImage: UIImage? = if let badge = user.membership?.unexpiredPlan?.contactBadge {
+            badge
+        } else if user.isVerified {
+            R.image.badge_user_verified_small()
+        } else if user.isBot {
+            R.image.badge_app_small()
+        } else {
+            nil
+        }
         super.init(
-            iconUrl: user.avatarUrl ?? "",
-            badgeImage: user.badge?.smallImage,
+            iconUrl: user.avatarURL ?? "",
+            badgeImage: badgeImage,
             superscript: nil,
         )
     }

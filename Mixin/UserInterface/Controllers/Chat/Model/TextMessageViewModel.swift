@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 class TextMessageViewModel: DetailInfoMessageViewModel {
     
@@ -7,8 +8,8 @@ class TextMessageViewModel: DetailInfoMessageViewModel {
         true
     }
     
-    class var font: UIFont {
-        MessageFontSet.normalContent.scaled
+    var font: UIFont {
+        fonts.normalContent
     }
     
     class var textColor: UIColor {
@@ -79,7 +80,7 @@ class TextMessageViewModel: DetailInfoMessageViewModel {
     
     var contentAttributedString: NSAttributedString {
         let str = NSMutableAttributedString(string: rawContent)
-        str.setAttributes([.font: Self.font, .foregroundColor: Self.textColor],
+        str.setAttributes([.font: font, .foregroundColor: Self.textColor],
                           range: NSRange(location: 0, length: str.length))
         for linkRange in linkRanges {
             str.addAttribute(.link, value: linkRange.url, range: linkRange.range)
@@ -88,9 +89,9 @@ class TextMessageViewModel: DetailInfoMessageViewModel {
         return NSAttributedString(attributedString: str)
     }
     
-    override init(message: MessageItem) {
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
         presentedContent = message.content ?? ""
-        super.init(message: message)
+        super.init(message: message, fonts: fonts)
         linkRanges = self.linkRanges(from: rawContent)
     }
     
@@ -141,7 +142,7 @@ class TextMessageViewModel: DetailInfoMessageViewModel {
                 var descent: CGFloat = 0
                 var leading: CGFloat = 0
                 let lineWidth = ceil(CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading) - CTLineGetTrailingWhitespaceWidth(line)))
-                let lineHeight = max(Self.font.lineHeight, ascent + descent + leading)
+                let lineHeight = max(font.lineHeight, ascent + descent + leading)
                 
                 size.height += lineHeight
                 size.width = max(size.width, lineWidth)

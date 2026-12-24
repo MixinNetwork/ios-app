@@ -1,6 +1,7 @@
 import UIKit
+import MixinClient
 import SafariServices
-import MixinServices
+import MixinFoundation
 
 final class AddWalletMethodSelectorViewController: UIViewController {
     
@@ -13,11 +14,14 @@ final class AddWalletMethodSelectorViewController: UIViewController {
     @IBOutlet weak var titleView: PopupTitleView!
     @IBOutlet weak var collectionView: UICollectionView!
     
+    let session: SignedInSession
+    
     var onSelected: ((AddWalletMethod) -> Void)?
     
     private var sections: [Section] = [.methods, .footer]
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
         let nib = R.nib.addWalletMethodSelectorView
         super.init(nibName: nib.name, bundle: nib.bundle)
     }
@@ -42,9 +46,9 @@ final class AddWalletMethodSelectorViewController: UIViewController {
             self,
             selector: #selector(reloadTips(_:)),
             name: BadgeManager.viewedNotification,
-            object: nil
+            object: session.badges,
         )
-        if !BadgeManager.shared.hasViewed(identifier: .freeTransfer) {
+        if !session.badges.hasViewed(.freeTransfer) {
             sections.insert(.freeTransfer, at: 1)
         }
         collectionView.collectionViewLayout = UICollectionViewCompositionalLayout { [weak self] (sectionIndex, environment) in
@@ -85,7 +89,7 @@ final class AddWalletMethodSelectorViewController: UIViewController {
     @objc private func reloadTips(_ notification: Notification) {
         guard
             let identifier = notification.userInfo?[BadgeManager.identifierUserInfoKey],
-            identifier as? BadgeManager.Identifier == .freeTransfer,
+            identifier as? BadgeIdentifier == .freeTransfer,
             let index = sections.firstIndex(of: .freeTransfer)
         else {
             return

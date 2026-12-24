@@ -1,20 +1,28 @@
 import Foundation
+import AVFoundation
 import CallKit
 import WebRTC
-import MixinServices
 
-class GeneralAdapter {
+@MainActor
+final class GeneralAdapter {
     
     private let callObserver = CXCallObserver()
-    private let vibrator = Vibrator()
     private let ringtonePlayer = RingtonePlayer()
     
     private unowned let service: CallService
     
     private var displayAwakeningToken: DisplayAwakener.Token?
     
-    required init(service: CallService) {
+    init(service: CallService) {
         self.service = service
+    }
+    
+    func invalidate() {
+        ringtonePlayer.stop()
+        if let token = displayAwakeningToken {
+            DisplayAwakener.shared.release(token: token)
+            displayAwakeningToken = nil
+        }
     }
     
 }
@@ -22,60 +30,60 @@ class GeneralAdapter {
 extension GeneralAdapter: CallAdapter {
     
     func requestStartCall(_ call: Call, completion: @escaping Call.Completion) {
-        assert(Thread.isMainThread)
-        guard !service.hasCall && callObserver.calls.isEmpty else {
+        let hasOtherCall = service.activeCall != nil
+            || service.calls.keys.contains { $0 != call.uuid }
+        guard !hasOtherCall && callObserver.calls.isEmpty else {
             completion(CallError.busy)
             return
         }
         completion(nil)
-        service.performStartCall(uuid: call.uuid) { error in
+        service.performStartCall(uuid: call.uuid) { [weak service] error in
             guard error == nil else {
                 return
             }
             RTCDispatcher.dispatchAsync(on: .typeAudioSession) {
                 let audioSession = RTCAudioSession.sharedInstance()
                 try? audioSession.setActive(true)
-                DispatchQueue.main.sync {
-                    self.service.audioSessionDidActivated(audioSession.session)
+                let avSession = audioSession.session
+                DispatchQueue.main.async {
+                    service?.audioSessionDidActivated(avSession)
                 }
             }
         }
     }
     
     func requestAnswerCall(_ call: Call, completion: @escaping Call.Completion) {
-        assert(Thread.isMainThread)
         ringtonePlayer.stop()
         if let token = displayAwakeningToken {
             DisplayAwakener.shared.release(token: token)
+            displayAwakeningToken = nil
         }
         completion(nil)
-        service.performAnswerCall(uuid: call.uuid) { error in
-            
-        }
+        service.performAnswerCall(uuid: call.uuid) { _ in }
     }
     
     func requestEndCall(_ call: Call, completion: @escaping Call.Completion) {
-        assert(Thread.isMainThread)
         ringtonePlayer.stop()
         if let token = displayAwakeningToken {
             DisplayAwakener.shared.release(token: token)
+            displayAwakeningToken = nil
         }
         completion(nil)
-        service.performEndCall(uuid: call.uuid) { error in
-            
-        }
+        service.performEndCall(uuid: call.uuid) { _ in }
     }
     
     func requestSetMute(_ call: Call, muted: Bool, completion: @escaping Call.Completion) {
-        assert(Thread.isMainThread)
         let error = service.performSetMute(uuid: call.uuid, muted: muted)
         completion(error)
     }
     
     func reportNewIncomingCall(_ call: Call, completion: @escaping Call.Completion) {
-        assert(Thread.isMainThread)
-        AVAudioSession.sharedInstance().requestRecordPermission { (isGranted) in
-            Queue.main.autoAsync {
+        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] isGranted in
+            DispatchQueue.main.async {
+                guard let self else {
+                    completion(CallError.missingCall(uuid: call.uuid))
+                    return
+                }
                 if isGranted {
                     if self.service.activeCall == nil && self.service.calls.count == 1 && self.service.calls[call.uuid] != nil {
                         self.ringtonePlayer.play(ringtone: .incoming)
@@ -95,10 +103,16 @@ extension GeneralAdapter: CallAdapter {
                     if UIApplication.shared.applicationState == .active {
                         self.service.alert(error: CallError.microphonePermissionDenied)
                     } else {
-                        if let call = call as? PeerCall {
-                            NotificationManager.shared.requestDeclinedCallNotification(username: call.remoteUsername, messageId: call.uuidString)
+                        if let peerCall = call as? PeerCall {
+                            NotificationManager.shared.requestDeclinedCallNotification(
+                                username: peerCall.remoteUsername,
+                                messageId: peerCall.uuidString,
+                            )
                         } else if call is GroupCall {
-                            NotificationManager.shared.requestDeclinedGroupCallNotification(localizedName: call.localizedName, messageId: call.uuidString)
+                            NotificationManager.shared.requestDeclinedGroupCallNotification(
+                                localizedName: call.localizedName,
+                                messageId: call.uuidString,
+                            )
                         }
                     }
                     completion(CallError.microphonePermissionDenied)
@@ -120,7 +134,11 @@ extension GeneralAdapter: CallAdapter {
     }
     
     func reportCall(_ call: Call, endedByReason reason: Call.EndedReason, side: Call.EndedSide) {
-        
+        ringtonePlayer.stop()
+        if let token = displayAwakeningToken {
+            DisplayAwakener.shared.release(token: token)
+            displayAwakeningToken = nil
+        }
     }
     
 }

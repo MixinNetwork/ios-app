@@ -1,12 +1,14 @@
 import UIKit
+import MixinClient
+import MixinFoundation
 import OrderedCollections
-import MixinServices
 
 final class TradeWeb3SpotViewController: TradeSpotViewController {
     
     private let wallet: Web3Wallet
-    private let supportedChainIDs: Set<String>
     private let slippage: Decimal = 0.01
+    
+    private var supportedChainIDs: Set<String>?
     
     override var sendTokenPrecision: Int {
         sendToken?.decimals ?? Int(MixinToken.internalPrecision)
@@ -17,6 +19,7 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
     }
     
     init(
+        session: SignedInSession,
         wallet: Web3Wallet,
         mode: TradeSpotViewController.Mode,
         supportedChainIDs: Set<String>?,
@@ -27,8 +30,8 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
     ) {
         self.wallet = wallet
         self.supportedChainIDs = supportedChainIDs
-        ?? Web3AddressDAO.shared.chainIDs(walletID: wallet.walletID)
         super.init(
+            session: session,
             mode: mode,
             wallet: .common(wallet),
             sendAssetID: sendAssetID,
@@ -46,11 +49,15 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
         super.viewDidLoad()
         var tags = ["wallet": "web3", "type": mode.rawValue]
         tags["source"] = UserOperationAnalytics.tradeSource?.rawValue
-        reporter.report(event: .tradeSpotStart, tags: tags)
+        EventReporting.report(event: .tradeSpotStart, tags: tags)
     }
     
     override func changeSendToken(_ sender: Any) {
+        guard let supportedChainIDs else {
+            return
+        }
         let selector = TradeWeb3TokenSelectorViewController(
+            session: session,
             wallet: wallet,
             supportedChainIDs: supportedChainIDs,
             intent: .send,
@@ -73,6 +80,7 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
             return
         }
         let dataSource = Web3DepositDataSource(
+            session: session,
             wallet: wallet,
             assetID: sendToken.assetID,
             symbol: sendToken.symbol
@@ -85,7 +93,11 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
     }
     
     override func changeReceiveToken(_ sender: Any) {
+        guard let supportedChainIDs else {
+            return
+        }
         let selector = TradeWeb3TokenSelectorViewController(
+            session: session,
             wallet: wallet,
             supportedChainIDs: supportedChainIDs,
             intent: .receive,
@@ -105,16 +117,24 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
     
     override func review(_ sender: RoundedButton) {
         view.endEditing(false)
-        switch mode {
-        case .simple:
-            reviewSimpleOrder()
-        case .advanced:
-            reviewAdvancedOrder()
+        Task {
+            do {
+                switch mode {
+                case .simple:
+                    try await reviewSimpleOrder()
+                case .advanced:
+                    try await reviewAdvancedOrder()
+                }
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                reviewButton.isBusy = false
+            }
         }
     }
     
-    override func balancedSwapToken(assetID: String) -> BalancedSwapToken? {
-        if let item = Web3TokenDAO.shared.token(walletID: walletID, assetID: assetID),
+    override func balancedSwapToken(assetID: String) async throws -> BalancedSwapToken? {
+        if let supportedChainIDs,
+           let item = try await session.web3Store.tokens.token(walletID: walletID, assetID: assetID),
            supportedChainIDs.contains(item.chainID), // This could be redundant, no token with unsupported chain should exists in db
            let token = BalancedSwapToken(tokenItem: item)
         {
@@ -126,15 +146,18 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
     
     override func balancedSwapTokens(
         from swappableTokens: [SwapToken]
-    ) -> OrderedDictionary<String, BalancedSwapToken> {
+    ) async throws -> OrderedDictionary<String, BalancedSwapToken> {
+        if supportedChainIDs == nil {
+            supportedChainIDs = try await session.web3Store.addresses.chainIDs(walletID: walletID)
+        }
         let ids = swappableTokens.map(\.assetID)
-        let availableTokens = Web3TokenDAO.shared.tokens(walletID: walletID, ids: ids)
+        let availableTokens = try await session.web3Store.tokens.tokens(walletID: walletID, ids: ids)
             .reduce(into: [:]) { result, item in
                 result[item.assetID] = item
             }
-        let prices = MarketDAO.shared.currentPrices(assetIDs: ids)
+        let prices = try await session.client.currentPrices(assetIDs: ids)
         return swappableTokens.reduce(into: OrderedDictionary()) { result, token in
-            guard let chainID = token.chain.chainID, supportedChainIDs.contains(chainID) else {
+            guard let chainID = token.chain.chainID, supportedChainIDs?.contains(chainID) == true else {
                 return
             }
             let marketPrice: Decimal? = if let value = prices[token.assetID] {
@@ -178,37 +201,19 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
         }
     }
     
-    private func fetchUser(userID: String, sender: RoundedButton) async -> UserItem? {
-        var receiveUser = UserDAO.shared.getUser(userId: userID)
-        if receiveUser == nil {
-            switch UserAPI.showUser(userId: userID) {
-            case let .success(user):
-                UserDAO.shared.updateUsers(users: [user])
-                receiveUser = UserItem.createUser(from: user)
-            case let .failure(error):
-                await MainActor.run {
-                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
-                    sender.isBusy = false
-                }
-            }
-        }
-        return receiveUser
-    }
-    
-    private func reviewSimpleOrder() {
+    private func reviewSimpleOrder() async throws {
         guard
             let quote,
-            let sendToken = Web3TokenDAO.shared.token(walletID: walletID, assetID: quote.sendToken.assetID),
+            let sendToken = try await session.web3Store.tokens.token(walletID: walletID, assetID: quote.sendToken.assetID),
             let sendChain = Web3Chain.chain(chainID: sendToken.chainID),
-            let sendingAddress = Web3AddressDAO.shared.address(walletID: walletID, chainID: sendToken.chainID),
+            let sendingAddress = try await session.web3Store.addresses.address(walletID: walletID, chainID: sendToken.chainID),
             let receiveToken,
             let receiveChainID = receiveToken.chain.chainID,
-            let receiveAddress = Web3AddressDAO.shared.address(walletID: walletID, chainID: receiveChainID)
+            let receiveAddress = try await session.web3Store.addresses.address(walletID: walletID, chainID: receiveChainID)
         else {
             return
         }
-        let job = AddBotIfNotFriendJob(userID: BotUserID.mixinRoute)
-        ConcurrentJobQueue.shared.addJob(job: job)
+        session.managedTasks.submit(AddBotIfNotFriendTask(userID: BotUserID.mixinRoute))
         let payment = Web3SendingTokenPayment(
             wallet: wallet,
             chain: sendChain,
@@ -216,6 +221,7 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
             fromAddress: sendingAddress
         )
         let request = SwapRequest(
+            payer: session.client.userID,
             walletId: wallet.walletID,
             sendToken: quote.sendToken,
             sendAmount: quote.sendAmount,
@@ -227,62 +233,54 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
             referral: nil
         )
         reviewButton.isBusy = true
-        RouteAPI.swap(request: request) { [weak self] response in
-            guard let self else {
+        do {
+            let response = try await session.route.spot.swap(request: request)
+            guard
+                let depositDestination = response.depositDestination,
+                quote.sendToken.assetID == response.quote.inputMint,
+                quote.receiveToken.assetID == response.quote.outputMint,
+                let sendAmount = Decimal(string: response.quote.inAmount, locale: .enUSPOSIX),
+                let receiveAmount = Decimal(string: response.quote.outAmount, locale: .enUSPOSIX)
+            else {
+                showAutoHiddenHud(style: .error, text: R.string.localizable.invalid_payment_link())
+                reviewButton.isBusy = false
                 return
             }
-            switch response {
-            case .success(let response):
-                guard
-                    let depositDestination = response.depositDestination,
-                    quote.sendToken.assetID == response.quote.inputMint,
-                    quote.receiveToken.assetID == response.quote.outputMint,
-                    let sendAmount = Decimal(string: response.quote.inAmount, locale: .enUSPOSIX),
-                    let receiveAmount = Decimal(string: response.quote.outAmount, locale: .enUSPOSIX)
-                else {
-                    showAutoHiddenHud(style: .error, text: R.string.localizable.invalid_payment_link())
-                    self.reviewButton.isBusy = false
-                    return
-                }
-                let addressPayment = Web3SendingTokenToAddressPayment(
-                    payment: payment,
-                    toAddress: depositDestination,
-                    toAddressLabel: nil
-                )
-                Task {
-                    await self.presentPreview(
-                        mode: .simple,
-                        displayReceiverUserID: response.displayUserId,
-                        payment: addressPayment,
-                        sendAmount: sendAmount,
-                        receiveToken: receiveToken,
-                        receiveAmount: receiveAmount
-                    )
-                }
-            case .failure(let error):
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
-                reviewButton.isBusy = false
-            }
+            let addressPayment = Web3SendingTokenToAddressPayment(
+                payment: payment,
+                toAddress: depositDestination,
+                toAddressLabel: nil
+            )
+            await presentPreview(
+                mode: .simple,
+                displayReceiverUserID: response.displayUserId,
+                payment: addressPayment,
+                sendAmount: sendAmount,
+                receiveToken: receiveToken,
+                receiveAmount: receiveAmount
+            )
+        } catch {
+            showAutoHiddenHud(style: .error, text: error.localizedDescription)
+            reviewButton.isBusy = false
         }
-        reporter.report(event: .tradeSpotPreview)
+        EventReporting.report(event: .tradeSpotPreview)
     }
     
-    private func reviewAdvancedOrder() {
+    private func reviewAdvancedOrder() async throws {
         guard
             let sendAssetID = sendToken?.assetID,
-            let sendToken = Web3TokenDAO.shared.token(walletID: walletID, assetID: sendAssetID),
+            let sendToken = try await session.web3Store.tokens.token(walletID: walletID, assetID: sendAssetID),
             let sendChain: Web3Chain = .chain(chainID: sendToken.chainID),
             let sendAmount = pricingModel.sendAmount,
-            let sendTokenAddress = Web3AddressDAO.shared.address(walletID: walletID, chainID: sendToken.chainID),
+            let sendTokenAddress = try await session.web3Store.addresses.address(walletID: walletID, chainID: sendToken.chainID),
             let receiveToken,
             let receiveChainID = receiveToken.chain.chainID,
             let receiveAmount = pricingModel.receiveAmount,
-            let receiveTokenAddress = Web3AddressDAO.shared.address(walletID: walletID, chainID: receiveChainID)
+            let receiveTokenAddress = try await session.web3Store.addresses.address(walletID: walletID, chainID: receiveChainID)
         else {
             return
         }
-        let job = AddBotIfNotFriendJob(userID: BotUserID.mixinRoute)
-        ConcurrentJobQueue.shared.addJob(job: job)
+        session.managedTasks.submit(AddBotIfNotFriendTask(userID: BotUserID.mixinRoute))
         reviewButton.isBusy = true
         let payment = Web3SendingTokenPayment(
             wallet: wallet,
@@ -300,30 +298,26 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
             receiveAssetDestination: receiveTokenAddress.destination,
             expireAt: selectedExpiry.date
         )
-        RouteAPI.createLimitOrder(request: request) { [selectedExpiry, weak self] result in
-            switch result {
-            case let .success(response):
-                let addressPayment = Web3SendingTokenToAddressPayment(
-                    payment: payment,
-                    toAddress: response.depositDestination,
-                    toAddressLabel: nil
-                )
-                Task {
-                    await self?.presentPreview(
-                        mode: .advanced(selectedExpiry),
-                        displayReceiverUserID: response.displayUserID,
-                        payment: addressPayment,
-                        sendAmount: sendAmount,
-                        receiveToken: receiveToken,
-                        receiveAmount: receiveAmount
-                    )
-                }
-            case let .failure(error):
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
-                self?.reviewButton.isBusy = false
-            }
+        do {
+            let response = try await session.route.spot.createLimitOrder(request: request)
+            let addressPayment = Web3SendingTokenToAddressPayment(
+                payment: payment,
+                toAddress: response.depositDestination,
+                toAddressLabel: nil
+            )
+            await presentPreview(
+                mode: .advanced(selectedExpiry),
+                displayReceiverUserID: response.displayUserID,
+                payment: addressPayment,
+                sendAmount: sendAmount,
+                receiveToken: receiveToken,
+                receiveAmount: receiveAmount
+            )
+        } catch {
+            showAutoHiddenHud(style: .error, text: error.localizedDescription)
+            reviewButton.isBusy = false
         }
-        reporter.report(event: .tradeSpotPreview)
+        EventReporting.report(event: .tradeSpotPreview)
     }
     
     private func presentPreview(
@@ -335,35 +329,31 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
         receiveAmount: Decimal,
     ) async {
         do {
-            let displayReceiver: UserItem
-            if let user = UserDAO.shared.getUser(userId: displayReceiverUserID) {
-                displayReceiver = user
-            } else {
-                let response = try await UserAPI.user(userID: displayReceiverUserID)
-                UserDAO.shared.updateUsers(users: [response])
-                displayReceiver = UserItem.createUser(from: response)
-            }
-            
+            let displayReceiver = try await session.client.localOrRemoteUser(id: displayReceiverUserID)
             let operation = switch payment.chain.specification {
             case .bitcoin:
-                try BitcoinTransferToAddressOperation(
+                try await BitcoinTransferToAddressOperation(
+                    signedInSession: session,
                     payment: payment,
-                    decimalAmount: sendAmount
+                    decimalAmount: sendAmount,
                 )
             case .pearl:
-                try PearlTransferToAddressOperation(
+                try await PearlTransferToAddressOperation(
+                    signedInSession: session,
                     payment: payment,
-                    decimalAmount: sendAmount
+                    decimalAmount: sendAmount,
                 )
             case .evm(let id):
-                try EVMTransferToAddressOperation(
+                try await EVMTransferToAddressOperation(
+                    signedInSession: session,
                     evmChainID: id,
                     payment: payment,
                     decimalAmount: sendAmount,
                     feePolicy: .prefersGaslessTrade,
                 )
             case .solana:
-                try SolanaTransferToAddressOperation(
+                try await SolanaTransferToAddressOperation(
+                    signedInSession: session,
                     payment: payment,
                     decimalAmount: sendAmount,
                     feePolicy: .prefersGaslessTrade,
@@ -405,6 +395,7 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
                 guard isBalanceSufficient else {
                     reviewButton.isBusy = false
                     let insufficient = InsufficientBalanceViewController(
+                        session: session,
                         intent: .commonWalletTransfer(
                             wallet: wallet,
                             transferring: sendRequirement,
@@ -418,6 +409,7 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
                 if let reason = solanaRentExemptionFailure {
                     reviewButton.isBusy = false
                     let insufficient = InsufficientBalanceViewController(
+                        session: session,
                         intent: .commonWalletTrade(
                             wallet: wallet,
                             sol: operation.nativeFeeToken,
@@ -429,6 +421,7 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
                     return
                 }
                 let preview = TradeSpotPreviewViewController(
+                    session: session,
                     wallet: .common(wallet),
                     mode: mode,
                     operation: .web3(operation),
@@ -456,12 +449,12 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
 
 extension TradeWeb3SpotViewController: PendingTradeOrderLoader.Delegate {
     
-    func pendingSwapOrder(_ loader: PendingTradeOrderLoader, didLoad orders: [TradeOrder]) {
+    func pendingSwapOrder(_ loader: PendingTradeOrderLoader, didLoad orders: [TradeOrder]) async throws {
         switch mode {
         case .simple:
             break
         case .advanced:
-            let tokens = Web3OrderDAO.shared.tradeOrderTokens(orders: orders)
+            let tokens = try await TradeOrderTokenLoader(session: session).tradeOrderTokens(orders: orders)
             let viewModels = orders.map { order in
                 TradeOrderViewModel(
                     order: order,
@@ -472,9 +465,8 @@ extension TradeWeb3SpotViewController: PendingTradeOrderLoader.Delegate {
             }.sorted { one, another in
                 one.createdAt > another.createdAt
             }
-            DispatchQueue.main.async {
-                self.reload(openOrders: viewModels)
-            }
+            try Task.checkCancellation()
+            reload(openOrders: viewModels)
         }
     }
     

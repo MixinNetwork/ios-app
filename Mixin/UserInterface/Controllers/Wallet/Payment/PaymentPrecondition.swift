@@ -1,10 +1,22 @@
-import Foundation
-import MixinServices
+import UIKit
+import GRDB
+import MixinClient
+import MixinFoundation
 
 enum PaymentPreconditionFailureReason {
     case userCancelled
     case loggedOut
     case description(String)
+    
+    var message: String? {
+        switch self {
+        case .loggedOut, .userCancelled:
+            nil
+        case .description(let message):
+            message
+        }
+    }
+    
 }
 
 enum OutputCollectingResult {
@@ -15,7 +27,7 @@ enum OutputCollectingResult {
 enum PaymentPreconditionIssue {
     
     case duplication(previous: Date, amount: Decimal, symbol: String)
-    case bigAmount(tokenAmount: Decimal, fiatMoneyAmount: Decimal, symbol: String)
+    case bigAmount(tokenAmount: Decimal, fiatMoneyAmount: Decimal, symbol: String, currency: FiatCurrency)
     case notContact(opponent: UserItem)
     case inactiveAddress(label: String, compactRepresentation: String, age: Int)
     
@@ -25,9 +37,14 @@ enum PaymentPreconditionIssue {
             let amount = CurrencyFormatter.localizedString(from: amount, format: .precision, sign: .never, symbol: .custom(symbol))
             let interval = previous.simpleTimeAgo()
             return R.string.localizable.duplication_reminder(amount, interval)
-        case let .bigAmount(tokenAmount, fiatMoneyAmount, symbol):
+        case let .bigAmount(tokenAmount, fiatMoneyAmount, symbol, currency):
             let tokenValue = CurrencyFormatter.localizedString(from: tokenAmount, format: .precision, sign: .never, symbol: .custom(symbol))
-            let fiatMoneyValue = CurrencyFormatter.localizedString(from: fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never, symbol: .currencySymbol)
+            let fiatMoneyValue = CurrencyFormatter.localizedString(
+                from: fiatMoneyAmount,
+                format: .fiatMoneyPrecision,
+                sign: .never,
+                symbol: .currencySymbol(currency),
+            )
             return R.string.localizable.large_amount_reminder(tokenValue, fiatMoneyValue)
         case let .notContact(user):
             return R.string.localizable.unfamiliar_person_reminder(user.fullName, user.identityNumber)
@@ -44,15 +61,20 @@ enum PaymentPreconditionCheckingResult {
 }
 
 protocol PaymentPreconditionChecker {
-    func check(preconditions: [PaymentPrecondition]) async -> PaymentPreconditionCheckingResult
+    func check(session: SignedInSession, preconditions: [PaymentPrecondition]) async -> PaymentPreconditionCheckingResult
 }
 
 extension PaymentPreconditionChecker {
     
-    func check(preconditions: [PaymentPrecondition]) async -> PaymentPreconditionCheckingResult {
+    func check(session: SignedInSession, preconditions: [PaymentPrecondition]) async -> PaymentPreconditionCheckingResult {
         var issues: [PaymentPreconditionIssue] = []
         for precondition in preconditions {
-            let result = await precondition.check()
+            let result: PaymentPreconditionCheckingResult
+            do {
+                result = try await precondition.check(session: session)
+            } catch {
+                return .failed(MixinClientError.isLifecycleInterruption(error) ? .loggedOut : .description(error.localizedDescription))
+            }
             switch result {
             case .passed(let newIssues):
                 issues.append(contentsOf: newIssues)
@@ -64,15 +86,18 @@ extension PaymentPreconditionChecker {
     }
     
     func collectOutputs(
+        session: SignedInSession,
         token: MixinTokenItem,
         amount: Decimal,
         on parent: UIViewController
     ) async -> OutputCollectingResult {
         repeat {
-            let result = UTXOService.shared.collectAvailableOutputs(
-                kernelAssetID: token.kernelAssetID,
-                amount: amount
-            )
+            let result: UTXOService.CollectingResult
+            do {
+                result = try await session.utxoService.collectAvailableOutputs(kernelAssetID: token.kernelAssetID, amount: amount)
+            } catch {
+                return .failure(MixinClientError.isLifecycleInterruption(error) ? .loggedOut : .description(error.localizedDescription))
+            }
             switch result {
             case .insufficientBalance:
                 return .failure(.description(R.string.localizable.insufficient_balance()))
@@ -81,11 +106,11 @@ extension PaymentPreconditionChecker {
             case .maxSpendingCountExceeded:
                 let consolidationResult = await withCheckedContinuation { continuation in
                     DispatchQueue.main.async {
-                        let consolidation = ConsolidateOutputsViewController(token: token)
+                        let consolidation = ConsolidateOutputsViewController(session: session, token: token)
                         consolidation.onCompletion = { result in
                             continuation.resume(with: .success(result))
                         }
-                        let auth = AuthenticationViewController(intent: consolidation)
+                        let auth = AuthenticationViewController(session: session, intent: consolidation)
                         parent.present(auth, animated: true)
                     }
                 }
@@ -96,14 +121,14 @@ extension PaymentPreconditionChecker {
                     continue
                 }
             }
-        } while LoginManager.shared.isLoggedIn
+        } while !Task.isCancelled
         return .failure(.loggedOut)
     }
     
 }
 
 protocol PaymentPrecondition {
-    func check() async -> PaymentPreconditionCheckingResult
+    func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult
 }
 
 struct AddressDustPrecondition: PaymentPrecondition {
@@ -112,7 +137,7 @@ struct AddressDustPrecondition: PaymentPrecondition {
     let amount: Decimal
     let address: Address
     
-    func check() async -> PaymentPreconditionCheckingResult {
+    func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult {
         if amount < address.decimalDust {
             let dust = CurrencyFormatter.localizedString(from: address.decimalDust, format: .precision, sign: .never)
             return .failed(.description(R.string.localizable.withdrawal_minimum_amount(dust, token.symbol)))
@@ -135,16 +160,18 @@ struct AlreadyPaidPrecondition: PaymentPrecondition {
         self.traceIDs = traceIDs
     }
     
-    func check() async -> PaymentPreconditionCheckingResult {
+    func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult {
         do {
-            let transactions = try await SafeAPI.transactions(ids: traceIDs)
+            let transactions = try await session.client.http.transactions(ids: traceIDs)
             return if transactions.isEmpty {
                 .passed([])
             } else {
                 .failed(.description(R.string.localizable.pay_paid()))
             }
-        } catch MixinAPIResponseError.notFound {
+        } catch HTTPClient.HTTPClientError.response(.notFound) {
             return .passed([])
+        } catch where MixinClientError.isLifecycleInterruption(error) {
+            throw error
         } catch {
             return .failed(.description(error.localizedDescription))
         }
@@ -165,27 +192,31 @@ struct DuplicationPrecondition: PaymentPrecondition {
     let fiatMoneyAmount: Decimal
     let memo: String
     
-    func check() async -> PaymentPreconditionCheckingResult {
-        guard AppGroupUserDefaults.User.duplicateTransferConfirmation else {
+    func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult {
+        guard session.client.userDefaults.user[.duplicateTransferConfirmation] else {
             return .passed([])
         }
         
         let createdAt = Date().addingTimeInterval(-6 * .hour).toUTCString()
         let trace: Trace? = switch self.operation {
         case .transfer(let opponent):
-            TraceDAO.shared.getTrace(assetId: token.assetID,
-                                     amount: TokenAmountFormatter.string(from: tokenAmount),
-                                     opponentId: opponent.userId,
-                                     destination: nil,
-                                     tag: nil,
-                                     createdAt: createdAt)
-        case let .withdraw(address):
-            TraceDAO.shared.getTrace(assetId: token.assetID,
-                                             amount: TokenAmountFormatter.string(from: tokenAmount),
-                                             opponentId: nil,
-                                             destination: address.destination,
-                                             tag: address.tag,
-                                             createdAt: createdAt)
+            try await session.client.recentTrace(
+                assetID: token.assetID,
+                amount: TokenAmountFormatter.string(from: tokenAmount),
+                opponentID: opponent.userId,
+                destination: nil,
+                tag: nil,
+                since: createdAt,
+            )
+        case .withdraw(let address):
+            try await session.client.recentTrace(
+                assetID: token.assetID,
+                amount: TokenAmountFormatter.string(from: tokenAmount),
+                opponentID: nil,
+                destination: address.destination,
+                tag: address.tag,
+                since: createdAt,
+            )
         }
         guard let trace else {
             return .passed([])
@@ -196,11 +227,13 @@ struct DuplicationPrecondition: PaymentPrecondition {
             traceCreatedAt = trace.createdAt.toUTCDate()
         } else {
             do {
-                let response = try await SafeAPI.transaction(id: trace.traceId)
-                TraceDAO.shared.updateSnapshot(traceId: trace.traceId, snapshotId: response.snapshotID)
+                let response = try await session.client.http.transaction(id: trace.traceId)
+                try await session.client.updateTrace(id: trace.traceId, snapshotID: response.snapshotID)
                 traceCreatedAt = response.createdAt.toUTCDate()
-            } catch MixinAPIResponseError.notFound {
+            } catch HTTPClient.HTTPClientError.response(.notFound) {
                 return .passed([])
+            } catch where MixinClientError.isLifecycleInterruption(error) {
+                throw error
             } catch {
                 return .failed(.description(error.localizedDescription))
             }
@@ -217,10 +250,15 @@ struct LargeAmountPrecondition: PaymentPrecondition {
     let tokenAmount: Decimal
     let fiatMoneyAmount: Decimal
     
-    func check() async -> PaymentPreconditionCheckingResult {
-        let threshold = Decimal(LoginManager.shared.account?.transferConfirmationThreshold ?? 0)
+    func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult {
+        let threshold = Decimal(await session.client.account.transferConfirmationThreshold)
         if threshold != 0 && fiatMoneyAmount >= threshold {
-            return .passed([.bigAmount(tokenAmount: tokenAmount, fiatMoneyAmount: fiatMoneyAmount, symbol: token.symbol)])
+            return .passed([.bigAmount(
+                tokenAmount: tokenAmount,
+                fiatMoneyAmount: fiatMoneyAmount,
+                symbol: token.symbol,
+                currency: session.client.fiatCurrency,
+            )])
         } else {
             return .passed([])
         }
@@ -232,8 +270,15 @@ struct KnownOpponentPrecondition: PaymentPrecondition {
     
     let opponent: UserItem
     
-    func check() async -> PaymentPreconditionCheckingResult {
-        if UserDAO.shared.isUserFriendOrMe(id: opponent.userId) {
+    func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult {
+        let isKnown = try await session.client.read { [id = opponent.userId] db in
+            try Bool.fetchOne(
+                db,
+                sql: "SELECT 1 FROM users WHERE user_id = ? AND relationship IN ('FRIEND', 'ME')",
+                arguments: [id],
+            ) ?? false
+        }
+        if isKnown {
             return .passed([])
         } else {
             return .passed([.notContact(opponent: opponent)])
@@ -244,19 +289,24 @@ struct KnownOpponentPrecondition: PaymentPrecondition {
 
 struct NoPendingTransactionPrecondition: PaymentPrecondition {
     
-    func check() async -> PaymentPreconditionCheckingResult {
-        let count = RawTransactionDAO.shared.unspentRawTransactionCount(types: [.transfer, .withdrawal])
-        if count > 0 {
+    func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult {
+        if try await !session.client.pendingPayment().isEmpty {
+            session.managedTasks.submit(RecoverRawTransactionTask())
             let delegation = WalletHintViewController.UserRealizedDelegation()
+            // The hint holds its delegate weakly while the payment check is suspended.
+            defer { withExtendedLifetime(delegation) {} }
             return await withCheckedContinuation { continuation in
-                DispatchQueue.main.async {
+                Task { @MainActor in
+                    guard let presenter = UIApplication.shared.homeContainerViewController else {
+                        continuation.resume(returning: .failed(.userCancelled))
+                        return
+                    }
                     delegation.onRealize = {
-                        continuation.resume(with: .success(.failed(.userCancelled)))
+                        continuation.resume(returning: .failed(.userCancelled))
                     }
                     let hint = WalletHintViewController(content: .waitingTransaction)
                     hint.delegate = delegation
-                    UIApplication.shared.homeContainerViewController?.present(hint, animated: true)
-                    ConcurrentJobQueue.shared.addJob(job: RecoverRawTransactionJob())
+                    presenter.present(hint, animated: true)
                 }
             }
         } else {
@@ -271,8 +321,8 @@ struct InactiveAddressPrecondition: PaymentPrecondition {
     let address: Address
     let maxNumberOfDays = 30
     
-    func check() async -> PaymentPreconditionCheckingResult {
-        let createdAt = RawTransactionDAO.shared.latestCreatedAt(receiverID: address.fullRepresentation)
+    func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult {
+        let createdAt = try await session.client.latestPaymentDate(receiverID: address.fullRepresentation)
         guard let date = createdAt?.toUTCDate() else {
             return .passed([])
         }
@@ -294,7 +344,7 @@ struct ReferenceValidityPrecondition: PaymentPrecondition {
     
     let reference: String?
     
-    func check() async -> PaymentPreconditionCheckingResult {
+    func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult {
         if let reference {
             if let data = Data(hexEncodedString: reference), data.count == 32 {
                 return .passed([])

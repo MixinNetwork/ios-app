@@ -1,7 +1,13 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class UserCenterViewController: SettingsTableViewController {
+    
+    private let session: SignedInSession
+    
+    private var client: MixinClient {
+        session.client
+    }
     
     private lazy var dataSource = SettingsDataSource(sections: [
         SettingsSection(rows: [
@@ -46,8 +52,21 @@ final class UserCenterViewController: SettingsTableViewController {
         ]),
     ])
     
-    private var membershipRow: SettingsRow {
-        dataSource.sections[0].rows[0]
+    private var account: Account
+    private var accountTask: Task<Void, Never>?
+    
+    init(session: SignedInSession) {
+        self.session = session
+        self.account = session.client.accountSnapshot
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
+    deinit {
+        accountTask?.cancel()
     }
     
     override func viewDidLoad() {
@@ -56,13 +75,13 @@ final class UserCenterViewController: SettingsTableViewController {
         tableView.tableHeaderView = R.nib.userCenterTableHeaderView(withOwner: nil)
         dataSource.tableViewDelegate = self
         dataSource.tableView = tableView
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(reloadAccount),
-            name: LoginManager.accountDidChangeNotification,
-            object: nil
-        )
-        reloadAccount()
+        reloadAccount(account)
+        accountTask = Task { [weak self, client] in
+            for await account in await client.accountUpdates() {
+                self?.account = account
+                self?.reloadAccount(account)
+            }
+        }
     }
     
 }
@@ -76,26 +95,22 @@ extension UserCenterViewController: UITableViewDelegate {
         case 0:
             switch indexPath.row {
             case 0:
-                if let membership = LoginManager.shared.account?.membership, let plan = membership.plan {
-                    controller = MembershipViewController(plan: plan, expiredAt: membership.expiredAt)
+                if let membership = account.userMembership, let plan = membership.plan {
+                    controller = MembershipViewController(session: session, plan: plan, expiredAt: membership.expiredAt)
                 } else {
-                    let buy = MembershipPlansViewController(selectedPlan: nil)
+                    let buy = MembershipPlansViewController(session: session, selectedPlan: nil)
                     present(buy, animated: true)
                     return
                 }
             default:
                 UIApplication.shared.homeNavigationController?.presentReferralPage()
-                BadgeManager.shared.setHasViewed(identifier: .referral)
+                session.badges.markViewed(.referral)
                 return
             }
         case 1:
             switch indexPath.row {
             case 0:
-                guard let account = LoginManager.shared.account else {
-                    return
-                }
-                let user = UserItem.createUser(from: account)
-                controller = UserProfileViewController(user: user)
+                controller = UserProfileViewController(session: session, user: .createUser(from: account))
             case 1:
                 showMyQrCode()
                 return
@@ -106,19 +121,19 @@ extension UserCenterViewController: UITableViewDelegate {
         case 2:
             switch indexPath.row {
             case 0:
-                controller = ContactsViewController(showAddContactButton: false)
+                controller = ContactsViewController(session: session, showAddContactButton: false)
             default:
-                controller = AddMemberViewController.instance()
+                controller = AddMemberViewController(session: session, appendingTo: nil)
             }
         case 3:
             switch indexPath.row {
             case 0:
-                controller = AddContactViewController()
+                controller = AddContactViewController(session: session)
             default:
-                controller = ContactsViewController(showAddContactButton: true)
+                controller = ContactsViewController(session: session, showAddContactButton: true)
             }
         default:
-            controller = SettingsViewController()
+            controller = SettingsViewController(session: session)
         }
         navigationController?.pushViewController(controller, animated: true)
     }
@@ -127,15 +142,18 @@ extension UserCenterViewController: UITableViewDelegate {
 
 extension UserCenterViewController {
     
-    @objc private func reloadAccount() {
-        guard let account = LoginManager.shared.account else {
-            return
+    private func reloadAccount(_ account: Account) {
+        let plan = account.membership.flatMap { membership in
+            User.Membership(
+                plan: membership.plan.flatMap { User.Membership.Plan(rawValue: $0.rawValue) },
+                expiredAt: membership.expiredAt,
+            ).unexpiredPlan
         }
         title = account.fullName
         if let headerView = tableView.tableHeaderView as? UserCenterTableHeaderView {
-            headerView.avatarImageView.setImage(with: account.avatarURL, userId: account.userID, name: account.fullName)
+            headerView.avatarImageView.setImage(with: account)
             headerView.nameLabel.text = account.fullName
-            if let image = account.membership?.badgeImage {
+            if let image = plan?.contactBadge {
                 headerView.membershipImageView.image = image
                 headerView.membershipImageView.isHidden = false
                 headerView.addMembershipButton(target: self, action: #selector(self.buyMembership(_:)))
@@ -146,7 +164,18 @@ extension UserCenterViewController {
             }
             headerView.identityNumberLabel.text = R.string.localizable.contact_mixin_id(account.identityNumber)
         }
-        if let badge = account.membership?.unexpiredPlan?.mediumBadgeImage {
+        let membershipRow = dataSource.sections[0].rows[0]
+        let badge: UIImage? = switch plan {
+        case .advance:
+            R.image.membership_advance_medium()
+        case .elite:
+            R.image.membership_elite_medium()
+        case .prosperity:
+            UserBadgeIcon.mediumProsperityImage
+        case nil:
+            nil
+        }
+        if let badge {
             membershipRow.subtitle = .icon(badge)
         } else {
             membershipRow.subtitle = if account.membership?.plan == nil {
@@ -158,27 +187,21 @@ extension UserCenterViewController {
     }
     
     @objc private func buyMembership(_ sender: Any) {
-        guard let plan = LoginManager.shared.account?.membership?.unexpiredPlan else {
+        guard let plan = account.userMembership?.unexpiredPlan else {
             return
         }
         let buyingPlan = SafeMembership.Plan(userMembershipPlan: plan)
-        let plans = MembershipPlansViewController(selectedPlan: buyingPlan)
+        let plans = MembershipPlansViewController(session: session, selectedPlan: buyingPlan)
         present(plans, animated: true)
     }
     
     private func showMyQrCode() {
-        guard let account = LoginManager.shared.account else {
-            return
-        }
         let qrCode = QRCodeViewController(account: account)
         present(qrCode, animated: true)
     }
     
     private func showMyMoneyReceivingCode() {
-        guard let account = LoginManager.shared.account else {
-            return
-        }
-        let receiveMoney = ReceiveMoneyViewController(account: account)
+        let receiveMoney = ReceiveMoneyViewController(session: session, account: account)
         navigationController?.pushViewController(receiveMoney, animated: true)
     }
     

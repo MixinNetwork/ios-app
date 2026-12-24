@@ -1,4 +1,5 @@
 import Foundation
+import MixinFoundation
 
 struct Referral: Decodable {
     
@@ -39,42 +40,21 @@ extension Referral {
         let rebate: Decimal
     }
     
-    static func loadAvailableCode(completion: @escaping (RebatingCode?) -> Void) {
-        RewardAPI.referral { result in
-            switch result {
-            case let .success(referral):
-                let expiredAt = referral.expiredAt.toUTCDate()
-                guard expiredAt.timeIntervalSinceNow > 0 else {
-                    fallthrough
-                }
-                let defaultCode = referral.codes.first { code in
-                    code.isDefault
-                }
-                guard let defaultCode else {
-                    fallthrough
-                }
-                let inviterPercent = Decimal(
-                    string: defaultCode.inviterPercent,
-                    locale: .enUSPOSIX
-                )
-                let tradingCommissionRatio = Decimal(
-                    string: referral.tradingCommissionRatio,
-                    locale: .enUSPOSIX
-                )
-                let rebate = if let tradingCommissionRatio, let inviterPercent {
-                    tradingCommissionRatio * max(0, 1 - inviterPercent)
-                } else {
-                    Decimal.zero
-                }
-                let availableCode = RebatingCode(
-                    code: defaultCode.code,
-                    rebate: rebate
-                )
-                completion(availableCode)
-            case .failure:
-                completion(nil)
-            }
+    var availableRebatingCode: RebatingCode? {
+        guard let expiration = DateFormatter.iso8601Full.date(from: expiredAt),
+              expiration.timeIntervalSinceNow > 0,
+              let code = codes.first(where: \.isDefault)
+        else {
+            return nil
         }
+        let inviterPercent = Decimal(string: code.inviterPercent, locale: .enUSPOSIX)
+        let commissionRatio = Decimal(string: tradingCommissionRatio, locale: .enUSPOSIX)
+        let rebate: Decimal = if let commissionRatio, let inviterPercent {
+            commissionRatio * max(0, 1 - inviterPercent)
+        } else {
+            0
+        }
+        return RebatingCode(code: code.code, rebate: rebate)
     }
     
 }

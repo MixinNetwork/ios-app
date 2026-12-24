@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct DeviceTransferSticker {
     
@@ -14,26 +14,28 @@ struct DeviceTransferSticker {
     let createdAt: String
     
     init(sticker: Sticker) {
-        stickerId = sticker.stickerId
+        stickerId = sticker.stickerID
         name = sticker.name
-        assetUrl = sticker.assetUrl
+        assetUrl = sticker.assetURL
         assetType = sticker.assetType
         assetWidth = sticker.assetWidth
         assetHeight = sticker.assetHeight
         lastUseAt = sticker.lastUseAt
-        albumId = sticker.albumId
+        albumId = sticker.albumID
         createdAt = "2017-10-25T00:00:00.000Z"
     }
     
     func toSticker() -> Sticker {
-        Sticker(stickerId: stickerId,
-                name: name,
-                assetUrl: assetUrl,
-                assetType: assetType,
-                assetWidth: assetWidth,
-                assetHeight: assetHeight,
-                lastUseAt: lastUseAt,
-                albumId: albumId)
+        Sticker(
+            stickerID: stickerId,
+            name: name,
+            assetURL: assetUrl,
+            assetType: assetType,
+            assetWidth: assetWidth,
+            assetHeight: assetHeight,
+            lastUseAt: lastUseAt,
+            albumID: albumId,
+        )
     }
     
 }

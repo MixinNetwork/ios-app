@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class BadgeIconView: UIView {
     
@@ -118,7 +118,7 @@ final class BadgeIconView: UIView {
     func setIcon(asset: AssetItem) {
         let url = URL(string: asset.iconUrl)
         iconImageView.sd_setImage(with: url, placeholderImage: nil, context: assetIconContext)
-        if let str = asset.chain?.iconUrl, let url = URL(string: str) {
+        if let str = asset.chain?.iconURL, let url = URL(string: str) {
             badgeImageView.sd_setImage(with: url, placeholderImage: nil, context: assetIconContext)
             isBadgeHidden = false
         } else {
@@ -128,11 +128,15 @@ final class BadgeIconView: UIView {
     }
     
     func setIcon(token: MixinTokenItem) {
-        iconImageView.sd_setImage(with: URL(string: token.iconURL),
+        setIcon(iconURL: token.iconURL, chainIconURL: token.chain?.iconURL, isCollectible: token.collectionHash != nil)
+    }
+    
+    func setIcon(iconURL: String, chainIconURL: String?, isCollectible: Bool) {
+        iconImageView.sd_setImage(with: URL(string: iconURL),
                                   placeholderImage: nil,
                                   context: assetIconContext)
-        if token.collectionHash == nil {
-            if let chainIcon = token.chain?.iconUrl, let url = URL(string: chainIcon) {
+        if !isCollectible {
+            if let chainIcon = chainIconURL, let url = URL(string: chainIcon) {
                 badgeImageView.sd_setImage(with: url, placeholderImage: nil, context: assetIconContext)
                 isBadgeHidden = false
             } else {
@@ -156,7 +160,7 @@ final class BadgeIconView: UIView {
             iconImageView.image = R.image.unknown_session()
         }
         if let token = token as? Web3TokenItem,
-           let chainIcon = token.chain?.iconUrl,
+           let chainIcon = token.chain?.iconURL,
            let url = URL(string: chainIcon)
         {
             badgeImageView.sd_setImage(
@@ -227,7 +231,7 @@ final class BadgeIconView: UIView {
     }
     
     func setIcon(chain: Chain) {
-        if let url = URL(string: chain.iconUrl) {
+        if let url = URL(string: chain.iconURL) {
             iconImageView.sd_setImage(
                 with: url,
                 placeholderImage: nil,
@@ -250,7 +254,7 @@ final class BadgeIconView: UIView {
         } else {
             iconImageView.image = R.image.unknown_session()
         }
-        if let chain, let url = URL(string: chain.iconUrl) {
+        if let chain, let url = URL(string: chain.iconURL) {
             badgeImageView.sd_setImage(
                 with: url,
                 placeholderImage: nil,

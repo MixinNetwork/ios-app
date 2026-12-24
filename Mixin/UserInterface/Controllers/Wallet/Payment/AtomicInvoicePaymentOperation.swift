@@ -1,6 +1,9 @@
 import Foundation
-import MixinServices
+import GRDB
+import MixinClient
+import MixinFoundation
 import TIP
+import MixinStorage
 
 final class AtomicInvoicePaymentOperation: InvoicePaymentOperation {
     
@@ -102,25 +105,30 @@ final class AtomicInvoicePaymentOperation: InvoicePaymentOperation {
         
     }
     
+    let session: SignedInSession
+    
     let destination: Payment.TransferDestination
     let transactions: [Transaction]
     let memo: TransferExtra?
     
     init(
+        session: SignedInSession,
         destination: Payment.TransferDestination,
         transactions: [Transaction],
         memo: TransferExtra?,
     ) {
+        self.session = session
         self.destination = destination
         self.transactions = transactions
         self.memo = memo
     }
     
     func start(pin: String) async throws {
+        let tip = session.tip
         // Early exit if PIN is wrong
-        let spendKey = try await TIP.spendPriv(pin: pin).hexEncodedString()
+        let spendKey = try await tip.spendPriv(pin: pin).hexEncodedString()
         
-        let senderID = myUserId
+        let senderID = session.client.userID
         var error: NSError?
         
         var verifyTransactions: [VerifyTransaction] = []
@@ -144,7 +152,7 @@ final class AtomicInvoicePaymentOperation: InvoicePaymentOperation {
             case .mainnet:
                 GhostKeyRequest.mainnetAddressTransfer(senderID: senderID, traceID: traceID)
             }
-            let ghostKeys = try await SafeAPI.ghostKeys(requests: ghostKeyRequests)
+            let ghostKeys = try await session.client.http.ghostKeys(requests: ghostKeyRequests)
             
             let receiverGhostKey = ghostKeys.first!
             let receiverKeys = receiverGhostKey.keys.joined(separator: ",")
@@ -225,12 +233,12 @@ final class AtomicInvoicePaymentOperation: InvoicePaymentOperation {
                 transaction: transaction
             )
             verifyTransactions.append(verifyTransaction)
-            Logger.general.info(category: "Transfer", message: "Tx\(index) built")
+            session.client.logs.general.info(category: "Transfer", message: "Tx\(index) built")
         }
         
         let verifyRequests = verifyTransactions.map(\.verifyRequest)
-        Logger.general.info(category: "Transfer", message: "Will verify: \(verifyRequests.map(\.id))")
-        let verifyResponses = try await SafeAPI.requestTransaction(requests: verifyRequests)
+        session.client.logs.general.info(category: "Transfer", message: "Will verify: \(verifyRequests.map(\.id))")
+        let verifyResponses = try await session.client.http.requestTransaction(requests: verifyRequests)
             .reduce(into: [:]) { result, response in
                 result[response.requestID] = response
             }
@@ -249,7 +257,7 @@ final class AtomicInvoicePaymentOperation: InvoicePaymentOperation {
             guard let signedTx, error == nil else {
                 throw OperationError.sign(error)
             }
-            Logger.general.info(category: "Transfer", message: "Tx\(index) signed")
+            session.client.logs.general.info(category: "Transfer", message: "Tx\(index) signed")
             
             let changeOutput: Output?
             if let change = signedTx.change {
@@ -260,14 +268,14 @@ final class AtomicInvoicePaymentOperation: InvoicePaymentOperation {
                     keys: transaction.changeGhostKey.keys,
                     lastOutput: transaction.outputCollection.lastOutput
                 )
-                Logger.general.info(category: "Transfer", message: "Created change output: \(output.id), amount: \(change.amount)")
+                session.client.logs.general.info(category: "Transfer", message: "Created change output: \(output.id), amount: \(change.amount)")
                 changeOutput = output
             } else {
-                Logger.general.info(category: "Transfer", message: "No change")
+                session.client.logs.general.info(category: "Transfer", message: "No change")
                 changeOutput = nil
             }
             
-            Logger.general.info(category: "Transfer", message: "Will sign outputs")
+            session.client.logs.general.info(category: "Transfer", message: "Will sign outputs")
             let rawTransactionReceiverID: String
             let snapshotOpponentID: String
             switch destination {
@@ -299,7 +307,8 @@ final class AtomicInvoicePaymentOperation: InvoicePaymentOperation {
                 transactionHash: signedTx.hash,
                 createdAt: now,
                 traceID: entry.traceID,
-                inscriptionHash: nil
+                inscriptionHash: nil,
+                withdrawal: nil,
             )
             
             let trace: Trace? = switch destination {
@@ -311,7 +320,7 @@ final class AtomicInvoicePaymentOperation: InvoicePaymentOperation {
                     opponentId: snapshotOpponentID,
                     destination: nil,
                     tag: nil,
-                    snapshotId: snapshot.id
+                    snapshotId: snapshot.snapshotID, createdAt: now
                 )
             case .mainnet:
                 nil
@@ -328,102 +337,60 @@ final class AtomicInvoicePaymentOperation: InvoicePaymentOperation {
         }
         
         let allOutputIDs = transactions.map(\.outputCollection).flatMap(\.outputs).map(\.id)
-        OutputDAO.shared.signOutputs(with: allOutputIDs) { db in
-            for tx in signedTransactions {
-                try tx.changeOutput?.save(db)
-                try tx.trace?.save(db)
+        let recipientID: String?
+        switch destination {
+        case .user(let opponent) where opponent.isCreatedByMessenger:
+            recipientID = opponent.userId
+        default:
+            recipientID = nil
+        }
+        let assets = transactions.reduce(into: [String: String]()) { result, tx in
+            result[tx.token.assetID] = tx.token.kernelAssetID
+        }
+        let outputs = signedTransactions.compactMap(\.changeOutput)
+        let traces = signedTransactions.compactMap(\.trace)
+        let snapshots = signedTransactions.map(\.snapshot)
+        let rawTransactions = signedTransactions.map(\.rawTransaction)
+        try await session.client.signOutputs(with: allOutputIDs) { [session] db in
+            for output in outputs {
+                try output.save(db)
             }
-            
-            let snapshots = signedTransactions.map(\.snapshot)
-            switch destination {
-            case .user(let opponent):
-                try SafeSnapshotDAO.shared.save(snapshots: snapshots, db: db)
-                if opponent.isCreatedByMessenger {
-                    let receiverID = opponent.userId
-                    let conversationID = ConversationDAO.shared.makeConversationId(userId: senderID, ownerUserId: receiverID)
-                    for snapshot in snapshots {
-                        let message: Message = .createMessage(
-                            snapshot: snapshot,
-                            inscription: nil,
-                            conversationID: conversationID,
-                            createdAt: now
-                        )
-                        try MessageDAO.shared.insertMessage(
-                            database: db,
-                            message: message,
-                            messageSource: MessageDAO.LocalMessageSource.transfer,
-                            silentNotification: false
-                        )
-                    }
-                    if try !Conversation.exists(db, key: conversationID) {
-                        let conversation: Conversation = .createConversation(
-                            conversationId: conversationID,
-                            category: ConversationCategory.CONTACT.rawValue,
-                            recipientId: receiverID,
-                            status: ConversationStatus.START.rawValue
-                        )
-                        try conversation.save(db)
-                        db.afterNextTransaction { _ in
-                            let createConversation = CreateConversationJob(conversationId: conversationID)
-                            ConcurrentJobQueue.shared.addJob(job: createConversation)
-                        }
-                    }
+            for trace in traces {
+                try trace.save(db)
+            }
+            try session.client.savePaymentSnapshots(snapshots, db: db)
+            if let recipientID {
+                try session.client.insertTransferMessages(
+                    for: snapshots,
+                    senderID: senderID,
+                    recipientID: recipientID,
+                    inscriptionContent: nil,
+                    createdAt: now,
+                    db: db,
+                ) { id in
+                    session.managedTasks.submit(CreateConversationTask(conversationID: id))
                 }
-            case .multisig, .mainnet:
-                try SafeSnapshotDAO.shared.save(snapshots: snapshots, db: db)
             }
-            
-            for tx in signedTransactions {
-                try tx.rawTransaction.save(db)
+            for transaction in rawTransactions {
+                try transaction.save(db)
             }
-            let tokens = transactions.map(\.token).reduce(into: [:]) { result, item in
-                result[item.assetID] = item
-            }
-            for item in tokens.values {
-                try UTXOService.shared.updateBalance(assetID: item.assetID, kernelAssetID: item.kernelAssetID, db: db)
-            }
-            Logger.general.info(category: "Transfer", message: "Outputs signed")
-        }
-        
-        let broadcastRequests = signedTransactions.enumerated().map { (index, tx) in
-            let signedKernelTx = tx.signedKernelTransaction
-            Logger.general.info(category: "Transfer", message: "Will broadcast tx: \(tx.entry.traceID), hash: \(signedKernelTx.hash)")
-            return TransactionRequest(id: tx.entry.traceID, raw: signedKernelTx.raw)
-        }
-        
-        var partialResponseIDs: Set<String>?
-        try await SafeAPI.withRetryingOnServerError(maxNumberOfTries: 20) {
-            try await SafeAPI.postTransaction(requests: broadcastRequests)
-        } shouldRetry: {
-            do {
-                let transactions = try await SafeAPI.transactions(ids: broadcastRequests.map(\.id))
-                let requestIDs = Set(broadcastRequests.map(\.id))
-                let responseIDs = Set(transactions.map(\.requestID))
-                if requestIDs == responseIDs {
-                    Logger.general.warn(category: "Transfer", message: "Found tx, stop retrying")
-                    return false
-                } else {
-                    partialResponseIDs = responseIDs
-                    Logger.general.error(category: "Transfer", message: "Inconsistent txn, Request: \(requestIDs), Response: \(responseIDs)")
-                    return false
-                }
-            } catch {
-                Logger.general.warn(category: "Transfer", message: "Keep retrying: \(error)")
-                return true
+            for (assetID, kernelAssetID) in assets {
+                try session.utxoService.updateBalance(assetID: assetID, kernelAssetID: kernelAssetID, db: db)
             }
         }
-        if let ids = partialResponseIDs {
-            // Part of invoice is paid
-            RawTransactionDAO.shared.signRawTransactions(requestIDs: ids)
+        let requests = signedTransactions.map { tx in
+            TransactionRequest(id: tx.entry.traceID, raw: tx.signedKernelTransaction.raw)
+        }
+        let ids = requests.map(\.id)
+        if let partial = try await session.client.broadcast(requests: requests, checking: ids) {
+            await session.markBroadcastTransactionsSigned(requestIDs: Array(partial))
             throw OperationError.inconsistentBroadcast
         }
-        
-        Logger.general.info(category: "Transfer", message: "Will sign raw txs")
-        RawTransactionDAO.shared.signRawTransactions(requestIDs: signedTransactions.map(\.rawTransaction.requestID))
+        await session.markBroadcastTransactionsSigned(requestIDs: ids)
         NotificationCenter.default.post(onMainThread: dismissSearchNotification, object: nil)
-        Logger.general.info(category: "Transfer", message: "RawTx signed")
+        session.client.logs.general.info(category: "Transfer", message: "RawTx signed")
         
-        AppGroupUserDefaults.User.hasPerformedTransfer = true
+        session.client.userDefaults.user[.hasPerformedTransfer] = true
     }
     
 }

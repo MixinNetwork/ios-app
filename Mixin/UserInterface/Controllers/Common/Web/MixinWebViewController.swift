@@ -1,8 +1,9 @@
 import UIKit
+import MixinFoundation
 import WebKit
 import SafariServices
 import Alamofire
-import MixinServices
+import MixinClient
 
 final class MixinWebViewController: WebViewController {
     
@@ -57,7 +58,7 @@ final class MixinWebViewController: WebViewController {
     
     private(set) var context: MixinWebContext
     
-    private lazy var messageHandler = WebViewMessageHandler(delegate: self)
+    private lazy var messageHandler = WebViewMessageHandler(delegate: self, session: session)
     private lazy var suspicousLinkView = R.nib.suspiciousLinkView(withOwner: self)!
     private lazy var loadingFailureView: UIView = {
         let view = R.nib.webLoadingFailureView(withOwner: self)!
@@ -65,7 +66,8 @@ final class MixinWebViewController: WebViewController {
         return view
     }()
     private lazy var clipSwitcher = UIApplication.shared.homeContainerViewController?.clipSwitcher
-    private lazy var web3Worker = Web3Worker(webView: webView,
+    private lazy var web3Worker = Web3Worker(session: session,
+                                             webView: webView,
                                              evmChain: defaultEVMChain,
                                              solanaChain: .solana)
     
@@ -75,9 +77,11 @@ final class MixinWebViewController: WebViewController {
     private var webViewTitleObserver: NSKeyValueObservation?
     private var hasSavedAsRecentSearch = false
     
-    private var web3ProviderScripts: [WKUserScript]? {
+    private var web3ProviderScripts: [WKUserScript]?
+    
+    private func providerScripts(address: String?, hasSolana: Bool) -> [WKUserScript]? {
         let evmConfig: Script.EVMConfig? = {
-            guard let address = Web3AddressDAO.shared.currentSelectedWalletAddress(chainID: ChainID.ethereum)?.destination else {
+            guard let address else {
                 return nil
             }
             let chain = defaultEVMChain
@@ -85,14 +89,14 @@ final class MixinWebViewController: WebViewController {
                 assertionFailure()
                 return nil
             }
-            guard let rpcServerURL = chain.rpcServerURL else {
+            guard let rpcServerURL = chain.rpcServerURL(userDefaults: session.client.userDefaults.global) else {
                 return nil
             }
             return .init(address: address, chainID: chainID, rpcURL: rpcServerURL)
         }()
         let solanaConfig: Script.SolanaConfig? = {
-            if Web3AddressDAO.shared.currentSelectedWalletAddress(chainID: ChainID.solana) != nil,
-               let rpcURL = Web3Chain.solana.rpcServerURL
+            if hasSolana,
+               let rpcURL = Web3Chain.solana.rpcServerURL(userDefaults: session.client.userDefaults.global)
             {
                 Script.SolanaConfig(rpcURL: rpcURL)
             } else {
@@ -105,9 +109,14 @@ final class MixinWebViewController: WebViewController {
         return [Script.web3Provider, web3Config]
     }
     
-    init(context: MixinWebContext) {
+    init(session: SignedInSession, context: MixinWebContext) {
+        var context = context
+        if context.conversationID.isEmpty, let appID = context.appEnvironment?.app.appId {
+            let id = session.client.userID
+            context.conversationID = UUID.uniqueObjectIDString(min(id, appID) + max(id, appID))
+        }
         self.context = context
-        super.init()
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -133,7 +142,18 @@ final class MixinWebViewController: WebViewController {
         if #available(iOS 16.4, *) {
             webView.isInspectable = DiagnoseSwitches.isWebViewInspectable
         }
-        loadWebView()
+        Task { [weak self, session] in
+            let walletID = session.client.userDefaults.wallet[.dappConnectionWalletID]
+            let addresses = session.web3Store.addresses
+            let evm = try? await addresses.selectedWalletAddress(walletID: walletID, chainID: ChainID.ethereum)
+            let solana = try? await addresses.selectedWalletAddress(walletID: walletID, chainID: ChainID.solana)
+            guard let self else {
+                return
+            }
+            web3ProviderScripts = providerScripts(address: evm?.destination, hasSolana: solana != nil)
+            web3ProviderScripts?.forEach(webView.configuration.userContentController.addUserScript(_:))
+            loadWebView()
+        }
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -206,17 +226,25 @@ final class MixinWebViewController: WebViewController {
         }
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        DispatchQueue.global().async { [weak self] in
-            guard let developerUserId = Self.syncUser(userId: app.appId, hud: hud)?.appCreatorId else {
-                return
-            }
-            guard let developUser = Self.syncUser(userId: developerUserId, hud: hud) else {
-               return
-            }
-            DispatchQueue.main.async {
+        Task {
+            do {
+                guard let creator = try await session.client.localOrRemoteUser(id: app.appId).appCreatorId else {
+                    hud.hide()
+                    return
+                }
+                let user = try await session.client.localOrRemoteUser(id: creator)
                 hud.hide()
-                let conversation = ConversationViewController.instance(ownerUser: developUser)
-                self?.navigationController?.pushViewController(afterRoot: conversation)
+                let conversation = ConversationViewController.instance(session: session, ownerUser: user)
+                navigationController?.pushViewController(afterRoot: conversation)
+            } catch {
+                let text: String
+                if case HTTPClient.HTTPClientError.response(.notFound) = error {
+                    text = R.string.localizable.user_not_found()
+                } else {
+                    text = error.localizedDescription
+                }
+                hud.set(style: .error, text: text)
+                hud.scheduleAutoHidden()
             }
         }
     }
@@ -290,7 +318,8 @@ extension MixinWebViewController: WKNavigationDelegate {
             decisionHandler(.cancel)
             return
         }
-        if isViewLoaded && parent != nil && (UrlWindow.checkUrl(url: url, from: .webView(context)) || UrlWindow.checkWithdrawal(string: url.absoluteString)) {
+        if isViewLoaded && parent != nil,
+           session.urlRouter.open(url, from: .webView(context)) || session.urlRouter.openWithdrawal(url.absoluteString) {
             decisionHandler(.cancel)
         } else if "file" == url.scheme {
             decisionHandler(.allow)
@@ -302,16 +331,10 @@ extension MixinWebViewController: WKNavigationDelegate {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
             decisionHandler(.cancel)
         } else if parent == nil, let url = MixinURL(url: url), case .codes(let code) = url {
-            // Call `AuthorizeAPI.authorize` with an empty scope will cancel the auth request
-            // Cancel the request when webview is not visible, mostly because user has chosen to close it
-            UserAPI.codes(codeId: code) { (result) in
-                switch result {
-                case let .success(code):
-                    if let auth = code.authorization {
-                        AuthorizeAPI.authorize(authorizationId: auth.authorizationId, scopes: [], pin: nil) { _ in }
-                    }
-                case .failure:
-                    break
+            if UUID(uuidString: code) != nil {
+                let client = session.client
+                Task {
+                    try? await client.http.declineAuthorization(codeID: code)
                 }
             }
             decisionHandler(.cancel)
@@ -370,7 +393,7 @@ extension MixinWebViewController: WKUIDelegate {
     
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         if prompt == WebViewMessageHandler.Name.mixinContext.rawValue + ".getContext()" {
-            completionHandler(context.appContextString)
+            completionHandler(context.appContextString(currencyCode: session.client.fiatCurrency.code))
         } else {
             completionHandler("")
         }
@@ -412,7 +435,7 @@ extension MixinWebViewController: WebViewMessageHandler.Delegate {
     func webViewMessageHander(_ handler: WebViewMessageHandler, allowsSignBotWith appID: String) -> Bool {
         if let environment = context.appEnvironment, environment.app.appId == appID {
             environment.isAppVerified
-            || DiagnoseSwitches.botSigningWhitelist.contains(myUserId)
+            || DiagnoseSwitches.botSigningWhitelist.contains(session.client.userID)
         } else {
             false
         }
@@ -468,7 +491,7 @@ extension MixinWebViewController: WebMoreMenuControllerDelegate {
             case .openInBrowser:
                 UIApplication.shared.open(url, options: [:], completionHandler: nil)
             case .viewAuthorization(let appId):
-                let vc = PermissionsViewController.instance(dataSource: .app(id: appId))
+                let vc = PermissionsViewController(session: self.session, dataSource: .app(id: appId))
                 navigationController?.pushViewController(vc, animated: true)
             }
         }
@@ -491,7 +514,7 @@ extension MixinWebViewController {
             title = title.prefix(49) + "…"
         }
         let item: RecentSearch = .link(title: title, url: context.initialURL)
-        AppGroupUserDefaults.User.insertRecentSearch(item)
+        session.client.userDefaults.user.insertRecentSearch(item)
         hasSavedAsRecentSearch = true
     }
     
@@ -523,11 +546,9 @@ extension MixinWebViewController {
         } else {
             url = context.initialURL
         }
-        DispatchQueue.global().async {
-            let isVerified = UserDAO.shared.isVerified(userID: appID)
-            DispatchQueue.main.async {
-                self.loadURL(url: url, fraudulentWarning: isVerified ? .disabled : .byWhitelist)
-            }
+        Task {
+            let isVerified = try? await session.client.users.fetchItem(id: appID)?.isVerified
+            loadURL(url: url, fraudulentWarning: isVerified == true ? .disabled : .byWhitelist)
         }
     }
     
@@ -567,34 +588,26 @@ extension MixinWebViewController {
             loadAppUrl(title: title, iconUrl: iconUrl, appID: appId)
         } else {
             let initialURL = context.initialURL
-            DispatchQueue.global().async { [weak self] in
-                var app = AppDAO.shared.getApp(appId: appId)
-                if app == nil || !(app?.resourcePatterns(accepts: initialURL) ?? false) {
-                    if case let .success(response) = UserAPI.showUser(userId: appId) {
-                        UserDAO.shared.updateUsers(users: [response])
-                        app = response.app
-                    }
+            Task { [weak self, session] in
+                let app = try? await session.client.webApp(id: appId, matching: initialURL)
+                guard let self else {
+                    return
                 }
-                DispatchQueue.main.async {
-                    guard let self = self else {
-                        return
-                    }
-                    if app?.resourcePatterns(accepts: initialURL) ?? false {
-                        self.loadAppUrl(title: title, iconUrl: iconUrl, appID: appId)
-                    } else {
-                        if self.suspicousLinkView.superview == nil {
-                            self.view.insertSubview(
-                                self.suspicousLinkView,
-                                belowSubview: self.pageControlView
-                            )
-                            self.suspicousLinkView.snp.makeConstraints { make in
-                                make.leading.trailing.equalToSuperview()
-                                make.top.bottom.equalTo(self.view.safeAreaLayoutGuide)
-                            }
+                if app?.resourcePatterns(accepts: initialURL) ?? false {
+                    self.loadAppUrl(title: title, iconUrl: iconUrl, appID: appId)
+                } else {
+                    if self.suspicousLinkView.superview == nil {
+                        self.view.insertSubview(
+                            self.suspicousLinkView,
+                            belowSubview: self.pageControlView
+                        )
+                        self.suspicousLinkView.snp.makeConstraints { make in
+                            make.leading.trailing.equalToSuperview()
+                            make.top.bottom.equalTo(self.view.safeAreaLayoutGuide)
                         }
-                        self.context.appEnvironment = nil
-                        self.context.isImmersive = false
                     }
+                    self.context.appEnvironment = nil
+                    self.context.isImmersive = false
                 }
             }
         }
@@ -615,23 +628,20 @@ extension MixinWebViewController {
             return
         }
         let appId = app.appId
-        DispatchQueue.global().async {
-            var userItem = UserDAO.shared.getUser(userId: appId)
-            var updateUserFromRemoteAfterReloaded = true
-            
-            if userItem == nil, case let .success(response) = UserAPI.showUser(userId: appId) {
-                updateUserFromRemoteAfterReloaded = false
-                userItem = UserItem.createUser(from: response)
-                UserDAO.shared.updateUsers(users: [response])
-            }
-            
-            guard let user = userItem else {
-                return
-            }
-            DispatchQueue.main.async {
-                let vc = UserProfileViewController(user: user)
-                vc.updateUserFromRemoteAfterReloaded = updateUserFromRemoteAfterReloaded
-                UIApplication.shared.homeContainerViewController?.present(vc, animated: true, completion: nil)
+        Task {
+            do {
+                let local = try await session.client.users.fetchItem(id: appId)
+                let user: UserItem
+                if let local {
+                    user = local
+                } else {
+                    user = try await session.client.localOrRemoteUser(id: appId)
+                }
+                let vc = UserProfileViewController(session: session, user: user)
+                vc.updateUserFromRemoteAfterReloaded = local != nil
+                UIApplication.shared.homeContainerViewController?.present(vc, animated: true)
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }
@@ -646,7 +656,7 @@ extension MixinWebViewController {
             if let image {
                 if let string = QRCodeDetector.detectString(image: image) {
                     hud.hide()
-                    UrlWindow.checkQrCodeDetection(string: string, clearNavigationStack: false)
+                    self.session.urlRouter.scan(string, clearsNavigationStack: false)
                 } else {
                     hud.set(style: .warning, text: R.string.localizable.qr_code_not_found())
                     hud.scheduleAutoHidden()
@@ -677,63 +687,34 @@ extension MixinWebViewController {
             cardTitle = webTitle.trim()
         }
 
-        DispatchQueue.global().async { [weak self] in
-            var app = AppDAO.shared.getApp(appId: appId)
-            if app == nil {
-                if case let .success(response) = UserAPI.showUser(userId: appId) {
-                    UserDAO.shared.updateUsers(users: [response])
-                    app = response.app
-                }
+        Task { [weak self] in
+            let app = try? await session.client.webApp(id: appId, matching: nil)
+            let message: MessageReceiverViewController.MessageContent
+            if let app, let iconURL = URL(string: app.iconUrl), app.resourcePatterns(accepts: currentUrl) {
+                let content = AppCardData.V0Content(
+                    appId: app.appId,
+                    iconUrl: iconURL,
+                    title: String(cardTitle.prefix(32)),
+                    description: String(app.name.prefix(64)),
+                    action: currentUrl,
+                    updatedAt: nil,
+                    isShareable: isShareable,
+                )
+                message = .appCard(.v0(content))
+            } else {
+                message = .text(currentUrl.absoluteString)
             }
-            
-            DispatchQueue.main.async {
-                if let app = app,
-                   let iconUrl = URL(string: app.iconUrl),
-                   app.resourcePatterns(accepts: currentUrl)
-                {
-                    let content = AppCardData.V0Content(appId: app.appId,
-                                                        iconUrl: iconUrl,
-                                                        title: String(cardTitle.prefix(32)),
-                                                        description: String(app.name.prefix(64)),
-                                                        action: currentUrl,
-                                                        updatedAt: nil,
-                                                        isShareable: isShareable)
-                    let vc = MessageReceiverViewController.instance(content: .appCard(.v0(content)))
-                    self?.navigationController?.pushViewController(vc, animated: true)
-                } else {
-                    let vc = MessageReceiverViewController.instance(content: .text(currentUrl.absoluteString))
-                    self?.navigationController?.pushViewController(vc, animated: true)
-                }
-            }
+            let vc = MessageReceiverViewController(session: session, content: message)
+            self?.navigationController?.pushViewController(vc, animated: true)
         }
     }
-
+    
     private func shareUrlAction(currentUrl: URL) {
         guard context.appEnvironment == nil else {
             return
         }
-        let vc = MessageReceiverViewController.instance(content: .text(currentUrl.absoluteString))
+        let vc = MessageReceiverViewController(session: session, content: .text(currentUrl.absoluteString))
         navigationController?.pushViewController(vc, animated: true)
-    }
-    
-    private static func syncUser(userId: String, hud: Hud) -> UserItem? {
-        if let user = UserDAO.shared.getUser(userId: userId) {
-            return user
-        } else {
-            switch UserAPI.showUser(userId: userId) {
-            case let .success(userItem):
-                let user = UserItem.createUser(from: userItem)
-                UserDAO.shared.updateUsers(users: [userItem])
-                return user
-            case let .failure(error):
-                DispatchQueue.main.async {
-                    let text = error.localizedDescription(overridingNotFoundDescriptionWith: R.string.localizable.user_not_found())
-                    hud.set(style: .error, text: text)
-                    hud.scheduleAutoHidden()
-                }
-                return nil
-            }
-        }
     }
     
     private func reportAssetsIfVerified(ids assetIDs: [String], callback: String) {
@@ -748,39 +729,27 @@ extension MixinWebViewController {
             webView.evaluateJavaScript(failureCallback)
             return
         }
-        if environment.isAppVerified {
-            reportAssets(ids: assetIDs, successCallback: callback, failureCallback: failureCallback)
-        } else {
-            AuthorizeAPI.authorizations(appId: environment.app.appId) { [weak self, weak webView] result in
-                switch result {
-                case let .success(response):
-                    if let scopes = response.first?.scopes, scopes.contains("ASSETS:READ") {
-                        self?.reportAssets(ids: assetIDs, successCallback: callback, failureCallback: failureCallback)
-                    } else {
-                        webView?.evaluateJavaScript(failureCallback)
+        let client = session.client
+        Task { [weak webView] in
+            do {
+                if !environment.isAppVerified {
+                    let scopes = try await client.http.authorizationScopes(appID: environment.app.appId)
+                    guard scopes.contains("ASSETS:READ") else {
+                        throw HTTPClient.HTTPClientError.response(.forbidden)
                     }
-                case .failure:
-                    webView?.evaluateJavaScript(failureCallback)
                 }
-            }
-        }
-    }
-    
-    private func reportAssets(
-        ids assetIDs: [String],
-        successCallback: String,
-        failureCallback: String,
-    ) {
-        DispatchQueue.global().async { [weak webView] in
-            let tokens = TokenDAO.shared.appTokens(ids: assetIDs)
-            if let data = try? JSONEncoder.default.encode(tokens), let string = String(data: data, encoding: .utf8) {
-                let assets = string.replacingOccurrences(of: "'", with: "\\'")
-                DispatchQueue.main.async {
-                    webView?.evaluateJavaScript("\(successCallback)('\(assets)');")
+                let tokens = try await client.tokens.fetchAppTokens(AppToken.self, ids: assetIDs)
+                let data = try JSONEncoder.default.encode(tokens)
+                guard webView?.url == currentURL else {
+                    return
                 }
-            } else {
-                DispatchQueue.main.async {
-                    webView?.evaluateJavaScript(failureCallback)
+                let assets = String(decoding: data, as: UTF8.self)
+                let argument = try JSONEncoder.default.encode(assets)
+                let script = "\(callback)(\(String(decoding: argument, as: UTF8.self)));"
+                _ = try? await webView?.evaluateJavaScript(script)
+            } catch {
+                if webView?.url == currentURL {
+                    _ = try? await webView?.evaluateJavaScript(failureCallback)
                 }
             }
         }

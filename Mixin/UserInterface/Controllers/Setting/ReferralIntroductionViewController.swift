@@ -2,6 +2,8 @@ import UIKit
 
 final class ReferralIntroductionViewController: UIViewController {
     
+    private let session: SignedInSession
+    
     @IBOutlet weak var textStackView: UIStackView!
     @IBOutlet weak var titleLabel: UILabel!
     @IBOutlet weak var headerLabel: UILabel!
@@ -9,6 +11,15 @@ final class ReferralIntroductionViewController: UIViewController {
     @IBOutlet weak var footerTextView: UITextView!
     @IBOutlet weak var upgradeNowButton: UIButton!
     @IBOutlet weak var inputCodeButton: UIButton!
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -101,7 +112,7 @@ final class ReferralIntroductionViewController: UIViewController {
             return
         }
         presentingViewController.dismiss(animated: true) {
-            let buy = MembershipPlansViewController(selectedPlan: nil)
+            let buy = MembershipPlansViewController(session: self.session, selectedPlan: nil)
             presentingViewController.present(buy, animated: true)
         }
     }
@@ -111,8 +122,7 @@ final class ReferralIntroductionViewController: UIViewController {
             return
         }
         presentingViewController.dismiss(animated: true) {
-            let input = InputReferralCodeViewController(code: nil, source: .manualSelection)
-            presentingViewController.present(input, animated: true)
+            UIApplication.shared.homeContainerViewController?.presentReferralCode(nil)
         }
     }
     

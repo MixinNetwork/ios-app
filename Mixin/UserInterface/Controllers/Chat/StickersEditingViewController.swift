@@ -1,11 +1,21 @@
 import UIKit
-import MixinServices
 
 final class StickersEditingViewController: UIViewController {
+    
+    private let stickerStore: StickerStore
     
     private weak var tableView: UITableView!
     
     private var albumItems: [AlbumItem] = []
+    
+    init(stickerStore: StickerStore) {
+        self.stickerStore = stickerStore
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func loadView() {
         let tableView = UITableView(frame: .zero, style: .plain)
@@ -27,7 +37,8 @@ final class StickersEditingViewController: UIViewController {
         navigationItem.title = R.string.localizable.my_stickers()
         tableView.register(R.nib.stickersEditingCell)
         tableView.isEditing = true
-        StickerStore.loadAddedAlbums { albumItems in
+        stickerStore.client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [self] in
+            let albumItems = try await stickerStore.loadAlbums(for: .added)
             DispatchQueue.main.async {
                 self.albumItems = albumItems
                 self.reloadData()
@@ -60,7 +71,7 @@ extension StickersEditingViewController: UITableViewDataSource {
                     return
                 }
                 tableView.performBatchUpdates {
-                    StickerStore.remove(item: albumItem)
+                    self.stickerStore.setAdded(false, item: albumItem)
                     self.albumItems.remove(at: indexPath.row)
                     tableView.deleteRows(at: [indexPath], with: .fade)
                 } completion: { _ in
@@ -89,8 +100,8 @@ extension StickersEditingViewController: UITableViewDelegate {
         }
         let moved = albumItems.remove(at: sourceIndexPath.row)
         albumItems.insert(moved, at: destinationIndexPath.row)
-        let albumIds = albumItems.map { $0.album.albumId }
-        StickerStore.updateAlbumsOrder(albumIds: albumIds)
+        let albumIds = albumItems.map { $0.album.albumID }
+        stickerStore.updateAlbumsOrder(albumIDs: albumIds)
         tableView.reloadData()
     }
     

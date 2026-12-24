@@ -1,6 +1,6 @@
 import UIKit
 import PhotosUI
-import MixinServices
+import MixinClient
 
 class PreviewWallpaperViewController: UIViewController {
     
@@ -8,31 +8,43 @@ class PreviewWallpaperViewController: UIViewController {
     @IBOutlet weak var tableView: ConversationTableView!
     @IBOutlet weak var collectionView: UICollectionView!
     
-    private let mockViewModels: [String: [MessageViewModel]] = {
+    private let session: SignedInSession
+    
+    private lazy var mockViewModels: [String: [MessageViewModel]] = {
         let contents = [
-            (userId: myUserId, content: R.string.localizable.how_are_you()),
+            (userId: session.client.userID, content: R.string.localizable.how_are_you()),
             (userId: "2", content: R.string.localizable.i_am_good())
         ]
         let messages = contents.map { (userId, content) in
             MessageItem(messageId: UUID().uuidString,
                         conversationId: UUID().uuidString,
                         userId: userId,
-                        category: MessageCategory.PLAIN_TEXT.rawValue,
+                        category: MessageCategory.plainText.rawValue,
                         content: content,
-                        status: MessageStatus.DELIVERED.rawValue,
+                        status: MessageStatus.delivered.rawValue,
                         createdAt: Date().toUTCString())
         }
-        let factory = MessageViewModelFactory()
+        let factory = MessageViewModelFactory(client: session.client, messageFonts: session.messageFonts)
         return factory.viewModels(with: messages, fits: UIScreen.main.bounds.width).viewModels
     }()
     
-    private var scope: Wallpaper.Scope = .global
+    private let scope: Wallpaper.Scope
     private var wallpapers = Wallpaper.official
     
-    class func instance(scope: Wallpaper.Scope) -> UIViewController {
-        let vc = R.storyboard.setting.preview_wallpaper()!
-        vc.scope = scope
-        return vc
+    init?(coder: NSCoder, session: SignedInSession, scope: Wallpaper.Scope) {
+        self.session = session
+        self.scope = scope
+        super.init(coder: coder)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Use the session-aware storyboard factory")
+    }
+    
+    class func instance(session: SignedInSession, scope: Wallpaper.Scope) -> PreviewWallpaperViewController {
+        R.storyboard.setting.preview_wallpaper { coder in
+            PreviewWallpaperViewController(coder: coder, session: session, scope: scope)
+        }
     }
     
     override func viewDidLoad() {
@@ -43,7 +55,7 @@ class PreviewWallpaperViewController: UIViewController {
             target: self,
             action: #selector(setWallpaper(_:))
         )
-        let wallpaper = Wallpaper.wallpaper(for: scope)
+        let wallpaper = Wallpaper.wallpaper(for: scope, client: session.client)
         let index: Int
         switch wallpaper {
         case .custom:
@@ -63,7 +75,7 @@ class PreviewWallpaperViewController: UIViewController {
             return
         }
         let index = wallpaperIndex(from: indexPath)
-        Wallpaper.save(wallpapers[index], for: scope)
+        Wallpaper.save(wallpapers[index], for: scope, client: session.client)
         navigationController?.popViewController(animated: true)
     }
     
@@ -107,6 +119,7 @@ extension PreviewWallpaperViewController: UITableViewDelegate, UITableViewDataSo
     
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         let header = tableView.dequeueReusableHeaderFooterView(withIdentifier: ConversationTableView.ReuseId.header.rawValue) as! ConversationDateHeaderView
+        header.label.font = session.messageFonts.current.systemMessage
         if let date = mockViewModels.keys.first {
             header.label.text = DateFormatter.yyyymmdd.date(from: date)?.chatTimeAgo()
         }

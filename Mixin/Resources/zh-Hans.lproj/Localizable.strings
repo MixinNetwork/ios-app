@@ -1549,6 +1549,9 @@
 "rename_wallet" = "重命名钱包";
 "renew_plan" = "续订会员";
 "reply" = "回复";
+"reply_failed" = "回复发送失败，请打开 Mixin 重试。";
+"reply_not_sent" = "回复尚未发送，请打开 Mixin 以完成发送。";
+"reply_unconfirmed" = "回复可能未发送，请打开 Mixin 查看。";
 "report" = "举报";
 "report_and_block" = "举报并屏蔽？";
 "report_title" = "给开发人员发送聊天日志？";

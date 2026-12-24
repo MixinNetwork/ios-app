@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class AccountSettingViewController: SettingsTableViewController, LogoutHandler {
     
@@ -13,6 +12,17 @@ final class AccountSettingViewController: SettingsTableViewController, LogoutHan
             SettingsRow(title: R.string.localizable.delete_my_account(), titleStyle: .destructive, accessory: .disclosure),
         ])
     ])
+    
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -32,17 +42,17 @@ extension AccountSettingViewController: UITableViewDelegate {
         case 0:
             switch indexPath.row {
             case 0:
-                viewController = PrivacySettingViewController()
+                viewController = PrivacySettingViewController(session: session)
             default:
-                viewController = SecuritySettingViewController()
+                viewController = SecuritySettingViewController(session: session)
             }
         default:
             switch indexPath.row {
             case 0:
-                presentLogoutConfirmationAlert()
+                presentLogoutConfirmationAlert(session: session)
                 return
             default:
-                viewController = DeleteAccountSettingViewController()
+                viewController = DeleteAccountSettingViewController(session: session)
             }
         }
         navigationController?.pushViewController(viewController, animated: true)

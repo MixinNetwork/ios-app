@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ReceiveMoneyViewController: UIViewController {
     
@@ -10,9 +10,11 @@ final class ReceiveMoneyViewController: UIViewController {
     @IBOutlet weak var setAmountButton: UIButton!
     @IBOutlet weak var shareButton: UIButton!
     
+    private let session: SignedInSession
     private let link: DepositLink
     
-    init(account: Account) {
+    init(session: SignedInSession, account: Account) {
+        self.session = session
         self.link = .mixin(account: account)
         super.init(nibName: nil, bundle: nil)
     }
@@ -64,9 +66,9 @@ final class ReceiveMoneyViewController: UIViewController {
     }
     
     @IBAction func setAmount(_ sender: Any) {
-        let selector = MixinTokenSelectorViewController(intent: .receive)
-        selector.onSelected = { [weak self, link] (token, _) in
-            let inputAmount = DepositInputAmountViewController(link: link, token: token)
+        let selector = MixinTokenSelectorViewController(session: session, intent: .receive)
+        selector.onSelected = { [weak self, session, link] (token, _) in
+            let inputAmount = DepositInputAmountViewController(session: session, link: link, token: token)
             let navigationController = GeneralAppearanceNavigationController(
                 rootViewController: inputAmount
             )
@@ -81,7 +83,7 @@ final class ReceiveMoneyViewController: UIViewController {
     }
     
     @objc func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: nil)
+        CustomerServiceViewController.invoke(session: session, reportingTags: nil)
     }
     
 }

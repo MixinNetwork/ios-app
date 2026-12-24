@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class SharedMediaMediaViewController: UIViewController, SharedMediaContentViewController {
     
@@ -14,9 +14,16 @@ class SharedMediaMediaViewController: UIViewController, SharedMediaContentViewCo
         }
     }
     
-    private let dataSource = SharedMediaDataSource<ItemType, SharedMediaCategorizer<ItemType>>()
+    private var session: SignedInSession!
+    private lazy var dataSource = SharedMediaDataSource<ItemType, SharedMediaCategorizer<ItemType>>(client: session.client)
     
     private let numberOfCellPerLine: CGFloat = 4
+    
+    static func instance(session: SignedInSession) -> SharedMediaMediaViewController {
+        let controller = R.storyboard.chat.shared_media_media()!
+        controller.session = session
+        return controller
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -57,20 +64,27 @@ class SharedMediaMediaViewController: UIViewController, SharedMediaContentViewCo
 
 extension SharedMediaMediaViewController: SharedMediaDataSourceDelegate {
     
-    func sharedMediaDataSource(_ dataSource: AnyObject, itemsForConversationId conversationId: String, location: ItemType?, count: Int) -> [ItemType] {
+    func sharedMediaDataSource(_ dataSource: AnyObject, itemsForConversationId conversationId: String, location: ItemType?, count: Int) async -> [ItemType] {
+        let client = self.dataSource.client
         let count = location == nil ? count : -count
-        var items = MessageDAO.shared.getGalleryItems(conversationId: conversationId, location: location, count: count)
+        var items = await GalleryItem.load(
+            client: client,
+            conversationID: conversationId,
+            location: location,
+            count: count,
+        )
         if location != nil {
             items = Array(items.reversed())
         }
         return items
     }
     
-    func sharedMediaDataSource(_ dataSource: AnyObject, itemForMessageId messageId: String) -> ItemType? {
-        guard let message = MessageDAO.shared.getMessage(messageId: messageId) else {
+    func sharedMediaDataSource(_ dataSource: AnyObject, itemForMessageId messageId: String) async -> ItemType? {
+        let client = self.dataSource.client
+        guard let message = try? await client.messages.fetchItem(id: messageId) else {
             return nil
         }
-        return GalleryItem(message: message)
+        return GalleryItem(transcriptId: nil, message: message, attachments: client.attachments)
     }
     
     func sharedMediaDataSourceDidReload(_ dataSource: AnyObject) {
@@ -129,7 +143,7 @@ extension SharedMediaMediaViewController: UICollectionViewDelegate {
             return
         }
         if let sceneDelegate = cell.window?.windowScene?.delegate as? SceneDelegate,
-           let galleryViewController = sceneDelegate.prepareGalleryWindow()?.galleryViewController,
+           let galleryViewController = sceneDelegate.prepareGalleryWindow(session: session)?.galleryViewController,
            !galleryViewController.isPresented
         {
             galleryViewController.source = self

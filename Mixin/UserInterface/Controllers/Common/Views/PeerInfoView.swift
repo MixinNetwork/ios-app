@@ -1,6 +1,6 @@
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 class PeerInfoView: UIView, XibDesignable {
     
@@ -45,6 +45,11 @@ class PeerInfoView: UIView, XibDesignable {
     func render(result: SearchResult) {
         var specializedCategory: MessageSearchResult.SpecializedCategory?
         switch result {
+        case let result as ContactSearchResult:
+            render(user: result.user, description: .identityNumber)
+            titleLabel.attributedText = result.title
+            descriptionLabel.attributedText = result.description
+            return
         case let result as UserSearchResult:
             let user = result.user
             avatarImageView.setImage(with: user.avatarUrl, userId: user.userId, name: user.fullName)
@@ -73,7 +78,7 @@ class PeerInfoView: UIView, XibDesignable {
             }
         case let result as CircleMemberSearchResult:
             let member = result.member
-            if member.category == ConversationCategory.GROUP.rawValue {
+            if member.category == ConversationCategory.group.rawValue {
                 avatarImageView.setGroupImage(with: member.iconUrl)
             } else {
                 avatarImageView.setImage(with: member.iconUrl, userId: member.userId ?? "", name: member.name)
@@ -82,7 +87,7 @@ class PeerInfoView: UIView, XibDesignable {
             avatarImageView.setImage(name: result.contact.fullName)
         case let result as AppUserSearchResult:
             let user = result.user
-            avatarImageView.setImage(with: user.avatarUrl ?? "", userId: user.userId, name: user.fullName ?? "")
+            avatarImageView.setImage(with: user.avatarURL ?? "", userId: user.userID, name: user.fullName ?? "")
         case let result as MAONameSearchResult:
             let user = result.user
             avatarImageView.setImage(with: user.avatarUrl, userId: user.userId, name: user.fullName)
@@ -124,9 +129,17 @@ class PeerInfoView: UIView, XibDesignable {
     }
     
     func render(user: User, description: Description) {
-        avatarImageView.setImage(with: user.avatarUrl ?? "", userId: user.userId, name: user.fullName ?? "")
+        avatarImageView.setImage(with: user)
         titleLabel.text = user.fullName
-        badgeImageView.image = user.badge?.smallImage
+        if let badge = user.membership?.unexpiredPlan?.contactBadge {
+            badgeImageView.image = badge
+        } else if user.isVerified {
+            badgeImageView.image = R.image.badge_user_verified_small()
+        } else if user.isBot {
+            badgeImageView.image = R.image.badge_app_small()
+        } else {
+            badgeImageView.image = nil
+        }
         badgeImageView.isHidden = badgeImageView.image == nil
         superscriptLabel.text = nil
         prefixIconImageView.isHidden = true
@@ -155,7 +168,7 @@ class PeerInfoView: UIView, XibDesignable {
     }
     
     func render(member: CircleMember) {
-        if member.category == ConversationCategory.GROUP.rawValue {
+        if member.category == ConversationCategory.group.rawValue {
             avatarImageView.setGroupImage(with: member.iconUrl)
         } else {
             avatarImageView.setImage(with: member.iconUrl,

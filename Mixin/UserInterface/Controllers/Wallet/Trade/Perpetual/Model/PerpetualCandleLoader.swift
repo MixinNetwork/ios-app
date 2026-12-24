@@ -1,5 +1,4 @@
 import Foundation
-import MixinServices
 
 final class PerpetualCandleLoader {
     
@@ -13,6 +12,8 @@ final class PerpetualCandleLoader {
         
     }
     
+    let session: SignedInSession
+    
     weak var delegate: Delegate?
     
     private let marketID: String
@@ -20,7 +21,8 @@ final class PerpetualCandleLoader {
     
     private weak var timer: Timer?
     
-    init(marketID: String, timeInterval: TimeInterval) {
+    init(session: SignedInSession, marketID: String, timeInterval: TimeInterval) {
+        self.session = session
         self.marketID = marketID
         self.timeInterval = timeInterval
     }
@@ -35,31 +37,17 @@ final class PerpetualCandleLoader {
         let timer: Timer = .scheduledTimer(
             withTimeInterval: timeInterval,
             repeats: true
-        ) { [marketID, weak self] (timer) in
-            RouteAPI.perpsMarketCandles(
-                marketID: marketID,
-                timeFrame: timeFrame,
-                queue: .global(),
-            ) { result in
-                switch result {
-                case .success(let candle):
-                    let candles = PerpetualCandleViewModel.viewModels(
-                        timeFrame: timeFrame,
-                        candle: candle
-                    )
-                    DispatchQueue.main.async {
-                        guard let self else {
-                            timer.invalidate()
-                            return
-                        }
-                        self.delegate?.perpetualCandleLoader(
-                            self,
-                            didLoadCandles: candles,
-                            forTimeFrame: timeFrame
-                        )
+        ) { [marketID, session, weak self] timer in
+            Task { @MainActor [weak self] in
+                do {
+                    let candle = try await session.route.perps.candles(marketID: marketID, timeFrame: timeFrame)
+                    guard let self, timer.isValid else {
+                        return
                     }
-                case .failure:
-                    break
+                    let candles = PerpetualCandleViewModel.viewModels(timeFrame: timeFrame, candle: candle)
+                    self.delegate?.perpetualCandleLoader(self, didLoadCandles: candles, forTimeFrame: timeFrame)
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "PerpetualCandleLoader")
                 }
             }
         }

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class CircleEditorViewController: PeerViewController<[CircleMember], CheckmarkPeerCell, CircleMemberSearchResult> {
     
@@ -8,7 +8,8 @@ class CircleEditorViewController: PeerViewController<[CircleMember], CheckmarkPe
     }
     
     private var name = ""
-    private var circleId = ""
+    private var circleID = ""
+    private var onSave: (() -> Void)?
 
     private var oldMembers = Set<CircleMember>()
     private var selections: [CircleMember] = [] {
@@ -19,10 +20,16 @@ class CircleEditorViewController: PeerViewController<[CircleMember], CheckmarkPe
     
     private weak var titleView: NavigationTitleView!
     
-    class func instance(name: String, circleId: String, isNewCreatedCircle: Bool) -> UIViewController {
-        let editor = CircleEditorViewController()
+    class func instance(
+        session: SignedInSession,
+        name: String,
+        circleID: String,
+        onSave: @escaping () -> Void,
+    ) -> UIViewController {
+        let editor = CircleEditorViewController(client: session.client)
         editor.name = name
-        editor.circleId = circleId
+        editor.circleID = circleID
+        editor.onSave = onSave
         let navigationController = GeneralAppearanceNavigationController(rootViewController: editor)
         return navigationController
     }
@@ -36,27 +43,36 @@ class CircleEditorViewController: PeerViewController<[CircleMember], CheckmarkPe
         navigationItem.rightBarButtonItem = .button(title: R.string.localizable.save(), target: self, action: #selector(save(_:)))
         tableView.allowsMultipleSelection = true
         collectionView.dataSource = self
-        let circleId = self.circleId
-        DispatchQueue.global().async { [weak self] in
-            let members = CircleDAO.shared.circleMembers(circleId: circleId)
-            DispatchQueue.main.sync {
-                guard let self = self else {
+    }
+    
+    override func initData() {
+        Task { [weak self, client, circleID] in
+            do {
+                let members = try await client.circles.members(circleID: circleID)
+                let users = try await client.users.fetchContactItems()
+                let list = try await client.conversations.fetchList(circleID: nil, limit: nil)
+                guard let self else {
                     return
                 }
-                self.selections = members
-                self.oldMembers = Set<CircleMember>(members)
-                self.collectionView.reloadData()
-                self.reloadTableViewSelections()
-                self.setCollectionViewHidden(members.isEmpty, animated: false)
+                selections = members
+                oldMembers = Set(members)
+                (sectionTitles, models) = catalog(users: users, conversations: list.items.map(CircleMember.init))
+                collectionView.reloadData()
+                tableView.reloadData()
+                reloadTableViewSelections()
+                setCollectionViewHidden(members.isEmpty, animated: false)
+                if let searchingKeyword {
+                    search(keyword: searchingKeyword)
+                }
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }
     
-    override func catalog(users: [UserItem]) -> (titles: [String], models: [[CircleMember]]) {
-        let conversations = ConversationDAO.shared.conversationList()
-            .compactMap(CircleMember.init)
+    func catalog(users: [UserItem], conversations: [CircleMember]) -> (titles: [String], models: [[CircleMember]]) {
         let presentedUserIds = conversations
-            .filter({ $0.category == ConversationCategory.CONTACT.rawValue })
+            .filter({ $0.category == ConversationCategory.contact.rawValue })
             .map({ $0.userId })
         let presentedUserIdSet = Set(presentedUserIds)
         var contacts = [UserItem]()
@@ -75,8 +91,8 @@ class CircleEditorViewController: PeerViewController<[CircleMember], CheckmarkPe
         ]
         let models = [
             conversations,
-            contacts.map(CircleMember.init),
-            apps.map(CircleMember.init),
+            contacts.map { CircleMember(user: $0, accountID: client.userID) },
+            apps.map { CircleMember(user: $0, accountID: client.userID) },
         ]
         return (titles, models)
     }
@@ -167,29 +183,28 @@ class CircleEditorViewController: PeerViewController<[CircleMember], CheckmarkPe
         let hud = Hud()
         hud.show(style: .busy, text: "")
 
-        let newMembers = Set<CircleMember>(selections)
-        let intersectMembers = oldMembers.intersection(newMembers)
-        let addMembers = newMembers.subtracting(intersectMembers).map { CircleConversationRequest.create(action: .ADD, member: $0) }
-        let removeMembers = oldMembers.subtracting(intersectMembers).map { CircleConversationRequest.create(action: .REMOVE, member: $0) }
-
-        let requests = addMembers + removeMembers
-        let circleId = self.circleId
-        CircleAPI.updateCircle(of: circleId, requests: requests) { (result) in
-            switch result {
-            case let .success(circles):
-                DispatchQueue.global().async {
-                    CircleConversationDAO.shared.save(circleId: circleId, objects: circles, sendNotificationAfterFinished: false)
-                    CircleConversationDAO.shared.delete(circleId: circleId, conversationIds: removeMembers.map { $0.conversationId })
-                    DispatchQueue.main.sync {
-                        hud.set(style: .notification, text: R.string.localizable.saved())
-                        hud.scheduleAutoHidden()
-                        self.dismiss(animated: true, completion: nil)
-                    }
-                }
-            case .failure(let error):
+        let newMembers = Set(selections)
+        let added = newMembers.subtracting(oldMembers)
+        let removed = oldMembers.subtracting(newMembers)
+        let changes = (added.map { ($0, true) } + removed.map { ($0, false) }).map { member, adding in
+            let userID = member.category == ConversationCategory.contact.rawValue ? member.userId : nil
+            return (member.conversationId, userID, adding)
+        }
+        Task {
+            do {
+                let response = try await client.http.updateCircleConversations(id: circleID, changes: changes)
+                try Task.checkCancellation()
+                try await client.circles.updateMemberships(
+                    response.map { (circleID, $0.conversationID, $0.userID, $0.createdAt) },
+                    removing: removed.map { (circleID, $0.conversationId) },
+                )
+                hud.set(style: .notification, text: R.string.localizable.saved())
+                onSave?()
+                dismiss(animated: true)
+            } catch {
                 hud.set(style: .error, text: error.localizedDescription)
-                hud.scheduleAutoHidden()
             }
+            hud.scheduleAutoHidden()
         }
     }
     

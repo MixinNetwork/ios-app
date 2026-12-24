@@ -1,8 +1,8 @@
 import Foundation
+import MixinFoundation
 import CryptoKit
-import MixinServices
 
-final class SessionVerificationContext {
+final class SessionVerificationContext: Sendable {
     
     private enum InitError: Error {
         case generateRandomData
@@ -15,17 +15,22 @@ final class SessionVerificationContext {
     let message: Data
     let signature: Data
     
-    init(mnemonics: MixinMnemonics) throws {
+    @concurrent
+    static func generate(mnemonics: MixinMnemonics) async throws -> SessionVerificationContext {
+        try SessionVerificationContext(mnemonics: mnemonics)
+    }
+    
+    private init(mnemonics: MixinMnemonics) throws {
         let masterKey = try MasterKey.key(from: mnemonics)
         
-        var random = Data(withNumberOfSecuredRandomBytes: 32)
         var messageData: Data!
         repeat {
-            guard let thisRandom = random else {
+            try Task.checkCancellation()
+            guard let thisRandom = try? SecureRandom.bytes(count: 32) else {
                 throw InitError.generateRandomData
             }
             let message = {
-                let createdAt = Date().toUTCString()
+                let createdAt = DateFormatter.iso8601Full.string(from: Date())
                 let random = thisRandom.hexEncodedString()
                 let publicKey = masterKey.publicKey.rawRepresentation.hexEncodedString()
                 return #"{"created_at":"\#(createdAt)","random":"\#(random)","master_public_hex":"\#(publicKey)"}"#
@@ -37,8 +42,6 @@ final class SessionVerificationContext {
             var it = hash.makeIterator()
             if it.next() == 0x00, let secondByte = it.next(), secondByte <= 0x0f {
                 messageData = data
-            } else {
-                random = Data(withNumberOfSecuredRandomBytes: 32)
             }
         } while messageData == nil
         

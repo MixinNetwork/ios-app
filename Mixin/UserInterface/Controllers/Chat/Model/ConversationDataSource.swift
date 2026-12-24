@@ -1,8 +1,10 @@
+import MixinClient
 import UIKit
 import AVKit
 import SDWebImage
 import CoreServices
-import MixinServices
+import MessagingEngine
+import MixinStorage
 
 class ConversationDataSource {
     
@@ -13,6 +15,7 @@ class ConversationDataSource {
     
     static let newMessageOutOfVisibleBoundsNotification = Notification.Name("one.mixin.messenger.ConversationDataSource.MessageOutOfBounds")
     
+    let client: MixinClient
     let queue = DispatchQueue(label: "one.mixin.ios.conversation.datasource")
     
     var ownerUser: UserItem?
@@ -24,16 +27,19 @@ class ConversationDataSource {
     
     private let numberOfMessagesOnPaging = 100
     private let numberOfMessagesOnReloading = 35
-    private let me = LoginManager.shared.account!
-    private let factory = MessageViewModelFactory()
+    private var eventTask: Task<Void, Never>?
+    private var lifecycleTask: Task<Void, Never>?
+    private var pendingRead: Task<Void, Never>?
+    private let factory: MessageViewModelFactory
     
     private(set) var conversation: ConversationItem {
         didSet {
-            category = conversation.category == ConversationCategory.CONTACT.rawValue ? .contact : .group
+            category = conversation.category == ConversationCategory.contact.rawValue ? .contact : .group
         }
     }
     private(set) var dates = [String]()
     private(set) var loadedMessageIds = SafeSet<String>()
+    private(set) var didLoadInitialPage = false
     private(set) var didLoadLatestMessage = false
     private(set) var category: Category
     private(set) var canEditExpiration: Bool
@@ -45,11 +51,10 @@ class ConversationDataSource {
     private var isLoadingBelow = false
     private var canInsertUnreadHint = true
     private var messageProcessingIsCancelled = false
-    private var didInitializedData = false
     private var pendingPinningUpdateMessageId: String?
     
     var layoutSize: CGSize {
-        Queue.main.autoSync {
+        DispatchQueue.syncOnMain {
             guard
                 let scene = UIApplication.shared.firstWindowScene,
                 let window = scene.keyWindow
@@ -83,69 +88,303 @@ class ConversationDataSource {
         return ids ?? []
     }
     
+    private var visiblePositions: [ConversationViewController.Position] {
+        guard let tableView, let indexPaths = tableView.indexPathsForVisibleRows else {
+            return []
+        }
+        return indexPaths.sorted().compactMap { indexPath in
+            guard let message = viewModel(for: indexPath)?.message else {
+                return nil
+            }
+            let rect = tableView.rectForRow(at: indexPath)
+            let offset = tableView.contentInset.top + tableView.contentOffset.y - rect.origin.y
+            return ConversationViewController.Position(messageId: message.messageId, offset: offset)
+        }
+    }
+    
     // MARK: - Interface
-    init(conversation: ConversationItem, highlight: Highlight? = nil, ownerUser: UserItem? = nil) {
+    init(
+        client: MixinClient,
+        messageFonts: MessageFontSet,
+        conversation: ConversationItem,
+        highlight: Highlight?,
+        ownerUser: UserItem?,
+    ) {
+        self.client = client
+        factory = MessageViewModelFactory(client: client, messageFonts: messageFonts)
         self.conversation = conversation
         self.highlight = highlight
         self.ownerUser = ownerUser
-        self.category = conversation.category == ConversationCategory.CONTACT.rawValue ? .contact : .group
-        self.canEditExpiration = conversation.category == ConversationCategory.CONTACT.rawValue
-            || ParticipantDAO.shared.isAdmin(conversationId: conversation.conversationId, userId: myUserId)
+        self.category = conversation.category == ConversationCategory.contact.rawValue ? .contact : .group
+        self.canEditExpiration = conversation.category == ConversationCategory.contact.rawValue
         factory.delegate = self
     }
     
+    deinit {
+        eventTask?.cancel()
+        lifecycleTask?.cancel()
+    }
+    
+    private typealias InitialPage = (
+        rows: [MessageItem],
+        didLoadEarliestMessage: Bool,
+        didLoadLatestMessage: Bool,
+        initialMessageId: String?,
+        unread: (firstID: String?, count: Int),
+        mentions: [String],
+    )
+    
     func initData(completion: @escaping () -> Void) {
-        NotificationCenter.default.addObserver(self, selector: #selector(conversationDidChange(_:)), name: MixinServices.conversationDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(participantDidChange(_:)), name: ParticipantDAO.participantDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(messageDaoDidInsertMessage(_:)), name: MessageDAO.didInsertMessageNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(messageDaoDidRedecryptMessage(_:)), name: MessageDAO.didRedecryptMessageNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateMediaProgress(_:)), name: AttachmentLoadingJob.progressNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateMessageMediaStatus(_:)), name: MessageDAO.messageMediaStatusDidUpdateNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateMessagePinning(_:)), name: PinMessageDAO.didSaveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateMessagePinning(_:)), name: PinMessageDAO.didDeleteNotification, object: nil)
-        reload(completion: completion)
+        let id = conversationId
+        let count = numberOfMessagesOnReloading
+        let userID = client.userID
+        let position = ConversationViewController.positions[id]?.messageId
+        let targets = [highlight?.messageId].compactMap { $0 }
+        // Subscribe before reading, so that changes made after the read are buffered.
+        let events = client.eventsSync()
+        let loadedSync: Bool
+        do {
+            let page = try client.readChatSync { db in
+                try Self.fetchInitialPage(
+                    in: db,
+                    conversationID: id,
+                    userID: userID,
+                    targets: targets,
+                    position: position,
+                    limit: count,
+                )
+            }
+            applyInitialPage(
+                page,
+                restoring: nil,
+                prepareBeforeReload: nil,
+                completion: completion,
+                animatedReloading: false,
+            )
+            loadedSync = true
+        } catch {
+            if !MixinClientError.isLifecycleInterruption(error) {
+                client.logs.general.error(category: "Chat", message: "\(error)")
+            }
+            loadedSync = false
+        }
+        eventTask?.cancel()
+        eventTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else {
+                return
+            }
+            self?.refreshExpirationPermission()
+            if !loadedSync {
+                self?.reload(
+                    initialMessageId: nil,
+                    prepareBeforeReload: nil,
+                    completion: completion,
+                    animatedReloading: false,
+                )
+            }
+            for await event in events {
+                guard !Task.isCancelled else {
+                    return
+                }
+                self?.receive(event)
+            }
+        }
+        lifecycleTask?.cancel()
+        lifecycleTask = Task { @MainActor [weak self, client] in
+            for await event in await client.lifecycleEvents() {
+                guard !Task.isCancelled else {
+                    return
+                }
+                switch event {
+                case .didResumeAccess:
+                    self?.reloadKeepingPosition()
+                default:
+                    break
+                }
+            }
+        }
     }
     
     func cancelMessageProcessing() {
         messageProcessingIsCancelled = true
-        NotificationCenter.default.removeObserver(self)
+        pendingRead?.cancel()
+        eventTask?.cancel()
+        lifecycleTask?.cancel()
     }
     
-    func reload(initialMessageId: String? = nil, prepareBeforeReload: (() -> Void)? = nil, completion: (() -> Void)? = nil, animatedReloading: Bool = false) {
-        canInsertUnreadHint = true
-        var didLoadEarliestMessage = false
-        var didLoadLatestMessage = false
-        var messages: [MessageItem]
+    func reload(
+        initialMessageId: String?,
+        prepareBeforeReload: (() -> Void)?,
+        completion: (() -> Void)?,
+        animatedReloading: Bool,
+    ) {
+        let id = conversationId
+        let count = numberOfMessagesOnReloading
+        let userID = client.userID
         if initialMessageId != nil {
-            ConversationViewController.positions[conversationId] = nil
+            ConversationViewController.positions[id] = nil
         }
-        var initialMessageId = initialMessageId ?? highlight?.messageId
-        if let initialMessageId = initialMessageId, let result = MessageDAO.shared.getMessages(conversationId: conversationId, aroundMessageId: initialMessageId, count: numberOfMessagesOnReloading) {
-            (messages, didLoadEarliestMessage, didLoadLatestMessage) = result
-            if highlight == nil, initialMessageId != firstUnreadMessageId {
-                firstUnreadMessageId = MessageDAO.shared.firstUnreadMessage(conversationId: conversationId)?.messageId
+        let position = ConversationViewController.positions[id]?.messageId
+        let targets = [initialMessageId ?? highlight?.messageId].compactMap { $0 }
+        schedule { client in
+            try await client.readChat { db in
+                try Self.fetchInitialPage(
+                    in: db,
+                    conversationID: id,
+                    userID: userID,
+                    targets: targets,
+                    position: position,
+                    limit: count,
+                )
             }
-        } else if let firstUnreadMessageId = MessageDAO.shared.firstUnreadMessage(conversationId: conversationId)?.messageId, let result = MessageDAO.shared.getMessages(conversationId: conversationId, aroundMessageId: firstUnreadMessageId, count: numberOfMessagesOnReloading) {
-            (messages, didLoadEarliestMessage, didLoadLatestMessage) = result
-            self.firstUnreadMessageId = firstUnreadMessageId
-        } else if let id = ConversationViewController.positions[conversationId]?.messageId, [MessageItem.encryptionHintMessageId, MessageItem.disappearingMessageHintID].contains(id) {
-            messages = MessageDAO.shared.getFirstNMessages(conversationId: conversationId, count: numberOfMessagesOnReloading)
-            didLoadEarliestMessage = true
-            didLoadLatestMessage = messages.count < numberOfMessagesOnReloading
-            initialMessageId = id
-        } else if let id = ConversationViewController.positions[conversationId]?.messageId, let result = MessageDAO.shared.getMessages(conversationId: conversationId, aroundMessageId: id, count: numberOfMessagesOnReloading) {
-            (messages, didLoadEarliestMessage, didLoadLatestMessage) = result
-            initialMessageId = id
-        } else {
-            messages = MessageDAO.shared.getLastNMessages(conversationId: conversationId, count: numberOfMessagesOnReloading)
-            didLoadLatestMessage = true
-            didLoadEarliestMessage = messages.count < numberOfMessagesOnReloading
-            firstUnreadMessageId = nil
+        } apply: { [self] result in
+            guard let result else {
+                DispatchQueue.main.async {
+                    completion?()
+                }
+                return
+            }
+            applyInitialPage(
+                result,
+                restoring: nil,
+                prepareBeforeReload: prepareBeforeReload,
+                completion: completion,
+                animatedReloading: animatedReloading,
+            )
         }
+    }
+    
+    /// Reloads messages changed by other processes. Messages on screen stay where they are, unless
+    /// it's already at the bottom, then it shows the first unread message or the latest one.
+    func reloadKeepingPosition() {
+        guard didLoadInitialPage, let tableView else {
+            reload(
+                initialMessageId: nil,
+                prepareBeforeReload: nil,
+                completion: nil,
+                animatedReloading: false,
+            )
+            return
+        }
+        let visibleHeight = tableView.bounds.height - tableView.adjustedContentInset.bottom
+        let isAtBottom = tableView.bottomDistance <= visibleHeight + 1
+        if didLoadLatestMessage && isAtBottom {
+            // The highlighted message has been left behind, don't go back to it
+            highlight = nil
+            reload(
+                initialMessageId: nil,
+                prepareBeforeReload: nil,
+                completion: nil,
+                animatedReloading: false,
+            )
+            return
+        }
+        let id = conversationId
+        let count = numberOfMessagesOnReloading
+        let userID = client.userID
+        let hints = [MessageItem.encryptionHintMessageId, MessageItem.disappearingMessageHintID]
+        // Some of them may have expired or been deleted, the first one available becomes the anchor
+        let positions = visiblePositions.filter { !hints.contains($0.messageId) }
+        // Paging with the messages being replaced would leave a gap
+        isLoadingAbove = true
+        isLoadingBelow = true
+        schedule { client in
+            try await client.readChat { db in
+                try Self.fetchInitialPage(
+                    in: db,
+                    conversationID: id,
+                    userID: userID,
+                    targets: positions.map(\.messageId),
+                    position: nil,
+                    limit: count,
+                )
+            }
+        } apply: { [self] result in
+            guard var page = result else {
+                DispatchQueue.main.async {
+                    self.isLoadingAbove = false
+                    self.isLoadingBelow = false
+                }
+                return
+            }
+            let loadedIDs = Set(page.rows.map(\.messageId))
+            // It may have been scrolled during the read
+            let currentPositions = DispatchQueue.main.sync {
+                self.visiblePositions
+            }
+            let position = (currentPositions + positions).first { loadedIDs.contains($0.messageId) }
+            if let position {
+                page.initialMessageId = position.messageId
+            }
+            applyInitialPage(
+                page,
+                restoring: position,
+                prepareBeforeReload: {
+                    self.isLoadingAbove = false
+                    self.isLoadingBelow = false
+                },
+                completion: nil,
+                animatedReloading: false,
+            )
+        }
+    }
+    
+    private static func fetchInitialPage(
+        in db: UserStore.Chat,
+        conversationID: String,
+        userID: String,
+        targets: [String],
+        position: String?,
+        limit: Int,
+    ) throws -> InitialPage {
+        let hints = [MessageItem.encryptionHintMessageId, MessageItem.disappearingMessageHintID]
+        let unread = try db.unread(conversationID: conversationID, userID: userID)
+        let mentions = try db.unreadMentions(conversationID: conversationID)
+        for anchor in targets + [unread.firstID, position].compactMap({ $0 }) {
+            if hints.contains(anchor) {
+                let rows = try db.messages(
+                    MessageItem.self,
+                    conversationID: conversationID,
+                    anchorID: nil,
+                    older: false,
+                    limit: limit,
+                    categories: [],
+                )
+                return (rows, true, rows.count < limit, position, unread, mentions)
+            }
+            if let page = try db.window(MessageItem.self, conversationID: conversationID, around: anchor, limit: limit) {
+                let focus = anchor == unread.firstID && !targets.contains(anchor) ? nil : anchor
+                return (page.0, page.1, page.2, focus, unread, mentions)
+            }
+        }
+        let rows = try db.messages(
+            MessageItem.self,
+            conversationID: conversationID,
+            anchorID: nil,
+            older: true,
+            limit: limit,
+            categories: [],
+        )
+        return (rows, rows.count < limit, true, nil, unread, mentions)
+    }
+    
+    private func applyInitialPage(
+        _ page: InitialPage,
+        restoring restoredPosition: ConversationViewController.Position?,
+        prepareBeforeReload: (() -> Void)?,
+        completion: (() -> Void)?,
+        animatedReloading: Bool,
+    ) {
+        let (rows, didLoadEarliestMessage, didLoadLatestMessage, initialMessageId, unread, mentions) = page
+        var messages = rows
+        canInsertUnreadHint = true
+        firstUnreadMessageId = unread.firstID
+        let unreadMessagesCount = unread.count
+        var unreadMentionMessageIds = mentions
         loadedMessageIds = SafeSet<String>(messages.map({ $0.messageId }))
         if messages.count > 0, highlight == nil, let firstUnreadMessageId = self.firstUnreadMessageId, let firstUnreadIndex = messages.firstIndex(where: { $0.messageId == firstUnreadMessageId }) {
             let firstUnreadMessge = messages[firstUnreadIndex]
-            let hint = MessageItem(category: MessageCategory.EXT_UNREAD.rawValue, conversationId: conversationId, createdAt: firstUnreadMessge.createdAt)
+            let hint = MessageItem(category: MessageCategory.extUnread.rawValue, conversationId: conversationId, createdAt: firstUnreadMessge.createdAt)
             messages.insert(hint, at: firstUnreadIndex)
             self.firstUnreadMessageId = nil
             canInsertUnreadHint = false
@@ -166,21 +405,21 @@ class ConversationDataSource {
         }
         var initialIndexPath: IndexPath?
         var offset: CGFloat = 0
-        let unreadMessagesCount = MessageDAO.shared.getUnreadMessagesCount(conversationId: conversationId)
-        var unreadMentionMessageIds = MessageMentionDAO.shared.unreadMessageIds(conversationId: conversationId)
         
         if let initialMessageId = initialMessageId {
             initialIndexPath = firstIndexPath(ofDates: dates, viewModels: viewModels, where: { $0.messageId == initialMessageId })
-            if let position = ConversationViewController.positions[conversationId], initialMessageId == position.messageId, highlight == nil {
+            if let restoredPosition, initialMessageId == restoredPosition.messageId {
+                offset = restoredPosition.offset
+            } else if let position = ConversationViewController.positions[conversationId], initialMessageId == position.messageId, highlight == nil {
                 offset = position.offset
             } else {
                 offset -= ConversationDateHeaderView.height
             }
-        } else if let unreadHintIndexPath = firstIndexPath(ofDates: dates, viewModels: viewModels, where: { $0.category == MessageCategory.EXT_UNREAD.rawValue }) {
+        } else if let unreadHintIndexPath = firstIndexPath(ofDates: dates, viewModels: viewModels, where: { $0.category == MessageCategory.extUnread.rawValue }) {
             if unreadHintIndexPath.section == 0,
                let precedingViewModels = viewModels[dates[0]]?.prefix(unreadHintIndexPath.row),
                !precedingViewModels.isEmpty,
-               precedingViewModels.allSatisfy({ $0.message.category == MessageCategory.EXT_ENCRYPTION.rawValue })
+               precedingViewModels.allSatisfy({ $0.message.category == MessageCategory.extEncryption.rawValue })
             {
                 initialIndexPath = IndexPath(row: 0, section: 0)
             } else {
@@ -188,7 +427,7 @@ class ConversationDataSource {
             }
             offset -= ConversationDateHeaderView.height
         }
-        Queue.main.autoSync {
+        DispatchQueue.syncOnMain {
             guard let tableView = self.tableView, !self.messageProcessingIsCancelled else {
                 return
             }
@@ -216,7 +455,7 @@ class ConversationDataSource {
             } else {
                 scrolling()
             }
-            if ConversationViewController.positions[self.conversationId] != nil {
+            if restoredPosition != nil || ConversationViewController.positions[self.conversationId] != nil {
                 var userInfo = [String: Any]()
                 if !tableView.visibleCells.contains(where: { $0 is UnreadHintMessageCell }) {
                     userInfo[Self.UserInfoKey.unreadMessageCount] = unreadMessagesCount
@@ -230,12 +469,20 @@ class ConversationDataSource {
                                                 userInfo: userInfo)
             }
             ConversationViewController.positions[self.conversationId] = nil
+            self.didLoadInitialPage = true
             if UIApplication.shared.applicationState == .active {
-                SendMessageService.shared.sendReadMessages(conversationId: self.conversationId)
+                self.markConversationRead(id: self.conversationId)
             }
-            self.didInitializedData = true
             selectTableViewRowsWithPreviousSelection()
             completion?()
+        }
+    }
+    
+    func markConversationRead(id: String) {
+        client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client] in
+            try await client.withMessaging { engine in
+                try await engine.markConversationRead(conversationID: id)
+            }
         }
     }
     
@@ -251,11 +498,11 @@ class ConversationDataSource {
                 tableView.scrollToBottom(animated: true)
             }
         } else {
-            scrollToBottomAndReload(initialMessageId: firstUnreadMessageId)
+            scrollToBottomAndReload(initialMessageId: firstUnreadMessageId, completion: nil)
         }
     }
     
-    func scrollToTopAndReload(initialMessageId: String, completion: (() -> Void)? = nil) {
+    func scrollToTopAndReload(initialMessageId: String, completion: (() -> Void)?) {
         guard !self.messageProcessingIsCancelled else {
             return
         }
@@ -263,18 +510,15 @@ class ConversationDataSource {
         didLoadLatestMessage = true
         tableView?.setContentOffset(.zero, animated: true)
         ConversationViewController.positions[conversationId] = nil
-        queue.async {
-            guard !self.messageProcessingIsCancelled else {
-                return
-            }
-            self.reload(initialMessageId: initialMessageId, animatedReloading: false)
-            DispatchQueue.main.async {
-                completion?()
-            }
-        }
+        reload(
+            initialMessageId: initialMessageId,
+            prepareBeforeReload: nil,
+            completion: completion,
+            animatedReloading: false,
+        )
     }
     
-    func scrollToBottomAndReload(initialMessageId: String? = nil, completion: (() -> Void)? = nil) {
+    func scrollToBottomAndReload(initialMessageId: String?, completion: (() -> Void)?) {
         guard !self.messageProcessingIsCancelled else {
             return
         }
@@ -282,14 +526,12 @@ class ConversationDataSource {
         didLoadLatestMessage = true
         highlight = nil
         ConversationViewController.positions[conversationId] = nil
-        queue.async {
-            guard !self.messageProcessingIsCancelled else {
-                return
-            }
-            self.reload(initialMessageId: initialMessageId, prepareBeforeReload: {
-                self.tableView?.bounds.origin.y = 0
-            }, completion: completion, animatedReloading: true)
-        }
+        reload(
+            initialMessageId: initialMessageId,
+            prepareBeforeReload: { self.tableView?.bounds.origin.y = 0 },
+            completion: completion,
+            animatedReloading: true,
+        )
     }
     
     func loadMoreAboveIfNeeded() {
@@ -300,11 +542,25 @@ class ConversationDataSource {
         let requiredCount = self.numberOfMessagesOnPaging
         let conversationId = self.conversationId
         let layoutWidth = self.layoutSize.width
-        queue.async {
-            guard !self.messageProcessingIsCancelled, let firstDate = self.dates.first, let location = self.viewModels[firstDate]?.first?.message else {
+        guard let date = dates.first, let anchor = viewModels[date]?.first?.message.messageId else {
+            isLoadingAbove = false
+            return
+        }
+        schedule { client in
+            try await client.messages.fetchItems(
+                conversationID: conversationId,
+                anchorID: anchor,
+                older: true,
+                limit: requiredCount,
+                categories: [],
+            )
+        } apply: { [self] rows in
+            guard var messages = rows else {
+                DispatchQueue.main.async {
+                    self.isLoadingAbove = false
+                }
                 return
             }
-            var messages = MessageDAO.shared.getMessages(conversationId: conversationId, aboveMessage: location, count: requiredCount)
             let didLoadEarliestMessage = messages.count < requiredCount
             self.didLoadEarliestMessage = didLoadEarliestMessage
             messages = messages.filter{ !self.loadedMessageIds.contains($0.messageId) }
@@ -377,17 +633,31 @@ class ConversationDataSource {
         let requiredCount = self.numberOfMessagesOnPaging
         let layoutWidth = self.layoutSize.width
         var didLoadLatestMessage = false
-        queue.async {
-            guard !self.messageProcessingIsCancelled, let lastDate = self.dates.last, let location = self.viewModels[lastDate]?.last?.message else {
+        guard let date = dates.last, let anchor = viewModels[date]?.last?.message.messageId else {
+            isLoadingBelow = false
+            return
+        }
+        schedule { client in
+            try await client.messages.fetchItems(
+                conversationID: conversationId,
+                anchorID: anchor,
+                older: false,
+                limit: requiredCount,
+                categories: [],
+            )
+        } apply: { [self] rows in
+            guard var messages = rows else {
+                DispatchQueue.main.async {
+                    self.isLoadingBelow = false
+                }
                 return
             }
-            var messages = MessageDAO.shared.getMessages(conversationId: conversationId, belowMessage: location, count: requiredCount)
             didLoadLatestMessage = messages.count < requiredCount
             messages = messages.filter{ !self.loadedMessageIds.contains($0.messageId) }
             self.loadedMessageIds.formUnion(messages.map({ $0.messageId }))
             if self.canInsertUnreadHint, let firstUnreadMessageId = self.firstUnreadMessageId, let index = messages.firstIndex(where: { $0.messageId == firstUnreadMessageId }) {
                 let firstUnreadMessage = messages[index]
-                let hint = MessageItem(category: MessageCategory.EXT_UNREAD.rawValue, conversationId: conversationId, createdAt: firstUnreadMessage.createdAt)
+                let hint = MessageItem(category: MessageCategory.extUnread.rawValue, conversationId: conversationId, createdAt: firstUnreadMessage.createdAt)
                 messages.insert(hint, at: index)
                 self.canInsertUnreadHint = false
             }
@@ -490,7 +760,7 @@ class ConversationDataSource {
                 return
             }
             let hints = self.conversationHintViewModels(fits: self.layoutSize.width)
-            Queue.main.autoSync {
+            DispatchQueue.syncOnMain {
                 guard let tableView = self.tableView, !self.messageProcessingIsCancelled else {
                     return
                 }
@@ -557,151 +827,125 @@ class ConversationDataSource {
 // MARK: - Callback
 extension ConversationDataSource {
     
-    @objc func conversationDidChange(_ sender: Notification) {
-        guard let change = sender.object as? ConversationChange, change.conversationId == conversationId else {
-            return
-        }
-        switch change.action {
-        case .reload:
-            highlight = nil
-            ConversationViewController.positions[conversationId] = nil
-            reload()
-        case .update(let conversation):
-            self.conversation = conversation
-            refreshExpirationPermission()
-            refreshConversationHints()
-        case .updateConversationStatus(let status):
-            self.conversation.status = status.rawValue
-        case .updateGroupIcon(let iconUrl):
-            conversation.iconUrl = iconUrl
-        case .updateMessage(let messageId):
-            updateMessage(messageId: messageId)
-        case .updateMessageStatus(let messageId, let newStatus):
-            updateMessageStatus(messageId: messageId, status: newStatus)
-        case .updateMessageMentionStatus(let messageId, let newStatus):
-            updateMessageMentionStatus(messageId: messageId, status: newStatus)
-        case .updateMediaKey(let messageId, let content, let key, let digest):
-            updateMediaKey(messageId: messageId, content: content, key: key, digest: digest)
-        case .updateMediaContent(let messageId, let message):
-            updateMediaContent(messageId: messageId, message: message)
-        case .recallMessage(let messageId):
-            updateMessage(messageId: messageId)
-        case .updateExpireIn(let expireIn, let messageId):
-            conversation.expireIn = expireIn
-            conversation.isExpirationResolved = true
-            refreshConversationHints()
-            if let messageId = messageId {
-                updateMessage(messageId: messageId)
+    private func receive(_ event: MessagingEvent) {
+        switch event {
+        case let .messageInserted(messageID, id, _) where id == conversationId:
+            schedule { client in
+                try await client.messages.fetchItem(id: messageID)
+            } apply: { [weak self] item in
+                if let message = item ?? nil {
+                    self?.insert(message)
+                }
             }
-        case .updateConversation(let response):
-            refreshExpirationPermission()
-            if let status = ConversationDAO.shared.getConversationStatus(conversationId: conversationId) {
-                conversation.expireIn = response.expireIn
-                conversation.status = status
-                conversation.isExpirationResolved = status == ConversationStatus.SUCCESS.rawValue
-                refreshConversationHints()
+        case let .messageRedecrypted(messageID, id, _) where id == conversationId:
+            updateMessage(messageId: messageID)
+        case let .messageRecalled(messageID, id, _) where id == conversationId:
+            schedule { [weak self] client in
+                let quotingIDs = await MainActor.run { [weak self] in
+                    guard let self else {
+                        return [String]()
+                    }
+                    return self.dates.flatMap { date in
+                        (self.viewModels[date] ?? [])
+                            .map(\.message)
+                            .filter { $0.quoteMessageId == messageID }
+                            .map(\.messageId)
+                    }
+                }
+                let ids = [messageID] + quotingIDs
+                return try await client.readChat { db in
+                    try ids.compactMap { try db.message(MessageItem.self, id: $0) }
+                }
+            } apply: { [self] items in
+                guard let messages = items, !messages.isEmpty else {
+                    return
+                }
+                DispatchQueue.main.sync {
+                    guard let tableView = self.tableView, !self.messageProcessingIsCancelled else {
+                        return
+                    }
+                    var didUpdate = false
+                    for message in messages {
+                        guard let indexPath = self.indexPath(where: { $0.messageId == message.messageId }) else {
+                            continue
+                        }
+                        let date = DateFormatter.yyyymmdd.string(from: message.createdAt.toUTCDate())
+                        if let style = self.viewModels[date]?[indexPath.row].style {
+                            let viewModel = self.factory.viewModel(withMessage: message, style: style, fits: self.layoutSize.width)
+                            self.viewModels[date]?[indexPath.row] = viewModel
+                            didUpdate = true
+                        }
+                    }
+                    if didUpdate {
+                        tableView.reloadData()
+                        self.selectTableViewRowsWithPreviousSelection()
+                    }
+                }
             }
-        case .startedUpdateConversation:
+        case let .messageStatusUpdated(id, status):
+            updateMessageStatus(messageId: id, status: status)
+        case let .mentionsMarkedRead(ids):
+            for id in ids {
+                updateMessageMentionStatus(messageId: id, status: .mentionRead)
+            }
+        case let .messageMediaStatusUpdated(id, conversation, status, _) where conversation == conversationId:
+            updateMessageMediaStatus(messageId: id, mediaStatus: status)
+            if status == .done {
+                updateMessage(messageId: id)
+            }
+        case let .messagesPinned(id, ids, _) where id == conversationId,
+             let .messagesUnpinned(id, ids) where id == conversationId:
+            for id in ids where id != pendingPinningUpdateMessageId {
+                updateMessage(messageId: id)
+            }
+        case let .inscriptionSynced(_, messageID?, _):
+            updateMessage(messageId: messageID)
+        case let .groupParticipantsChanged(id) where id == conversationId:
+            refreshExpirationPermission()
+        case let .conversationStatusChanged(id, status) where id == conversationId:
+            conversation.status = status.rawValue
+        default:
             break
         }
     }
     
-    @objc func participantDidChange(_ notification: Notification) {
-        guard category == .group,
-              let conversationID = notification.userInfo?[ParticipantDAO.UserInfoKey.conversationId] as? String,
-              conversationID == conversationId
-        else {
-            return
-        }
+    func update(conversation: ConversationItem) {
+        self.conversation = conversation
         refreshExpirationPermission()
+        refreshConversationHints()
     }
     
-    @objc func messageDaoDidInsertMessage(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[MessageDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard conversationId == self.conversationId else {
-            return
-        }
-        guard let message = notification.userInfo?[MessageDAO.UserInfoKey.message] as? MessageItem else {
-            return
-        }
-        if message.category == MessageCategory.SYSTEM_CONVERSATION.rawValue,
-           message.actionName == SystemConversationAction.EXPIRE.rawValue
+    private func insert(_ message: MessageItem) {
+        if message.category == MessageCategory.systemConversation.rawValue,
+           message.actionName == SystemConversationAction.expire.rawValue
         {
             refreshConversationHints()
         }
         guard !loadedMessageIds.contains(message.messageId) else {
             return
         }
-        let messageIsSentByMe = message.userId == me.userID
-        if !messageIsSentByMe && message.status == MessageStatus.DELIVERED.rawValue {
-            Queue.main.autoSync {
+        let messageIsSentByMe = message.userId == client.userID
+        if !messageIsSentByMe && message.status == MessageStatus.delivered.rawValue {
+            DispatchQueue.syncOnMain {
                 guard UIApplication.shared.applicationState == .active else {
                     return
                 }
-                SendMessageService.shared.sendReadMessages(conversationId: message.conversationId)
+                self.markConversationRead(id: message.conversationId)
             }
         }
-        if !didLoadLatestMessage {
-            if messageIsSentByMe {
-                queue.async {
-                    guard !self.messageProcessingIsCancelled else {
-                        return
-                    }
-                    DispatchQueue.main.sync {
-                        self.scrollToBottomAndReload()
-                    }
-                }
-            } else {
-                postNewMessageOutOfBoundsNotification(message: message)
+        if didLoadLatestMessage {
+            addMessageAndDisplay(message: message)
+        } else if messageIsSentByMe {
+            DispatchQueue.main.sync {
+                self.scrollToBottomAndReload(initialMessageId: nil, completion: nil)
             }
         } else {
-            queue.async {
-                guard !self.messageProcessingIsCancelled else {
-                    return
-                }
-                self.addMessageAndDisplay(message: message)
-            }
+            postNewMessageOutOfBoundsNotification(message: message)
         }
     }
     
-    @objc func messageDaoDidRedecryptMessage(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[MessageDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard conversationId == self.conversationId else {
-            return
-        }
-        guard let message = notification.userInfo?[MessageDAO.UserInfoKey.message] as? MessageItem else {
-            return
-        }
-        updateMessage(messageId: message.messageId)
-    }
-    
-    @objc private func updateMediaProgress(_ notification: Notification) {
+    private func updateMessageMediaStatus(messageId: String, mediaStatus: MediaStatus) {
         guard
-            let userInfo = notification.userInfo,
-            let conversationId = userInfo[AttachmentLoadingJob.UserInfoKey.conversationId] as? String,
-            let messageId = userInfo[AttachmentLoadingJob.UserInfoKey.messageId] as? String,
-            let progress = userInfo[AttachmentLoadingJob.UserInfoKey.progress] as? Double,
-            conversationId == self.conversationId,
-            let indexPath = indexPath(where: { $0.messageId == messageId }),
-            let viewModel = viewModel(for: indexPath) as? MessageViewModel & AttachmentLoadingViewModel
-        else {
-            return
-        }
-        viewModel.progress = progress
-        if let cell = tableView?.cellForRow(at: indexPath) as? AttachmentLoadingMessageCell {
-            cell.updateProgress()
-        }
-    }
-    
-    @objc private func updateMessageMediaStatus(_ notification: Notification) {
-        guard
-            let userInfo = notification.userInfo,
-            let messageId = userInfo[MessageDAO.UserInfoKey.messageId] as? String,
-            let mediaStatus = userInfo[MessageDAO.UserInfoKey.mediaStatus] as? MediaStatus,
             let indexPath = indexPath(where: { $0.messageId == messageId })
         else {
             return
@@ -723,21 +967,6 @@ extension ConversationDataSource {
         }
     }
     
-    @objc private func updateMessagePinning(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[PinMessageDAO.UserInfoKey.conversationId] as? String, conversationId == self.conversationId else {
-            return
-        }
-        if let id = notification.userInfo?[PinMessageDAO.UserInfoKey.referencedMessageId] as? String {
-            if id == pendingPinningUpdateMessageId {
-                // This id is request to be updated later, do nothing here and wait for the func of performPendingMessagePinningUpdate
-            } else {
-                updateMessage(messageId: id)
-            }
-        } else if let ids = notification.userInfo?[PinMessageDAO.UserInfoKey.referencedMessageIds] as? [String] {
-            ids.forEach(updateMessage(messageId:))
-        }
-    }
-    
     private func updateMessageStatus(messageId: String, status: MessageStatus) {
         guard let indexPath = indexPath(where: { $0.messageId == messageId }), let viewModel = viewModel(for: indexPath) as? DetailInfoMessageViewModel else {
             return
@@ -755,58 +984,24 @@ extension ConversationDataSource {
         guard let message = viewModel(for: indexPath)?.message else {
             return
         }
-        message.hasMentionRead = status == .MENTION_READ
-    }
-    
-    private func updateMediaKey(messageId: String, content: String, key: Data?, digest: Data?) {
-        guard let indexPath = indexPath(where: { $0.messageId == messageId }), let viewModel = viewModel(for: indexPath) else {
-            return
-        }
-        viewModel.updateKey(content: content,
-                         key: key,
-                         digest: digest)
-    }
-    
-    private func updateMediaContent(messageId: String, message: Message) {
-        queue.async {
-            // Dispatch view model's processing synchornously inside processing queue
-            // to prevent the "missing view model" problem
-            DispatchQueue.main.sync {
-                guard
-                    !self.messageProcessingIsCancelled,
-                    let indexPath = self.indexPath(where: { $0.messageId == messageId }),
-                    let viewModel = self.viewModel(for: indexPath) as? PhotoRepresentableMessageViewModel
-                else {
-                    return
-                }
-                viewModel.update(mediaUrl: message.mediaUrl,
-                                 mediaSize: message.mediaSize,
-                                 mediaDuration: message.mediaDuration)
-                if let cell = self.tableView?.cellForRow(at: indexPath) as? PhotoRepresentableMessageCell {
-                    cell.reloadMedia(viewModel: viewModel)
-                }
-            }
-        }
+        message.hasMentionRead = status == .mentionRead
     }
     
     private func updateMessage(messageId: String) {
-        queue.async {
-            guard !self.messageProcessingIsCancelled else {
-                return
-            }
-            guard let indexPath = self.indexPath(where: { $0.messageId == messageId }) else {
-                return
-            }
-            guard let message = MessageDAO.shared.getFullMessage(messageId: messageId) else {
+        schedule { client in
+            try await client.messages.fetchItem(id: messageId)
+        } apply: { [self] item in
+            guard let message = item ?? nil,
+                  let indexPath = self.indexPath(where: { $0.messageId == messageId }) else {
                 return
             }
             
-            if message.status == MessageStatus.DELIVERED.rawValue && message.userId != myUserId {
-                Queue.main.autoSync {
+            if message.status == MessageStatus.delivered.rawValue && message.userId != self.client.userID {
+                DispatchQueue.syncOnMain {
                     guard UIApplication.shared.applicationState == .active else {
                         return
                     }
-                    SendMessageService.shared.sendReadMessages(conversationId: message.conversationId)
+                    self.markConversationRead(id: message.conversationId)
                 }
             }
             
@@ -831,7 +1026,7 @@ extension ConversationDataSource {
 extension ConversationDataSource: MessageViewModelFactoryDelegate {
     
     func messageViewModelFactory(_ factory: MessageViewModelFactory, showUsernameForMessageIfNeeded message: MessageItem) -> Bool {
-        message.isRepresentativeMessage(conversation: conversation)
+        message.userId != client.userID && (category == .group || conversation.ownerId != message.userId)
     }
     
     func messageViewModelFactory(_ factory: MessageViewModelFactory, isMessageForwardedByBot message: MessageItem) -> Bool {
@@ -855,16 +1050,48 @@ extension ConversationDataSource: MessageViewModelFactoryDelegate {
 // MARK: - Private works
 extension ConversationDataSource {
     
+    // Serialize reads and enqueue the results in the same order as the engine events.
+    // Release the database snapshot before doing layout or waiting for UIKit.
+    private func schedule<T>(
+        _ read: @escaping (MixinClient) async throws -> T,
+        apply: @escaping (T?) -> Void,
+    ) {
+        pendingRead = Task { [weak self, pendingRead, client] in
+            await pendingRead?.value
+            guard !Task.isCancelled else {
+                return
+            }
+            let result: T?
+            do {
+                result = try await read(client)
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.error(category: "Conversation", message: "\(error)")
+                }
+                result = nil
+            }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.messageProcessingIsCancelled else {
+                    return
+                }
+                apply(result)
+            }
+            self?.queue.async(execute: work)
+        }
+    }
+    
     private func refreshExpirationPermission() {
         guard category == .group else {
             return
         }
-        queue.async { [weak self] in
-            guard let self, !self.messageProcessingIsCancelled else {
+        let id = conversationId
+        schedule { client in
+            try await client.participants.isAdmin(conversationID: id, userID: client.userID)
+        } apply: { [weak self] result in
+            guard let self, let canEdit = result else {
                 return
             }
-            let canEdit = ParticipantDAO.shared.isAdmin(conversationId: self.conversationId, userId: myUserId)
-            Queue.main.autoSync {
+            DispatchQueue.syncOnMain {
                 guard !self.messageProcessingIsCancelled, self.canEditExpiration != canEdit else {
                     return
                 }
@@ -891,7 +1118,7 @@ extension ConversationDataSource {
         var hints: [MessageViewModel] = []
         if category == .group || !(ownerUser?.isBot ?? conversation.ownerIsBot) {
             let message = MessageItem.encryptionHintMessage(conversationId: conversationId)
-            hints.append(EncryptionHintViewModel(message: message))
+            hints.append(EncryptionHintViewModel(message: message, fonts: factory.messageFonts.current))
         }
         if conversation.isExpirationResolved {
             let message = MessageItem.disappearingMessageHint(
@@ -899,7 +1126,9 @@ extension ConversationDataSource {
                 expireIn: conversation.expireIn,
             )
             hints.append(ExpirationDurationMessageViewModel(
+                userID: client.userID,
                 message: message,
+                fonts: factory.messageFonts.current,
                 kind: .conversationHint(isGroup: category == .group),
                 canEditExpiration: canEditExpiration,
             ))
@@ -948,7 +1177,7 @@ extension ConversationDataSource {
     private func isMessageForwardedByBot(_ message: MessageItem) -> Bool {
         if let ownerUser = ownerUser {
             return ownerUser.isBot
-                && message.userId != me.userID
+                && message.userId != client.userID
                 && message.userId != ownerUser.userId
         } else {
             return false
@@ -956,7 +1185,7 @@ extension ConversationDataSource {
     }
     
     private func addMessageAndDisplay(message: MessageItem) {
-        let messageIsSentByMe = message.userId == me.userID
+        let messageIsSentByMe = message.userId == client.userID
         let date = DateFormatter.yyyymmdd.string(from: message.createdAt.toUTCDate())
         let shouldRemoveAllHighlights = messageIsSentByMe && highlight != nil
         if shouldRemoveAllHighlights {
@@ -975,7 +1204,7 @@ extension ConversationDataSource {
             }
             guard self.didLoadLatestMessage else {
                 if messageIsSentByMe {
-                    self.scrollToBottomAndReload()
+                    self.scrollToBottomAndReload(initialMessageId: nil, completion: nil)
                 } else {
                     self.postNewMessageOutOfBoundsNotification(message: message)
                 }
@@ -1035,7 +1264,7 @@ extension ConversationDataSource {
                 && !tableView.isDecelerating
                 && isLastCell
                 && (lastMessageIsVisibleBeforeInsertion || messageIsSentByMe)
-                && !(message.category == MessageCategory.MESSAGE_PIN.rawValue && messageIsSentByMe)
+                && !(message.category == MessageCategory.messagePin.rawValue && messageIsSentByMe)
             if shouldScrollToNewMessage {
                 if tableView.tableFooterView == nil {
                     tableView.scrollToRow(at: indexPath, at: .bottom, animated: true)
@@ -1051,7 +1280,7 @@ extension ConversationDataSource {
     
     func postNewMessageOutOfBoundsNotification(message: MessageItem) {
         var userInfo: [String: Any] = [UserInfoKey.unreadMessageCount: 1]
-        if message.category != MessageCategory.MESSAGE_PIN.rawValue, message.mentions?[myIdentityNumber] != nil {
+        if message.category != MessageCategory.messagePin.rawValue, message.mentions?[client.identityNumber] != nil {
             userInfo[UserInfoKey.mentionedMessageIds] = [message.messageId]
         }
         DispatchQueue.main.async {
@@ -1087,24 +1316,25 @@ extension MessageItem {
         let message = MessageItem(messageId: encryptionHintMessageId,
                                   conversationId: conversationId,
                                   userId: "",
-                                  category: MessageCategory.EXT_ENCRYPTION.rawValue,
+                                  category: MessageCategory.extEncryption.rawValue,
                                   content: R.string.localizable.message_e2ee(),
-                                  status: MessageStatus.READ.rawValue,
+                                  status: MessageStatus.read.rawValue,
                                   createdAt: "")
         return message
     }
     
     static func disappearingMessageHint(conversationID: String, expireIn: Int64) -> MessageItem {
-        return MessageItem(
+        let message = MessageItem(
             messageId: disappearingMessageHintID,
             conversationId: conversationID,
             userId: "",
-            category: MessageCategory.EXT_ENCRYPTION.rawValue,
+            category: MessageCategory.extEncryption.rawValue,
             content: "",
-            status: MessageStatus.READ.rawValue,
+            status: MessageStatus.read.rawValue,
             createdAt: "",
-            expireIn: expireIn,
         )
+        message.expireIn = expireIn
+        return message
     }
     
 }

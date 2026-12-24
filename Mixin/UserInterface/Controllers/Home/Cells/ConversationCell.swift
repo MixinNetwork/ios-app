@@ -1,6 +1,7 @@
+import MessagingEngine
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 class ConversationCell: ModernSelectedBackgroundCell {
     
@@ -29,8 +30,8 @@ class ConversationCell: ModernSelectedBackgroundCell {
         setContentLabelFontItalic(false)
     }
     
-    func render(item: ConversationItem) {
-        if item.category == ConversationCategory.CONTACT.rawValue {
+    func render(item: ConversationItem, currentUserID: String) {
+        if item.category == ConversationCategory.contact.rawValue {
             avatarView.setImage(with: item.ownerAvatarUrl, userId: item.ownerId, name: item.ownerFullName)
             let badgeImage = UserBadgeIcon.smallImage(
                 membership: item.ownerMembership,
@@ -52,18 +53,18 @@ class ConversationCell: ModernSelectedBackgroundCell {
             timeLabel.text = item.createdAt.toUTCDate().timeAgo()
         }
         
-        if item.messageStatus == MessageStatus.FAILED.rawValue {
+        if item.messageStatus == MessageStatus.failed.rawValue {
             messageStatusImageView.isHidden = false
             messageStatusImageView.image = R.image.ic_status_sending()
             messageTypeImageView.isHidden = true
             contentLabel.text = R.string.localizable.chat_decryption_failed_hint(item.senderFullName)
-        } else if item.messageStatus == MessageStatus.UNKNOWN.rawValue {
+        } else if item.messageStatus == MessageStatus.unknown.rawValue {
             messageStatusImageView.isHidden = true
             messageTypeImageView.isHidden = true
             contentLabel.text = R.string.localizable.message_not_support()
         } else {
-            showMessageIndicate(conversation: item)
-            let senderIsMe = item.senderId == myUserId
+            showMessageIndicate(conversation: item, currentUserID: currentUserID)
+            let senderIsMe = item.senderId == currentUserID
             let senderName = senderIsMe ? R.string.localizable.you() : item.senderFullName
             
             let category = item.contentType
@@ -133,38 +134,39 @@ class ConversationCell: ModernSelectedBackgroundCell {
                 contentLabel.text = R.string.localizable.content_voice()
             } else if ["SYSTEM_ACCOUNT_SNAPSHOT", "SYSTEM_SAFE_SNAPSHOT"].contains(category) {
                 contentLabel.text = R.string.localizable.content_transfer()
-            } else if category == MessageCategory.SYSTEM_SAFE_INSCRIPTION.rawValue {
+            } else if category == MessageCategory.systemSafeInscription.rawValue {
                 contentLabel.text = R.string.localizable.content_collectible()
-            } else if category == MessageCategory.APP_BUTTON_GROUP.rawValue {
+            } else if category == MessageCategory.appButtonGroup.rawValue {
                 contentLabel.text = (item.appButtons?.map({ (appButton) -> String in
                     return "[\(appButton.label)]"
                 }) ?? []).joined()
-            } else if category == MessageCategory.APP_CARD.rawValue, let appCard = item.appCard {
+            } else if category == MessageCategory.appCard.rawValue, let appCard = item.appCard {
                 contentLabel.text = "[\(appCard.digest)]"
-            } else if category == MessageCategory.MESSAGE_RECALL.rawValue {
+            } else if category == MessageCategory.messageRecall.rawValue {
                 setContentLabelFontItalic(true)
-                contentLabel.text = RecalledMessage.description(item: item)
-            } else if category == MessageCategory.MESSAGE_PIN.rawValue {
-                contentLabel.text = TransferPinAction.pinMessage(item: item)
-            } else if category == MessageCategory.KRAKEN_PUBLISH.rawValue {
+                contentLabel.text = RecalledMessage.description(item: item, currentUserID: currentUserID)
+            } else if category == MessageCategory.messagePin.rawValue {
+                contentLabel.text = TransferPinAction.pinMessage(item: item, currentUserID: currentUserID)
+            } else if category == MessageCategory.krakenPublish.rawValue {
                 contentLabel.text = R.string.localizable.started_group_call(senderName)
-            } else if category == MessageCategory.KRAKEN_CANCEL.rawValue {
+            } else if category == MessageCategory.krakenCancel.rawValue {
                 if senderIsMe {
                     contentLabel.text = R.string.localizable.chat_group_call_self_did_not_answer()
                 } else {
                     contentLabel.text = R.string.localizable.chat_group_call_did_not_answer(senderName)
                 }
-            } else if category == MessageCategory.KRAKEN_DECLINE.rawValue {
+            } else if category == MessageCategory.krakenDecline.rawValue {
                 contentLabel.text = R.string.localizable.chat_group_call_decline(senderName)
-            } else if category == MessageCategory.KRAKEN_INVITE.rawValue {
+            } else if category == MessageCategory.krakenInvite.rawValue {
                 contentLabel.text = R.string.localizable.chat_group_call_invite(senderName)
-            } else if category == MessageCategory.KRAKEN_END.rawValue {
+            } else if category == MessageCategory.krakenEnd.rawValue {
                 contentLabel.text = R.string.localizable.content_group_call_ended()
             } else if category.hasSuffix("_TRANSCRIPT") {
                 contentLabel.text = R.string.localizable.content_transcript()
             } else {
                 if item.contentType.hasPrefix("SYSTEM_") {
                     contentLabel.text = SystemConversationAction.getSystemMessage(
+                        currentUserID: currentUserID,
                         actionName: item.actionName,
                         userId: item.senderId,
                         userFullName: item.senderFullName,
@@ -209,22 +211,22 @@ class ConversationCell: ModernSelectedBackgroundCell {
         }
         mentionLabel.isHidden = !hasUnreadMention
     }
-
-    private func showMessageIndicate(conversation: ConversationItem) {
+    
+    private func showMessageIndicate(conversation: ConversationItem, currentUserID: String) {
         let hideStatus = ["WEBRTC_", "KRAKEN_"].contains(where: conversation.contentType.hasPrefix(_:))
-            || conversation.contentType == MessageCategory.MESSAGE_RECALL.rawValue
+            || conversation.contentType == MessageCategory.messageRecall.rawValue
         if hideStatus {
             messageStatusImageView.isHidden = true
-        } else if conversation.senderId == myUserId, !conversation.contentType.hasPrefix("SYSTEM_") {
+        } else if conversation.senderId == currentUserID, !conversation.contentType.hasPrefix("SYSTEM_") {
             messageStatusImageView.isHidden = false
             switch conversation.messageStatus {
-            case MessageStatus.SENDING.rawValue:
+            case MessageStatus.sending.rawValue:
                 messageStatusImageView.image = R.image.ic_status_sending()
-            case MessageStatus.SENT.rawValue:
+            case MessageStatus.sent.rawValue:
                 messageStatusImageView.image = R.image.ic_status_sent()
-            case MessageStatus.DELIVERED.rawValue:
+            case MessageStatus.delivered.rawValue:
                 messageStatusImageView.image = R.image.ic_status_delivered()
-            case MessageStatus.READ.rawValue:
+            case MessageStatus.read.rawValue:
                 messageStatusImageView.image = R.image.ic_status_read()
             default:
                 messageStatusImageView.isHidden = true

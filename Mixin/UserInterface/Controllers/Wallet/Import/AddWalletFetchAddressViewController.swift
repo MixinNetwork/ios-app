@@ -1,6 +1,6 @@
 import UIKit
+import MixinClient
 import CryptoKit
-import MixinServices
 
 final class AddWalletFetchAddressViewController: IntroductionViewController {
     
@@ -9,6 +9,8 @@ final class AddWalletFetchAddressViewController: IntroductionViewController {
         case breaksOnImportedWalletFound((_ walletID: String) -> Void)
     }
     
+    let session: SignedInSession
+    
     private let mnemonics: BIP39Mnemonics
     private let encryptedMnemonics: EncryptedBIP39Mnemonics
     private let behavior: Behavior
@@ -16,10 +18,12 @@ final class AddWalletFetchAddressViewController: IntroductionViewController {
     private let searchWalletDerivationsCount: UInt32 = 10
     
     init(
+        session: SignedInSession,
         mnemonics: BIP39Mnemonics,
         encryptedMnemonics: EncryptedBIP39Mnemonics,
         behavior: Behavior,
     ) {
+        self.session = session
         self.mnemonics = mnemonics
         self.encryptedMnemonics = encryptedMnemonics
         self.behavior = behavior
@@ -84,7 +88,7 @@ final class AddWalletFetchAddressViewController: IntroductionViewController {
     private func fetchAddresses(mnemonics: BIP39Mnemonics) {
         showLoading()
         let lastPathIndex: UInt32 = searchWalletDerivationsCount - 1
-        DispatchQueue.global().async { [weak self, behavior, encryptedMnemonics] in
+        Task.detached { [session, weak self, behavior, encryptedMnemonics] in
             let wallets: [BIP39Mnemonics.DerivedWallet]
             do {
                 wallets = try mnemonics.deriveWallets(indices: 0...lastPathIndex)
@@ -102,80 +106,81 @@ final class AddWalletFetchAddressViewController: IntroductionViewController {
                     wallet.solana.address,
                 ]
             }
-            switch behavior {
-            case .alwaysNavigateToSelector:
-                break
-            case .breaksOnImportedWalletFound(let callback):
-                if let id = Web3AddressDAO.shared.firstWalletID(matching: addresses) {
-                    DispatchQueue.main.async {
-                        callback(id)
-                    }
-                    return
-                }
-            }
-            let firstNameIndex = SequentialWalletNameGenerator.nextNameIndex(category: .common)
-            let walletNames = Web3WalletDAO.shared.walletNames()
-            RouteAPI.assets(searchAddresses: addresses, queue: .global()) { result in
-                switch result {
-                case let .success(assets):
-                    let tokens = assets.reduce(into: [:]) { result, addressAssets in
-                        result[addressAssets.address] = addressAssets.assets
-                    }
-                    var candidates: [WalletCandidate] = wallets.compactMap { wallet in
-                        let bitcoinTokens = tokens[wallet.bitcoin.address] ?? []
-                        let pearlTokens = tokens[wallet.pearl.address] ?? []
-                        let evmTokens = tokens[wallet.evm.address] ?? []
-                        let solanaTokens = tokens[wallet.solana.address] ?? []
-                        let allTokens = bitcoinTokens + pearlTokens + evmTokens + solanaTokens
-                        
-                        let name = walletNames[wallet.bitcoin.address]
-                        ?? walletNames[wallet.pearl.address]
-                        ?? walletNames[wallet.evm.address]
-                        ?? walletNames[wallet.solana.address]
-                        
-                        if allTokens.isEmpty && name == nil {
-                            return nil
-                        } else {
-                            return WalletCandidate(
-                                bitcoinWallet: wallet.bitcoin,
-                                pearlWallet: wallet.pearl,
-                                evmWallet: wallet.evm,
-                                solanaWallet: wallet.solana,
-                                tokens: allTokens,
-                                importedAsName: name
-                            )
+            do {
+                switch behavior {
+                case .alwaysNavigateToSelector:
+                    break
+                case .breaksOnImportedWalletFound(let callback):
+                    if let id = try await session.web3Store.addresses.firstWalletID(matching: addresses) {
+                        DispatchQueue.main.async {
+                            callback(id)
                         }
+                        return
                     }
-                    if candidates.isEmpty {
-                        let wallet = wallets[0]
-                        let name = walletNames[wallet.bitcoin.address]
-                        ?? walletNames[wallet.pearl.address]
-                        ?? walletNames[wallet.evm.address]
-                        ?? walletNames[wallet.solana.address]
-                        candidates = [
-                            .empty(
-                                bitcoinWallet: wallet.bitcoin,
-                                pearlWallet: wallet.pearl,
-                                evmWallet: wallet.evm,
-                                solanaWallet: wallet.solana,
-                                importedAsName: name
-                            )
-                        ]
-                    }
-                    DispatchQueue.main.async {
-                        let selector = AddWalletSelectorViewController(
-                            mnemonics: mnemonics,
-                            encryptedMnemonics: encryptedMnemonics,
-                            candidates: candidates,
-                            lastPathIndex: lastPathIndex,
-                            firstNameIndex: firstNameIndex
+                }
+                let firstNameIndex = try await SequentialWalletNameGenerator.nextNameIndex(store: session.web3Store, category: .common)
+                let walletNames = try await session.web3Store.wallets.walletNames()
+                let assets = try await session.route.web3.assets(searchAddresses: addresses)
+                let tokens = assets.reduce(into: [:]) { result, addressAssets in
+                    result[addressAssets.address] = addressAssets.assets
+                }
+                var candidates: [WalletCandidate] = wallets.compactMap { wallet in
+                    let bitcoinTokens = tokens[wallet.bitcoin.address] ?? []
+                    let pearlTokens = tokens[wallet.pearl.address] ?? []
+                    let evmTokens = tokens[wallet.evm.address] ?? []
+                    let solanaTokens = tokens[wallet.solana.address] ?? []
+                    let allTokens = bitcoinTokens + pearlTokens + evmTokens + solanaTokens
+                    
+                    let name = walletNames[wallet.bitcoin.address]
+                    ?? walletNames[wallet.pearl.address]
+                    ?? walletNames[wallet.evm.address]
+                    ?? walletNames[wallet.solana.address]
+                    
+                    if allTokens.isEmpty && name == nil {
+                        return nil
+                    } else {
+                        return WalletCandidate(
+                            currency: session.client.fiatCurrency,
+                            bitcoinWallet: wallet.bitcoin,
+                            pearlWallet: wallet.pearl,
+                            evmWallet: wallet.evm,
+                            solanaWallet: wallet.solana,
+                            tokens: allTokens,
+                            importedAsName: name
                         )
-                        self?.navigationController?.pushViewController(replacingCurrent: selector, animated: true)
                     }
-                case let .failure(error):
-                    DispatchQueue.main.async {
-                        self?.showError(error.localizedDescription)
-                    }
+                }
+                if candidates.isEmpty {
+                    let wallet = wallets[0]
+                    let name = walletNames[wallet.bitcoin.address]
+                    ?? walletNames[wallet.pearl.address]
+                    ?? walletNames[wallet.evm.address]
+                    ?? walletNames[wallet.solana.address]
+                    candidates = [
+                        .empty(
+                            currency: session.client.fiatCurrency,
+                            bitcoinWallet: wallet.bitcoin,
+                            pearlWallet: wallet.pearl,
+                            evmWallet: wallet.evm,
+                            solanaWallet: wallet.solana,
+                            importedAsName: name
+                        )
+                    ]
+                }
+                await MainActor.run { [weak self, candidates] in
+                    let selector = AddWalletSelectorViewController(
+                        session: session,
+                        mnemonics: mnemonics,
+                        encryptedMnemonics: encryptedMnemonics,
+                        candidates: candidates,
+                        lastPathIndex: lastPathIndex,
+                        firstNameIndex: firstNameIndex
+                    )
+                    self?.navigationController?.pushViewController(replacingCurrent: selector, animated: true)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.showError(error.localizedDescription)
                 }
             }
         }

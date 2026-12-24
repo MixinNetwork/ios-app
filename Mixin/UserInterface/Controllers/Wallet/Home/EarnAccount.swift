@@ -9,14 +9,15 @@ struct EarnAccount {
     let iconURLs: [URL]
     let maxAPY: String?
     
-    init(products: [EarnProduct]) {
-        assert(!Thread.isMainThread)
+    init(client: MixinClient, products: [EarnProduct]) async throws {
+        let tokens = try await client.tokens(with: products.map(\.assetID))
+        let prices = Dictionary(uniqueKeysWithValues: tokens.map { ($0.assetID, $0.decimalUSDPrice) })
         var usdBalance: Decimal = 0
         var assetIDs: Set<String> = []
         var urls: [URL] = []
         var maxAPY: Decimal?
         for product in products {
-            if let price = TokenDAO.shared.usdPrice(assetID: product.assetID) {
+            if let price = prices[product.assetID] {
                 var balance: Decimal = 0
                 if let principal = Decimal(string: product.account.totalPrincipal, locale: .enUSPOSIX) {
                     balance += principal

@@ -1,8 +1,10 @@
+import MixinClient
+import MessagingEngine
 import UIKit
-import MixinServices
 
+@MainActor
 final class GalleryItemModelController: NSObject {
-
+    
     enum Direction {
         case forward
         case backward
@@ -19,9 +21,10 @@ final class GalleryItemModelController: NSObject {
     }
     
     private let fetchItemsCount = 20
-    private let queue = DispatchQueue(label: "one.mixin.ios.gallery")
+    let client: MixinClient
     private let pageSize = UIScreen.main.bounds.size
     
+    private var eventTask: Task<Void, Never>?
     private var items = [GalleryItem]()
     private var reusableImageViewControllers = Set<GalleryImageItemViewController>()
     private var reusableVideoViewControllers = Set<GalleryVideoItemViewController>()
@@ -30,16 +33,21 @@ final class GalleryItemModelController: NSObject {
     private var isLoadingBefore = false
     private var isLoadingAfter = false
     
-    override init() {
+    init(client: MixinClient) {
+        self.client = client
         super.init()
-        NotificationCenter.default.addObserver(self, selector: #selector(conversationDidChange(_:)), name: MixinServices.conversationDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateDownloadProgress(_:)), name: AttachmentLoadingJob.progressNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateMessageMediaStatus(_:)), name: MessageDAO.messageMediaStatusDidUpdateNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateTranscriptMessageMediaStatus(_:)), name: TranscriptMessageDAO.mediaStatusDidUpdateNotification, object: nil)
+        eventTask = Task { @MainActor [weak self, client] in
+            for await event in await client.events() {
+                guard !Task.isCancelled else {
+                    return
+                }
+                self?.conversationDidChange(event)
+            }
+        }
     }
     
     deinit {
-        NotificationCenter.default.removeObserver(self)
+        eventTask?.cancel()
     }
     
     func dequeueReusableViewController(with items: [GalleryItem], index: Int) -> GalleryItemViewController {
@@ -61,7 +69,7 @@ final class GalleryItemModelController: NSObject {
             if let vc = reusableImageViewControllers.first(where: { $0.isReusable }) {
                 viewController = vc
             } else {
-                let vc = GalleryImageItemViewController()
+                let vc = GalleryImageItemViewController(client: client)
                 reusableImageViewControllers.insert(vc)
                 viewController = vc
             }
@@ -69,7 +77,7 @@ final class GalleryItemModelController: NSObject {
             if let vc = reusableVideoViewControllers.first(where: { $0.isReusable }) {
                 viewController = vc
             } else {
-                let vc = GalleryVideoItemViewController()
+                let vc = GalleryVideoItemViewController(client: client)
                 reusableVideoViewControllers.insert(vc)
                 viewController = vc
             }
@@ -82,86 +90,19 @@ final class GalleryItemModelController: NSObject {
         return viewController
     }
     
-    @objc func conversationDidChange(_ notification: Notification) {
-        guard let change = notification.object as? ConversationChange, change.conversationId == conversationId else {
-            return
-        }
-        switch change.action {
-        case .updateMessage(let messageId):
-            updateMessage(messageId: messageId)
-        case .recallMessage(let messageId):
-            removeItem(messageId: messageId)
+    private func conversationDidChange(_ event: MessagingEvent) {
+        switch event {
+        case let .messageMediaStatusUpdated(id, _, _, _):
+            updateMessage(messageId: id, transcriptID: nil)
+        case let .transcriptMediaStatusUpdated(transcriptID, id, _, _):
+            updateMessage(messageId: id, transcriptID: transcriptID)
+        case let .messageRecalled(id, _, _):
+            removeItem(messageId: id)
+        case let .messagesExpired(_, ids),
+             let .messagesDeleted(_, ids):
+            ids.forEach { removeItem(messageId: $0) }
         default:
             break
-        }
-    }
-    
-    @objc private func updateDownloadProgress(_ notification: Notification) {
-        guard
-            let userInfo = notification.userInfo,
-            let messageId = userInfo[AttachmentLoadingJob.UserInfoKey.messageId] as? String,
-            let progress = userInfo[AttachmentLoadingJob.UserInfoKey.progress] as? Double,
-            let vc = reusableViewController(of: messageId)
-        else {
-            return
-        }
-        vc.operationButton.style = .busy(progress: progress)
-    }
-    
-    @objc private func updateTranscriptMessageMediaStatus(_ notification: Notification) {
-        guard
-            let userInfo = notification.userInfo,
-            let transcriptId = userInfo[TranscriptMessageDAO.UserInfoKey.transcriptId] as? String,
-            let messageId = userInfo[TranscriptMessageDAO.UserInfoKey.messageId] as? String,
-            let mediaStatus = userInfo[TranscriptMessageDAO.UserInfoKey.mediaStatus] as? MediaStatus,
-            let index = items.firstIndex(where: { $0.transcriptId == transcriptId && $0.messageId == messageId })
-        else {
-            return
-        }
-        items[index].mediaStatus = mediaStatus
-        if let vc = reusableViewController(of: messageId) {
-            vc.item = items[index]
-        }
-        if mediaStatus == .DONE {
-            queue.async { [weak self] in
-                guard
-                    let message = TranscriptMessageDAO.shared.messageItem(transcriptId: transcriptId, messageId: messageId),
-                    let item = GalleryItem(transcriptId: transcriptId, message: message)
-                else {
-                    return
-                }
-                DispatchQueue.main.sync {
-                    guard let self = self else {
-                        return
-                    }
-                    guard let index = self.items.firstIndex(where: { $0.messageId == message.messageId }) else {
-                        return
-                    }
-                    let previousItem = self.items[index]
-                    self.items[index] = item
-                    if let vc = self.reusableViewController(of: messageId) {
-                        vc.item = item
-                        if previousItem.mediaStatus != .DONE && item.mediaStatus == .DONE, let controlView = (vc as? GalleryVideoItemViewController)?.controlView {
-                            controlView.set(playControlsHidden: false, otherControlsHidden: true, animated: true)
-                        }
-                    }
-                }
-            }
-        }
-    }
-    
-    @objc private func updateMessageMediaStatus(_ notification: Notification) {
-        guard
-            let userInfo = notification.userInfo,
-            let messageId = userInfo[MessageDAO.UserInfoKey.messageId] as? String,
-            let mediaStatus = userInfo[MessageDAO.UserInfoKey.mediaStatus] as? MediaStatus,
-            let index = items.firstIndex(where: { $0.messageId == messageId })
-        else {
-            return
-        }
-        items[index].mediaStatus = mediaStatus
-        if let vc = reusableViewController(of: messageId) {
-            vc.item = items[index]
         }
     }
     
@@ -177,8 +118,13 @@ final class GalleryItemModelController: NSObject {
         }
         isLoadingBefore = true
         let fetchItemsCount = self.fetchItemsCount
-        queue.async { [weak self] in
-            let items = MessageDAO.shared.getGalleryItems(conversationId: conversationId, location: location, count: -fetchItemsCount)
+        Task { [weak self, client] in
+            let items = await GalleryItem.load(
+                client: client,
+                conversationID: conversationId,
+                location: location,
+                count: -fetchItemsCount,
+            )
             DispatchQueue.main.async {
                 guard let weakSelf = self, weakSelf.conversationId == conversationId else {
                     return
@@ -203,8 +149,13 @@ final class GalleryItemModelController: NSObject {
         }
         isLoadingAfter = true
         let fetchItemsCount = self.fetchItemsCount
-        queue.async { [weak self] in
-            let items = MessageDAO.shared.getGalleryItems(conversationId: conversationId, location: location, count: fetchItemsCount)
+        Task { [weak self, client] in
+            let items = await GalleryItem.load(
+                client: client,
+                conversationID: conversationId,
+                location: location,
+                count: fetchItemsCount,
+            )
             DispatchQueue.main.async {
                 guard let weakSelf = self, weakSelf.conversationId == conversationId else {
                     return
@@ -222,26 +173,31 @@ final class GalleryItemModelController: NSObject {
             ?? reusableVideoViewControllers.first(where: { $0.item?.messageId == messageId })
     }
     
-    private func updateMessage(messageId: String) {
-        guard items.contains(where: { $0.messageId == messageId }) else {
+    private func updateMessage(messageId: String, transcriptID: String?) {
+        guard items.contains(where: { $0.messageId == messageId && $0.transcriptId == transcriptID }) else {
             return
         }
-        queue.async { [weak self] in
-            guard let message = MessageDAO.shared.getMessage(messageId: messageId), let item = GalleryItem(message: message) else {
+        Task { [weak self, client] in
+            guard let message = try? await client.messages.fetchItem(
+                id: messageId,
+                transcriptID: transcriptID,
+            ),
+                  let item = GalleryItem(transcriptId: transcriptID, message: message, attachments: client.attachments)
+            else {
                 return
             }
-            DispatchQueue.main.sync {
+            DispatchQueue.main.async {
                 guard let weakSelf = self else {
                     return
                 }
-                guard let index = weakSelf.items.firstIndex(where: { $0.messageId == message.messageId }) else {
+                guard let index = weakSelf.items.firstIndex(where: { $0.messageId == message.messageId && $0.transcriptId == transcriptID }) else {
                     return
                 }
                 let previousItem = weakSelf.items[index]
                 weakSelf.items[index] = item
-                if let vc = weakSelf.reusableViewController(of: messageId) {
+                if let vc = weakSelf.reusableViewController(of: messageId), vc.item?.transcriptId == transcriptID {
                     vc.item = item
-                    if previousItem.mediaStatus != .DONE && item.mediaStatus == .DONE, let controlView = (vc as? GalleryVideoItemViewController)?.controlView {
+                    if previousItem.mediaStatus != .done && item.mediaStatus == .done, let controlView = (vc as? GalleryVideoItemViewController)?.controlView {
                         controlView.set(playControlsHidden: false, otherControlsHidden: true, animated: true)
                     }
                 }

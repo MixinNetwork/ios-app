@@ -1,7 +1,7 @@
 import UIKit
+import MixinClient
+import MixinFoundation
 import OrderedCollections
-import Alamofire
-import MixinServices
 
 final class TradeMixinSpotViewController: TradeSpotViewController {
     
@@ -11,9 +11,9 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
     
     private let referral: String?
     
-    private weak var depositTokenRequest: Request?
     
     init(
+        session: SignedInSession,
         mode: Mode,
         sendAssetID: String?,
         sendAmount: Decimal?,
@@ -23,6 +23,7 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
     ) {
         self.referral = referral
         super.init(
+            session: session,
             mode: mode,
             wallet: .privacy,
             sendAssetID: sendAssetID,
@@ -40,7 +41,7 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
         super.viewDidLoad()
         var tags = ["wallet": "main", "type": mode.rawValue]
         tags["source"] = UserOperationAnalytics.tradeSource?.rawValue
-        reporter.report(event: .tradeSpotStart, tags: tags)
+        EventReporting.report(event: .tradeSpotStart, tags: tags)
         
         if mode == .simple {
             showMarketRecommendations()
@@ -49,6 +50,7 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
     
     override func changeSendToken(_ sender: Any) {
         let selector = TradeMixinTokenSelectorViewController(
+            session: session,
             intent: .send,
             selectedAssetID: sendToken?.assetID,
             defaultTokens: Array(swappableTokens.values),
@@ -69,6 +71,7 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
             return
         }
         let dataSource = MixinDepositDataSource(
+            session: session,
             assetID: sendToken.assetID,
             symbol: sendToken.symbol
         )
@@ -81,6 +84,7 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
     
     override func changeReceiveToken(_ sender: Any) {
         let selector = TradeMixinTokenSelectorViewController(
+            session: session,
             intent: .receive,
             selectedAssetID: receiveToken?.assetID,
             defaultTokens: Array(swappableTokens.values),
@@ -98,8 +102,7 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
     
     override func review(_ sender: RoundedButton) {
         view.endEditing(false)
-        let job = AddBotIfNotFriendJob(userID: BotUserID.mixinRoute)
-        ConcurrentJobQueue.shared.addJob(job: job)
+        session.managedTasks.submit(AddBotIfNotFriendTask(userID: BotUserID.mixinRoute))
         switch mode {
         case .simple:
             reviewSimpleOrder(reviewButton: sender)
@@ -108,15 +111,12 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
         }
     }
     
-    override func setSendToken(_ sendToken: BalancedSwapToken?) {
-        super.setSendToken(sendToken)
-        depositTokenRequest?.cancel()
-    }
-    
-    override func balancedSwapToken(assetID: String) -> BalancedSwapToken? {
-        if let item = TokenDAO.shared.tokenItem(assetID: assetID), let token = BalancedSwapToken(tokenItem: item) {
+    override func balancedSwapToken(assetID: String) async throws -> BalancedSwapToken? {
+        if let item = try await session.client.tokenItem(assetID: assetID), let token = BalancedSwapToken(tokenItem: item) {
             return token
-        } else if case let .success(token) = SafeAPI.assets(id: assetID), let chain = ChainDAO.shared.chain(chainId: token.chainID) {
+        } else if let token = try? await session.client.http.safeToken(id: assetID),
+                  let chain = try await session.client.chains.fetch(id: token.chainID)
+         {
             let item = MixinTokenItem(token: token, balance: "0", isHidden: false, chain: chain)
             return BalancedSwapToken(tokenItem: item)
         } else {
@@ -126,13 +126,13 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
     
     override func balancedSwapTokens(
         from swappableTokens: [SwapToken]
-    ) -> OrderedDictionary<String, BalancedSwapToken> {
+    ) async throws -> OrderedDictionary<String, BalancedSwapToken> {
         let ids = swappableTokens.map(\.assetID)
-        let availableTokens = TokenDAO.shared.tokenItems(with: ids)
+        let availableTokens = try await session.client.tokenItems(with: ids)
             .reduce(into: [:]) { result, item in
                 result[item.assetID] = item
             }
-        let prices = MarketDAO.shared.currentPrices(assetIDs: ids)
+        let prices = try await session.client.currentPrices(assetIDs: ids)
         return swappableTokens.reduce(into: OrderedDictionary()) { result, token in
             let marketPrice: Decimal? = if let value = prices[token.assetID] {
                 Decimal(string: value, locale: .enUSPOSIX)
@@ -182,6 +182,7 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
         }
         reviewButton.isBusy = true
         let request = SwapRequest(
+            payer: session.client.userID,
             walletId: nil,
             sendToken: quote.sendToken,
             sendAmount: quote.sendAmount,
@@ -190,17 +191,13 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
             slippage: 0.01,
             payload: quote.payload,
             withdrawalDestination: nil,
-            referral: referral
+            referral: referral,
         )
-        RouteAPI.swap(request: request) { [weak self] response in
-            guard self != nil else {
-                return
-            }
-            switch response {
-            case .success(let response):
+        Task {
+            do {
+                let response = try await session.route.spot.swap(request: request)
                 guard
                     let tx = response.tx,
-                    let url = URL(string: tx),
                     quote.sendToken.assetID == response.quote.inputMint,
                     quote.receiveToken.assetID == response.quote.outputMint,
                     let sendAmount = Decimal(string: response.quote.inAmount, locale: .enUSPOSIX),
@@ -215,21 +212,20 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
                     sendToken: quote.sendToken,
                     sendAmount: sendAmount,
                     receiveToken: quote.receiveToken,
-                    receiveAmount: receiveAmount
+                    receiveAmount: receiveAmount,
                 )
-                let source: UrlWindow.Source = .swap(context: context) { description in
-                    if let description {
-                        showAutoHiddenHud(style: .error, text: description)
+                session.urlRouter.open(tx, order: .swap(context), on: self) { message in
+                    if let message {
+                        showAutoHiddenHud(style: .error, text: message)
                     }
                     reviewButton.isBusy = false
                 }
-                _ = UrlWindow.checkUrl(url: url, from: source)
-            case .failure(let error):
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 reviewButton.isBusy = false
             }
         }
-        reporter.report(event: .tradeSpotPreview)
+        EventReporting.report(event: .tradeSpotPreview)
     }
     
     private func reviewAdvancedOrder(reviewButton: RoundedButton) {
@@ -243,53 +239,47 @@ final class TradeMixinSpotViewController: TradeSpotViewController {
         }
         reviewButton.isBusy = true
         let request = MixinLimitOrderRequest(
-            walletID: myUserId,
+            walletID: session.client.userID,
             assetID: sendToken.assetID,
             amount: sendAmount,
             receiveAssetID: receiveToken.assetID,
             expectedReceiveAmount: receiveAmount,
-            expireAt: selectedExpiry.date
+            expireAt: selectedExpiry.date,
         )
-        RouteAPI.createLimitOrder(request: request) { [selectedExpiry] result in
-            switch result {
-            case let .success(response):
-                guard let url = URL(string: response.tx) else {
-                    showAutoHiddenHud(style: .error, text: R.string.localizable.invalid_payment_link())
-                    reviewButton.isBusy = false
-                    return
-                }
+        Task { [selectedExpiry] in
+            do {
+                let response = try await session.route.spot.createLimitOrder(request: request)
                 let context = Payment.TradeContext(
                     mode: .advanced(selectedExpiry),
                     sendToken: sendToken,
                     sendAmount: sendAmount,
                     receiveToken: receiveToken,
-                    receiveAmount: receiveAmount
+                    receiveAmount: receiveAmount,
                 )
-                let source: UrlWindow.Source = .swap(context: context) { description in
-                    if let description {
-                        showAutoHiddenHud(style: .error, text: description)
+                session.urlRouter.open(response.tx, order: .swap(context), on: self) { message in
+                    if let message {
+                        showAutoHiddenHud(style: .error, text: message)
                     }
                     reviewButton.isBusy = false
                 }
-                _ = UrlWindow.checkUrl(url: url, from: source)
-            case let .failure(error):
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 reviewButton.isBusy = false
             }
         }
-        reporter.report(event: .tradeSpotPreview)
+        EventReporting.report(event: .tradeSpotPreview)
     }
     
 }
 
 extension TradeMixinSpotViewController: PendingTradeOrderLoader.Delegate {
     
-    func pendingSwapOrder(_ loader: PendingTradeOrderLoader, didLoad orders: [TradeOrder]) {
+    func pendingSwapOrder(_ loader: PendingTradeOrderLoader, didLoad orders: [TradeOrder]) async throws {
         switch mode {
         case .simple:
             break
         case .advanced:
-            let tokens = Web3OrderDAO.shared.tradeOrderTokens(orders: orders)
+            let tokens = try await TradeOrderTokenLoader(session: session).tradeOrderTokens(orders: orders)
             let viewModels = orders.map { order in
                 TradeOrderViewModel(
                     order: order,
@@ -300,9 +290,8 @@ extension TradeMixinSpotViewController: PendingTradeOrderLoader.Delegate {
             }.sorted { one, another in
                 one.createdAt > another.createdAt
             }
-            DispatchQueue.main.async {
-                self.reload(openOrders: viewModels)
-            }
+            try Task.checkCancellation()
+            reload(openOrders: viewModels)
         }
     }
     

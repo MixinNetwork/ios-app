@@ -1,7 +1,7 @@
 import Foundation
 import AVFoundation
-import GRDB
-import MixinServices
+import UIKit
+import MixinClient
 
 final class PlaylistItem {
     
@@ -25,16 +25,47 @@ final class PlaylistItem {
     private let notificationCenter = NotificationCenter.default
     private let maxNumberOfTriesToFetchMetadata = 3
     
-    convenience init(message: MessageItem) {
-        if let mediaURL = message.mediaUrl, message.mediaStatus == MediaStatus.DONE.rawValue || message.mediaStatus == MediaStatus.READ.rawValue {
-            let url = AttachmentContainer.url(for: .files, filename: mediaURL)
-            self.init(id: message.messageId,
-                      asset: AVURLAsset(url: url),
-                      filename: message.name ?? message.mediaUrl ?? "")
+    private var transferObservation: AttachmentTransferObservation?
+    
+    convenience init(
+        messageID: String,
+        mediaURL: String?,
+        name: String?,
+        attachments: AttachmentStorageLocation,
+    ) {
+        if let mediaURL, !mediaURL.isEmpty,
+           let url = attachments.fileURL(for: .files, filename: mediaURL)
+        {
+            self.init(
+                id: messageID,
+                asset: AVURLAsset(url: url),
+                filename: name ?? mediaURL,
+            )
         } else {
-            self.init(id: message.messageId,
-                      asset: nil,
-                      filename: message.name)
+            self.init(
+                id: messageID,
+                asset: nil,
+                filename: name,
+            )
+        }
+    }
+    
+    convenience init(message: MessageItem, attachments: AttachmentStorageLocation) {
+        if let mediaURL = message.mediaUrl,
+           message.mediaStatus == MediaStatus.done.rawValue || message.mediaStatus == MediaStatus.read.rawValue,
+           let url = attachments.fileURL(for: .files, filename: mediaURL)
+        {
+            self.init(
+                id: message.messageId,
+                asset: AVURLAsset(url: url),
+                filename: message.name ?? message.mediaUrl ?? "",
+            )
+        } else {
+            self.init(
+                id: message.messageId,
+                asset: nil,
+                filename: message.name,
+            )
         }
     }
     
@@ -51,9 +82,11 @@ final class PlaylistItem {
         } else {
             asset = AVURLAsset(url: url)
         }
-        self.init(id: id,
-                  asset: asset,
-                  filename: url.lastPathComponent)
+        self.init(
+            id: id,
+            asset: asset,
+            filename: url.lastPathComponent,
+        )
     }
     
     private init(id: String, asset: AVURLAsset?, filename: String?) {
@@ -73,30 +106,49 @@ final class PlaylistItem {
         }
     }
     
+    @MainActor
     func downloadAttachment() {
         guard asset == nil && !isLoadingAsset else {
             return
         }
-        isLoadingAsset = true
-        let job = AttachmentDownloadJob(messageId: id)
-        if ConcurrentJobQueue.shared.addJob(job: job) {
-            notificationCenter.addObserver(self,
-                                           selector: #selector(updateAsset(_:)),
-                                           name: AttachmentDownloadJob.didFinishNotification,
-                                           object: job)
-        }
-    }
-    
-    @objc private func updateAsset(_ notification: Notification) {
-        guard let filename = notification.userInfo?[AttachmentDownloadJob.UserInfoKey.mediaURL] as? String else {
+        guard let client = AppDelegate.current.sessionHost.signedInClient else {
             return
         }
-        let url = AttachmentContainer.url(for: .files, filename: filename)
-        let asset = AVURLAsset(url: url)
-        self.metadata = Metadata(asset: asset, filename: url.lastPathComponent)
-        self.asset = asset
-        notificationCenter.removeObserver(self)
-        isLoadingAsset = false
+        isLoadingAsset = true
+        let attachmentID = AttachmentID(transcriptID: nil, messageID: id)
+        let transferRequest = AttachmentTransferRequest(
+            id: attachmentID,
+            directory: .files,
+            status: nil,
+        )
+        transferObservation = client.attachmentTransfers.observe(
+            transferRequest,
+            automatic: false,
+        ) { [weak self, weak client] state in
+            guard let self, let client else {
+                return
+            }
+            if case .completed = state {
+                Task { @MainActor in
+                    guard let message = try? await client.messages.fetchItem(id: self.id),
+                          let mediaURL = message.mediaUrl,
+                          let url = client.attachments.fileURL(for: .files, filename: mediaURL)
+                    else {
+                        self.isLoadingAsset = false
+                        self.transferObservation = nil
+                        return
+                    }
+                    let asset = AVURLAsset(url: url)
+                    self.metadata = Metadata(asset: asset, filename: url.lastPathComponent)
+                    self.asset = asset
+                    self.transferObservation = nil
+                    self.isLoadingAsset = false
+                }
+            }
+        }
+        Task {
+            try? await client.attachmentTransfers.startDownload(attachmentID, priority: .userInitiated)
+        }
     }
     
     private func loadCommonMetadata(from asset: AVAsset, filename: String?, numberOfTries: UInt) {
@@ -125,47 +177,6 @@ final class PlaylistItem {
                     self?.loadCommonMetadata(from: asset, filename: filename, numberOfTries: numberOfTries + 1)
                 }
             }
-        }
-    }
-    
-}
-
-extension PlaylistItem: TableRecord {
-    
-    public static let databaseTableName = Message.databaseTableName
-    
-}
-
-extension PlaylistItem: Decodable, DatabaseColumnConvertible, MixinFetchableRecord {
-    
-    enum CodingKeys: String, CodingKey {
-        case messageId = "id"
-        case conversationId = "conversation_id"
-        case mediaURL = "media_url"
-        case name
-    }
-    
-    convenience init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let messageId = try container.decode(String.self, forKey: .messageId)
-        let name = try container.decodeIfPresent(String.self, forKey: .name)
-        if let mediaURL = try container.decodeIfPresent(String.self, forKey: .mediaURL), !mediaURL.isEmpty {
-            let url = AttachmentContainer.url(for: .files, filename: mediaURL)
-            self.init(id: messageId,
-                      asset: AVURLAsset(url: url),
-                      filename: name ?? mediaURL)
-        } else {
-            self.init(id: messageId,
-                      asset: nil,
-                      filename: name)
-        }
-        let jobId = AttachmentDownloadJob.jobId(transcriptId: nil, messageId: messageId)
-        if let job = ConcurrentJobQueue.shared.findJobById(jodId: jobId) as? AttachmentDownloadJob {
-            notificationCenter.addObserver(self,
-                                           selector: #selector(updateAsset(_:)),
-                                           name: AttachmentDownloadJob.didFinishNotification,
-                                           object: job)
-            isLoadingAsset = true
         }
     }
     
@@ -206,10 +217,12 @@ extension PlaylistItem {
                 }
             }
             
-            self.init(image: image,
-                      title: title ?? filename,
-                      subtitle: subtitle ?? R.string.localizable.unknown_artist(),
-                      duration: asset.duration)
+            self.init(
+                image: image,
+                title: title ?? filename,
+                subtitle: subtitle ?? R.string.localizable.unknown_artist(),
+                duration: asset.duration,
+            )
         }
         
     }

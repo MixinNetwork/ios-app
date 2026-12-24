@@ -1,116 +1,159 @@
-import Foundation
 import AVFoundation
-import MixinServices
+import MessagingEngine
+import MixinClient
+import UIKit
 
+@MainActor
 class AudioMessagePlayingManager: NSObject, AudioSessionClient {
     
     struct WeakCellBox {
         weak var cell: AudioCell?
     }
     
-    static let shared = AudioMessagePlayingManager()
     static let willPlayNextNotification = Notification.Name("one.mixin.messenger.AudioMessagePlayingManager.willPlayNext")
     static let willPlayPreviousNotification = Notification.Name("one.mixin.messenger.AudioMessagePlayingManager.willPlayPrevious")
     static let conversationIdUserInfoKey = "conversation_id"
     static let messageIdUserInfoKey = "message_id"
     
+    let client: MixinClient
+    
+    private(set) var player: OggOpusPlayer?
+    private(set) var playingMessage: MessageItem?
+    
     var pausePlayingWhenAppEntersBackground: Bool {
         true
     }
     
+    var transcriptID: String? {
+        nil
+    }
+    
     private let queue = DispatchQueue(label: "one.mixin.messenger.AudioMessagePlayingManager")
     
-    // These 2 vars below should be access from main queue
-    private(set) var player: OggOpusPlayer?
-    private(set) var playingMessage: MessageItem?
-    
+    private var eventTask: Task<Void, Never>?
+    private var preloadTask: Task<Void, Never>?
+    private var nextMessageTask: Task<Void, Never>?
+    private var isInvalidated = false
     private var cells = [String: WeakCellBox]()
     private var displayAwakeningToken: DisplayAwakener.Token?
     
-    override init() {
+    init(client: MixinClient) {
+        self.client = client
         super.init()
-        let center = NotificationCenter.default
-        center.addObserver(self,
-                           selector: #selector(willRecallMessage(_:)),
-                           name: SendMessageService.willRecallMessageNotification,
-                           object: nil)
-        center.addObserver(self,
-                           selector: #selector(appDidEnterBackgroundNotification(_:)),
-                           name: UIApplication.didEnterBackgroundNotification,
-                           object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidEnterBackgroundNotification(_:)),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+        )
     }
     
-    deinit {
+    isolated deinit {
+        eventTask?.cancel()
+        preloadTask?.cancel()
+        nextMessageTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
     
-    func play(message: MessageItem) {
-        guard let mediaUrl = message.mediaUrl else {
+    func invalidate() {
+        guard !isInvalidated else {
             return
         }
-        
-        let shouldUpdateMediaStatus = message.mediaStatus != MediaStatus.READ.rawValue && message.userId != myUserId
-        cells[message.messageId]?.cell?.style = .playing
-        
-        func handle(error: Error) {
-            Queue.main.autoSync {
-                self.cells[message.messageId]?.cell?.style = .stopped
-                NotificationCenter.default.removeObserver(self)
+        isInvalidated = true
+        eventTask?.cancel()
+        eventTask = nil
+        NotificationCenter.default.removeObserver(self)
+        stop()
+        cells.removeAll()
+    }
+    
+    func play(message: MessageItem) {
+        guard !isInvalidated, let url = message.audioFileURL(in: client.attachments, transcriptID: transcriptID) else {
+            return
+        }
+        if eventTask == nil {
+            eventTask = Task { [weak self, client] in
+                for await event in await client.events() {
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                    self?.willRecallMessage(event)
+                }
+                // Page-owned players also stop when their client's event stream ends at sign-out.
+                if !Task.isCancelled {
+                    self?.invalidate()
+                }
             }
         }
+        nextMessageTask?.cancel()
+        let resuming = message.messageId == playingMessage?.messageId && player != nil
+        if !resuming {
+            preloadTask?.cancel()
+            if let previous = playingMessage {
+                cells[previous.messageId]?.cell?.style = .stopped
+            }
+            playingMessage = nil
+            player?.stop()
+            player = nil
+            playingMessage = message
+            if message.shouldMarkAudioRead(userID: client.userID, transcriptID: transcriptID) {
+                client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client, id = message.messageId] in
+                    try await client.withMessaging { engine in
+                        try await engine.markAudioRead(messageID: id)
+                    }
+                }
+            }
+        }
+        cells[message.messageId]?.cell?.style = .playing
         
-        func activateAudioSession() {
+        // Keep audio session activation off the main thread. Only the current request may start playback.
+        queue.async { [self, id = message.messageId] in
             do {
-                try AudioSession.shared.activate(client: self) { (session) in
+                try AudioSession.shared.activate(client: self) { session in
                     try session.setCategory(.playback, mode: .default, options: [])
                 }
             } catch {
-                handle(error: error)
+                DispatchQueue.main.async {
+                    if self.playingMessage?.messageId == id {
+                        self.stop()
+                    }
+                }
+                return
             }
-        }
-        
-        if message.messageId == playingMessage?.messageId, let player = player {
-            queue.async {
-                activateAudioSession()
-                DispatchQueue.main.sync(execute: player.play)
-            }
-            return
-        }
-        
-        if let playingMessageId = playingMessage?.messageId {
-            cells[playingMessageId]?.cell?.style = .stopped
-            self.playingMessage = nil
-        }
-        if let player = self.player {
-            player.stop()
-            self.player = nil
-        }
-        self.playingMessage = message
-        
-        queue.async {
-            if shouldUpdateMediaStatus {
-                self.updateMediaStatusToRead(message: message)
-            }
-            
-            activateAudioSession()
-            let path = self.filePath(message: message, mediaUrl: mediaUrl)
-            DispatchQueue.main.sync {
-                guard self.playingMessage?.messageId == message.messageId else {
+            DispatchQueue.main.async {
+                guard let current = self.playingMessage, current.messageId == id else {
+                    return
+                }
+                if let player = self.player {
+                    player.play()
                     return
                 }
                 do {
-                    let player = try OggOpusPlayer(path: path)
+                    let player = try OggOpusPlayer(path: url.path)
                     player.onStatusChanged = { [weak self] player in
                         self?.handleStatusChange(player: player)
                     }
-                    player.play()
                     self.player = player
+                    player.play()
                 } catch {
-                    handle(error: error)
+                    self.stop()
+                    return
+                }
+                self.preloadTask = Task { [weak self] in
+                    do {
+                        try Task.checkCancellation()
+                        guard let self, let id = try await self.attachmentToPreload(nextTo: current) else {
+                            return
+                        }
+                        try Task.checkCancellation()
+                        try await self.client.attachmentTransfers.startDownload(id, priority: .automatic)
+                    } catch {
+                        if !MixinClientError.isLifecycleInterruption(error) {
+                            self?.client.logs.general.error(category: "Audio", message: String(describing: error))
+                        }
+                    }
                 }
             }
-            
-            self.preloadAudio(nextTo: message)
         }
     }
     
@@ -123,18 +166,21 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
     }
     
     func stop() {
-        guard let player = player else {
+        nextMessageTask?.cancel()
+        nextMessageTask = nil
+        preloadTask?.cancel()
+        preloadTask = nil
+        guard let message = playingMessage else {
             return
         }
-        guard player.status == .playing || player.status == .paused else {
-            return
+        cells[message.messageId]?.cell?.style = .stopped
+        playingMessage = nil
+        player?.stop()
+        player = nil
+        // Serialize teardown with any activation still pending on this queue.
+        queue.async { [self] in
+            try? AudioSession.shared.deactivate(client: self, notifyOthersOnDeactivation: true)
         }
-        if let playingMessage = self.playingMessage {
-            self.cells[playingMessage.messageId]?.cell?.style = .stopped
-            self.playingMessage = nil
-        }
-        player.stop()
-        AudioSession.shared.deactivateAsynchronously(client: self, notifyOthersOnDeactivation: true)
     }
     
     func register(cell: AudioCell, forMessageId messageId: String) {
@@ -159,38 +205,34 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
         }
     }
     
-    func updateMediaStatusToRead(message: MessageItem) {
-        MessageDAO.shared.updateMediaStatus(messageId: message.messageId,
-                                            status: .READ,
-                                            conversationId: message.conversationId)
-    }
-    
-    func filePath(message: MessageItem, mediaUrl: String) -> String {
-        AttachmentContainer.url(for: .audios, filename: mediaUrl).path
-    }
-    
-    func playableMessage(nextTo message: MessageItem) -> MessageItem? {
-        guard let nextMessage = MessageDAO.shared.getMessages(conversationId: message.conversationId, belowMessage: message, count: 1).first else {
+    func playableMessage(nextTo message: MessageItem) async -> MessageItem? {
+        guard let next = try? await nextAudioMessage(after: message),
+              next.mediaUrl != nil, next.isAudioReadyForPlayback else {
             return nil
         }
-        guard nextMessage.category.hasSuffix("_AUDIO"), nextMessage.mediaUrl != nil else {
-            return nil
-        }
-        guard nextMessage.mediaStatus == MediaStatus.DONE.rawValue || nextMessage.mediaStatus == MediaStatus.READ.rawValue else {
-            return nil
-        }
-        return nextMessage
+        return next
     }
     
-    func preloadAudio(nextTo message: MessageItem) {
-        guard let next = MessageDAO.shared.getMessages(conversationId: message.conversationId, belowMessage: message, count: 1).first else {
-            return
+    func attachmentToPreload(nextTo message: MessageItem) async throws -> AttachmentID? {
+        guard let next = try await nextAudioMessage(after: message), !next.isAudioReadyForPlayback else {
+            return nil
         }
-        guard next.category.hasSuffix("_AUDIO"), next.mediaStatus != MediaStatus.DONE.rawValue && next.mediaStatus != MediaStatus.READ.rawValue else {
-            return
+        return AttachmentID(transcriptID: nil, messageID: next.messageId)
+    }
+    
+    private func nextAudioMessage(after message: MessageItem) async throws -> MessageItem? {
+        // A non-audio message breaks continuous playback. Do not filter by category in SQL.
+        let next = try await client.messages.fetchItems(
+            conversationID: message.conversationId,
+            anchorID: message.messageId,
+            older: false,
+            limit: 1,
+            categories: [],
+        ).first
+        guard let next, next.category.hasSuffix("_AUDIO") else {
+            return nil
         }
-        let job = AttachmentDownloadJob(messageId: next.messageId)
-        ConcurrentJobQueue.shared.addJob(job: job)
+        return next
     }
     
     @objc func appDidEnterBackgroundNotification(_ notification: Notification) {
@@ -199,14 +241,19 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
         }
     }
     
-    @objc func willRecallMessage(_ notification: Notification) {
-        guard let messageId = notification.userInfo?[MixinService.UserInfoKey.messageId] as? String else {
+    private func willRecallMessage(_ event: MessagingEvent) {
+        guard let id = playingMessage?.messageId else {
             return
         }
-        guard playingMessage?.messageId == messageId else {
-            return
+        switch event {
+        case .messageRecalled(id, _, _):
+            stop()
+        case let .messagesExpired(_, ids) where ids.contains(id),
+             let .messagesDeleted(_, ids) where ids.contains(id):
+            stop()
+        default:
+            break
         }
-        stop()
     }
     
     func handleStatusChange(player: OggOpusPlayer) {
@@ -219,38 +266,58 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
         }
         if player.status == .stopped, let playingMessage = playingMessage {
             cells[playingMessage.messageId]?.cell?.style = .stopped
-            DispatchQueue.global().async {
-                if let next = self.playableMessage(nextTo: playingMessage) {
-                    DispatchQueue.main.async {
-                        let userInfo = [AudioMessagePlayingManager.conversationIdUserInfoKey: next.conversationId,
-                                        AudioMessagePlayingManager.messageIdUserInfoKey: next.messageId]
-                        NotificationCenter.default.post(name: AudioMessagePlayingManager.willPlayNextNotification, object: self, userInfo: userInfo)
-                        self.play(message: next)
-                    }
+            nextMessageTask = Task { @MainActor in
+                let next = await self.playableMessage(nextTo: playingMessage)
+                guard !Task.isCancelled, self.playingMessage === playingMessage, self.player === player else {
+                    return
+                }
+                if let next {
+                    let userInfo = [
+                        AudioMessagePlayingManager.conversationIdUserInfoKey: next.conversationId,
+                        AudioMessagePlayingManager.messageIdUserInfoKey: next.messageId,
+                    ]
+                    NotificationCenter.default.post(name: Self.willPlayNextNotification, object: self, userInfo: userInfo)
+                    self.play(message: next)
                 } else {
-                    DispatchQueue.main.sync {
-                        self.playingMessage = nil
-                    }
-                    try? AudioSession.shared.deactivate(client: self, notifyOthersOnDeactivation: true)
+                    self.stop()
                 }
             }
         }
     }
     
     // MARK: - AudioSessionClient
-    var priority: AudioSessionClientPriority {
+    nonisolated var priority: AudioSessionClientPriority {
         .playback
     }
     
-    func audioSessionDidBeganInterruption(_ audioSession: AudioSession, reason: AudioSession.InterruptionReason) {
+    nonisolated func audioSessionDidBeganInterruption(
+        _ audioSession: AudioSession,
+        reason: AudioSession.InterruptionReason,
+    ) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                handleInterruption(reason: reason)
+            }
+        } else {
+            DispatchQueue.main.async {
+                self.handleInterruption(reason: reason)
+            }
+        }
+    }
+    
+    func handleInterruption(reason: AudioSession.InterruptionReason) {
         pause()
     }
     
-    func audioSession(_ audioSession: AudioSession, didChangeRouteFrom previousRoute: AVAudioSessionRouteDescription, reason: AVAudioSession.RouteChangeReason) {
+    nonisolated func audioSession(
+        _ audioSession: AudioSession,
+        didChangeRouteFrom previousRoute: AVAudioSessionRouteDescription,
+        reason: AVAudioSession.RouteChangeReason,
+    ) {
         let previousOutput = previousRoute.outputs.first
         let output = audioSession.avAudioSession.currentRoute.outputs.first
         if previousOutput?.portType == .headphones, output?.portType != .headphones {
-            DispatchQueue.main.async(execute: pause)
+            DispatchQueue.main.async { self.pause() }
             return
         }
         switch reason {
@@ -260,18 +327,17 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
             let newCategory = audioSession.avAudioSession.category
             let canContinue = newCategory == .playback || newCategory == .playAndRecord
             if !canContinue {
-                DispatchQueue.main.async(execute: pause)
+                DispatchQueue.main.async { self.pause() }
             }
         case .unknown, .oldDeviceUnavailable, .wakeFromSleep, .noSuitableRouteForCategory:
-            DispatchQueue.main.async(execute: pause)
+            DispatchQueue.main.async { self.pause() }
         @unknown default:
-            DispatchQueue.main.async(execute: pause)
+            DispatchQueue.main.async { self.pause() }
         }
     }
     
-    func audioSessionMediaServicesWereReset(_ audioSession: AudioSession) {
+    nonisolated func audioSessionMediaServicesWereReset(_ audioSession: AudioSession) {
         DispatchQueue.main.async {
-            self.player?.dispose()
             self.player = nil
         }
     }

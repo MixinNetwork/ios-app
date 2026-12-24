@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 enum AddressValidator {
     
@@ -36,6 +36,7 @@ enum AddressValidator {
     }
     
     static func validate(
+        session: SignedInSession,
         string: String,
         withdrawing withdrawingToken: MixinTokenItem?,
         onSuccess: @escaping @MainActor (WithdrawalValidationResult) -> Void,
@@ -45,7 +46,7 @@ enum AddressValidator {
             do {
                 let link: ExternalTransfer
                 if ExternalTransfer.isLightningAddress(string: string) {
-                    let payment = try await PaymentAPI.payments(lightningPayment: string)
+                    let payment = try await session.client.http.lightningPayment(url: string)
                     link = try ExternalTransfer(payment: payment)
                 } else {
                     link = try ExternalTransfer(string: string)
@@ -54,9 +55,9 @@ enum AddressValidator {
                 let linkToken: MixinTokenItem
                 switch link.tokenID {
                 case .assetID(let id):
-                    linkToken = try await syncToken(assetID: id)
+                    linkToken = try await syncToken(session: session, assetID: id)
                 case .assetKey(let key):
-                    if let localToken = TokenDAO.shared.tokenItem(chainID: link.chainID, assetKey: key) {
+                    if let localToken = try await session.client.tokenItem(chainID: link.chainID, assetKey: key) {
                         linkToken = localToken
                     } else {
                         throw ValidationError.unknownAssetKey
@@ -65,7 +66,7 @@ enum AddressValidator {
                 
                 let amount = try await link.decimalAmount(precision: {
                     // Since the amount is decoded from the link, it should be calculated using the token specified in the link.
-                    try await AssetAPI.assetPrecision(assetID: linkToken.assetID).precision
+                    try await session.client.http.assetPrecision(assetID: linkToken.assetID)
                 })
                 if let amount, amount > 0 {
                     if amount < MixinToken.minimalAmount {
@@ -77,12 +78,14 @@ enum AddressValidator {
                     // From now on, withdrawingToken is same as linkToken
                     let token = linkToken
                     let destination = try await validate(
+                        session: session,
                         chainID: token.chainID,
                         assetID: token.assetID,
                         destination: link.destination,
                         tag: nil
                     )
                     let balanceSufficiency = try await checkBalanceSufficiency(
+                        session: session,
                         withdrawingToken: token,
                         amount: amount,
                         destination: destination.withdrawable.destination
@@ -97,7 +100,7 @@ enum AddressValidator {
                             ))
                         }
                     case let .sufficient(feeItem):
-                        let fiatMoneyAmount = amount * token.decimalUSDPrice * Decimal(Currency.current.rate)
+                        let fiatMoneyAmount = amount * token.decimalUSDPrice * session.client.fiatCurrency.decimalRate
                         let payment = Payment(
                             traceID: UUID().uuidString.lowercased(),
                             token: token,
@@ -115,6 +118,7 @@ enum AddressValidator {
                     }
                     let token = withdrawingToken ?? linkToken
                     let destination = try await validate(
+                        session: session,
                         chainID: token.chainID,
                         assetID: token.assetID,
                         destination: link.destination,
@@ -131,11 +135,13 @@ enum AddressValidator {
                         return
                     }
                     let tagInput: AddressInfoInputViewController? = .oneTimeWithdraw(
+                        session: session,
                         token: token,
                         destination: string
                     )
                     if let tagInput {
                         validateSkippingTag(
+                            session: session,
                             chainID: token.chainID,
                             assetID: token.assetID,
                             destination: string
@@ -146,6 +152,7 @@ enum AddressValidator {
                         }
                     } else {
                         validate(
+                            session: session,
                             chainID: token.chainID,
                             assetID: token.assetID,
                             destination: string,
@@ -166,6 +173,7 @@ enum AddressValidator {
     }
     
     static func validate(
+        session: SignedInSession,
         chainID: String,
         assetID: String,
         destination: String,
@@ -176,6 +184,7 @@ enum AddressValidator {
         Task {
             do {
                 let destination = try await validate(
+                    session: session,
                     chainID: chainID,
                     assetID: assetID,
                     destination: destination,
@@ -193,6 +202,7 @@ enum AddressValidator {
     }
     
     static func validateSkippingTag(
+        session: SignedInSession,
         chainID: String,
         assetID: String,
         destination: String,
@@ -201,10 +211,12 @@ enum AddressValidator {
     ) {
         Task {
             do {
-                let response = try await ExternalAPI.checkAddressSkippingTag(
+                let response = try await session.client.http.checkAddress(
                     chainID: chainID,
                     assetID: assetID,
-                    destination: destination
+                    destination: destination,
+                    tag: nil,
+                    skippingTag: true,
                 )
                 guard destination.lowercased() == response.destination.lowercased() else {
                     throw ValidationError.mismatchedDestination
@@ -230,31 +242,32 @@ extension AddressValidator {
     }
     
     private static func checkBalanceSufficiency(
+        session: SignedInSession,
         withdrawingToken: MixinTokenItem,
         amount: Decimal,
         destination: String,
     ) async throws -> BalanceSufficiency {
-        let fees = try await SafeAPI.fees(
+        let fees = try await session.client.http.withdrawalFees(
             assetID: withdrawingToken.assetID,
             destination: destination
         )
         
         var feeItems: [WithdrawFeeItem] = []
         for fee in fees {
-            let feeToken = try await syncToken(assetID: fee.assetID)
+            let feeToken = try await syncToken(session: session, assetID: fee.assetID)
             let feeItem = WithdrawFeeItem(tokenItem: feeToken, amountString: fee.amount)
             if let feeItem {
                 feeItems.append(feeItem)
             } else {
-                Logger.general.error(
+                session.client.logs.general.error(
                     category: "AddressValidator",
                     message: "Invalid fee amount: \(fee.amount), fee token: \(feeToken.assetID)"
                 )
-                throw MixinAPIResponseError.internalServerError
+                throw HTTPClient.HTTPClientError.response(.internalServerError)
             }
         }
         guard let firstFeeItem = feeItems.first else {
-            throw MixinAPIResponseError.withdrawSuspended
+            throw HTTPClient.HTTPClientError.response(.withdrawSuspended)
         }
         
         let withdrawRequirement = BalanceRequirement(
@@ -288,17 +301,45 @@ extension AddressValidator {
 
 extension AddressValidator {
     
+    static func syncToken(session: SignedInSession, assetID: String) async throws -> MixinTokenItem {
+        let client = session.client
+        let token: MixinTokenItem
+        if let localToken = try await client.tokenItem(assetID: assetID) {
+            token = localToken
+        } else {
+            let remoteToken = try await client.http.safeToken(id: assetID)
+            try await client.tokens.save(remoteToken)
+            token = MixinTokenItem(token: remoteToken, balance: "0", isHidden: false, chain: nil)
+        }
+        if token.chain == nil {
+            let chain: Chain
+            if let localChain = try await client.chains.fetch(id: token.chainID) {
+                chain = localChain
+            } else {
+                let remoteChain = try await Chain(client.http.networkChains(id: token.chainID))
+                try await client.chains.save(remoteChain)
+                try await session.web3Store.chains.save([remoteChain])
+                chain = remoteChain
+            }
+            return MixinTokenItem(token: token.token, balance: token.balance, isHidden: token.isHidden, chain: chain)
+        } else {
+            return token
+        }
+    }
+    
     private static func validate(
+        session: SignedInSession,
         chainID: String,
         assetID: String,
         destination: String,
         tag: String?,
     ) async throws -> Payment.WithdrawalDestination {
-        let response = try await ExternalAPI.checkAddress(
+        let response = try await session.client.http.checkAddress(
             chainID: chainID,
             assetID: assetID,
             destination: destination,
-            tag: tag
+            tag: tag,
+            skippingTag: false,
         )
         guard destination.lowercased() == response.destination.lowercased() else {
             throw ValidationError.mismatchedDestination
@@ -306,42 +347,17 @@ extension AddressValidator {
         guard (tag.isNilOrEmpty && response.tag.isNilOrEmpty) || tag == response.tag else {
             throw ValidationError.mismatchedTag
         }
-        if let wallet = Web3WalletDAO.shared.wallet(destination: response.destination),
-           let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chainID)
+        if let wallet = try await session.web3Store.wallets.wallet(destination: response.destination),
+           let address = try await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: chainID)
         {
             return .commonWallet(wallet, address)
-        } else if let wallet = SafeWalletDAO.shared.wallet(safeAddress: response.destination) {
+        } else if let wallet = try await session.web3Store.safeWallets.wallet(safeAddress: response.destination) {
             return .safeWallet(wallet)
-        } else if let address = AddressDAO.shared.address(chainID: chainID, destination: response.destination, tag: response.tag ?? "") {
+        } else if let address = try await session.client.withdrawalAddress(chainID: chainID, destination: response.destination, tag: response.tag ?? "") {
             return .address(address)
         } else  {
             let address = TemporaryAddress(destination: response.destination, tag: response.tag ?? "")
             return .temporary(address)
-        }
-    }
-    
-    private static func syncToken(assetID: String) async throws -> MixinTokenItem {
-        let token: MixinTokenItem
-        if let localToken = TokenDAO.shared.tokenItem(assetID: assetID) {
-            token = localToken
-        } else {
-            let remoteToken = try await SafeAPI.assets(id: assetID)
-            TokenDAO.shared.save(token: remoteToken)
-            token = MixinTokenItem(token: remoteToken, balance: "0", isHidden: false, chain: nil)
-        }
-        if token.chain == nil {
-            let chain: Chain
-            if let localChain = ChainDAO.shared.chain(chainId: token.chainID) {
-                chain = localChain
-            } else {
-                let remoteChain = try await NetworkAPI.chain(id: token.chainID)
-                ChainDAO.shared.save([remoteChain])
-                Web3ChainDAO.shared.save([remoteChain])
-                chain = remoteChain
-            }
-            return MixinTokenItem(token: token, balance: token.balance, isHidden: token.isHidden, chain: chain)
-        } else {
-            return token
         }
     }
     

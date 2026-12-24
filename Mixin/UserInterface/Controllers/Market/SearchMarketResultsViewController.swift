@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class SearchMarketResultsViewController: UIViewController {
     
@@ -9,11 +9,12 @@ final class SearchMarketResultsViewController: UIViewController {
         case perpetual = 2
     }
     
-    private let queue = OperationQueue()
+    private let session: SignedInSession
     private let aggregatedDisplayCount = 3
     
     private weak var collectionView: UICollectionView!
     
+    private var searchTask: Task<Void, Never>?
     private var categorySelectorCollectionView: UICollectionView!
     private var categoryController: CategoryController!
     
@@ -25,7 +26,8 @@ final class SearchMarketResultsViewController: UIViewController {
         categoryController.selectedCategory
     }
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -36,7 +38,6 @@ final class SearchMarketResultsViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         
-        queue.maxConcurrentOperationCount = 1
         view.backgroundColor = R.color.background()
         
         let categorySelectorLayout = {
@@ -174,7 +175,7 @@ final class SearchMarketResultsViewController: UIViewController {
             return
         }
         lastKeyword = keyword
-        queue.cancelAllOperations()
+        searchTask?.cancel()
         
         guard !keyword.isEmpty else {
             clear()
@@ -182,58 +183,48 @@ final class SearchMarketResultsViewController: UIViewController {
             return
         }
         
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op, weak self] in
-            Thread.sleep(forTimeInterval: 0.5)
-            
-            guard !op.isCancelled else {
-                return
-            }
-            let localCrypto = MarketDAO.shared.markets(keyword: keyword, limit: nil)
-            let localPerps = PerpsMarketDAO.shared.availableMarkets(keyword: keyword, limit: nil)
-            DispatchQueue.main.async {
-                guard let self, self.lastKeyword == keyword else {
+        searchTask = Task { [weak self, session] in
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+                try Task.checkCancellation()
+                let localCrypto = try await session.client.markets(keyword: keyword, limit: nil)
+                let localPerps = try await session.perpsStore.markets.availableMarkets(keyword: keyword, limit: nil)
+                guard let self, !Task.isCancelled, self.lastKeyword == keyword else {
                     return
                 }
                 self.cryptoSearchResults = localCrypto
                 self.perpsSearchResults = localPerps
                 self.collectionView.reloadData()
                 self.checkEmpty()
-            }
-            
-            guard !op.isCancelled else {
-                return
-            }
-            RouteAPI.markets(keyword: keyword, queue: .global()) { [weak self] result in
-                switch result {
-                case .success(let markets):
-                    MarketDAO.shared.save(markets: markets, dataSource: .other)
-                    let combinedResults = MarketDAO.shared.markets(keyword: keyword, limit: nil)
-                    DispatchQueue.main.async {
-                        guard let self, self.lastKeyword == keyword else {
-                            return
-                        }
-                        self.cryptoSearchResults = combinedResults
-                        self.collectionView.reloadData()
-                        self.checkEmpty()
-                        completion()
-                    }
-                case .failure:
-                    DispatchQueue.main.async {
-                        guard let self, self.lastKeyword == keyword else {
-                            return
-                        }
-                        completion()
-                    }
+                
+                try Task.checkCancellation()
+                let remoteMarkets = try await session.route.markets.search(keyword: keyword)
+                let records = try remoteMarkets.map {
+                    try UserStore.MarketRecord(record: $0, coinID: $0.coinID, assetIDs: $0.assetIDs ?? [])
                 }
+                try await session.client.saveMarkets(records, list: .other, createdAt: Date().toUTCString())
+                let combinedResults = try await session.client.markets(keyword: keyword, limit: nil)
+                guard !Task.isCancelled, self.lastKeyword == keyword else {
+                    return
+                }
+                self.cryptoSearchResults = combinedResults
+                self.collectionView.reloadData()
+                self.checkEmpty()
+                completion()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.lastKeyword == keyword else {
+                    return
+                }
+                completion()
             }
         }
-        queue.addOperation(op)
     }
     
     func clear() {
         lastKeyword = nil
-        queue.cancelAllOperations()
+        searchTask?.cancel()
         select(category: .aggregated)
         cryptoSearchResults = []
         perpsSearchResults = []
@@ -373,7 +364,11 @@ extension SearchMarketResultsViewController: UICollectionViewDataSource {
         case .aggregated:
             if indexPath.section == 0, indexPath.item < cryptoSearchResults.count {
                 let market = cryptoSearchResults[indexPath.item]
-                cell.load(market: market, subtitle: .name)
+                cell.load(
+                    market: market,
+                    subtitle: .name,
+                    currency: session.client.fiatCurrency,
+                )
             } else if indexPath.section == 1, indexPath.item < perpsSearchResults.count {
                 let market = perpsSearchResults[indexPath.item]
                 cell.load(market: market)
@@ -381,7 +376,11 @@ extension SearchMarketResultsViewController: UICollectionViewDataSource {
         case .crypto:
             if indexPath.item < cryptoSearchResults.count {
                 let market = cryptoSearchResults[indexPath.item]
-                cell.load(market: market, subtitle: .name)
+                cell.load(
+                    market: market,
+                    subtitle: .name,
+                    currency: session.client.fiatCurrency,
+                )
             }
         case .perpetual:
             if indexPath.item < perpsSearchResults.count {

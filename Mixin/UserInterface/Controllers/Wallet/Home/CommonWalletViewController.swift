@@ -1,6 +1,7 @@
 import UIKit
+import MixinClient
 import OrderedCollections
-import MixinServices
+import MixinFoundation
 
 final class CommonWalletViewController: WalletViewController {
     
@@ -18,9 +19,9 @@ final class CommonWalletViewController: WalletViewController {
     
     private weak var renamingInputController: UIAlertController?
     
-    init(wallet: Web3Wallet) {
+    init(session: SignedInSession, wallet: Web3Wallet) {
         self.wallet = wallet
-        super.init()
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -65,6 +66,7 @@ final class CommonWalletViewController: WalletViewController {
         )
         
         let pendingTransactionLoader = CommonWalletPendingTransactionLoader(
+            session: session,
             walletID: wallet.walletID
         )
         self.pendingTransactionObserver = pendingTransactionLoader
@@ -89,9 +91,9 @@ final class CommonWalletViewController: WalletViewController {
     }
     
     override func searchAction(_ sender: Any) {
-        let modelController = CommonWalletSearchModelController(wallet: wallet)
+        let modelController = CommonWalletSearchModelController(session: session, wallet: wallet)
         modelController.delegate = self
-        let search = WalletSearchViewController(modelController: modelController)
+        let search = WalletSearchViewController(session: session, modelController: modelController)
         navigationController?.pushViewController(search, animated: true)
     }
     
@@ -100,6 +102,7 @@ final class CommonWalletViewController: WalletViewController {
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: R.string.localizable.all_transactions(), style: .default, handler: { (_) in
             let history = Web3TransactionHistoryViewController(
+                session: self.session,
                 wallet: wallet,
                 type: nil,
                 availability: self.availability,
@@ -107,7 +110,7 @@ final class CommonWalletViewController: WalletViewController {
             self.navigationController?.pushViewController(history, animated: true)
         }))
         sheet.addAction(UIAlertAction(title: R.string.localizable.hidden_assets(), style: .default, handler: { (_) in
-            let hidden = HiddenWeb3TokensViewController(wallet: wallet, availability: self.availability)
+            let hidden = HiddenWeb3TokensViewController(session: self.session, wallet: wallet, availability: self.availability)
             self.navigationController?.pushViewController(hidden, animated: true)
         }))
         switch legacyRenaming {
@@ -126,12 +129,13 @@ final class CommonWalletViewController: WalletViewController {
             case .mnemonics(let mnemonics):
                 sheet.addAction(UIAlertAction(title: R.string.localizable.show_mnemonic_phrase(), style: .default, handler: { (_) in
                     let introduction = AddWalletIntroductionViewController(
+                        session: self.session,
                         action: .exportSecret(.mnemonics(mnemonics))
                     )
                     self.navigationController?.pushViewController(introduction, animated: true)
                 }))
                 sheet.addAction(UIAlertAction(title: R.string.localizable.show_private_key(), style: .default, handler: { (_) in
-                    let introduction = ExportPrivateKeyNetworkSelectorViewController(wallet: wallet, mnemonics: mnemonics)
+                    let introduction = ExportPrivateKeyNetworkSelectorViewController(session: self.session, wallet: wallet, mnemonics: mnemonics)
                     self.present(introduction, animated: true)
                 }))
             default:
@@ -145,6 +149,7 @@ final class CommonWalletViewController: WalletViewController {
             case let .privateKey(privateKey, kind):
                 sheet.addAction(UIAlertAction(title: R.string.localizable.show_private_key(), style: .default, handler: { (_) in
                     let introduction = AddWalletIntroductionViewController(
+                        session: self.session,
                         action: .exportSecret(.privateKey(privateKey, kind))
                     )
                     self.navigationController?.pushViewController(introduction, animated: true)
@@ -172,7 +177,7 @@ final class CommonWalletViewController: WalletViewController {
         guard let token = tokens[assetID] else {
             return
         }
-        tokenCell.load(web3Token: token)
+        tokenCell.load(web3Token: token, currency: session.client.fiatCurrency)
     }
     
     override func configure(transactionCell: TransactionCell, withTransactionOf id: String) {
@@ -183,12 +188,13 @@ final class CommonWalletViewController: WalletViewController {
     }
     
     override func viewAllTokens() {
-        let tokens = Web3TokensViewController(wallet: wallet)
+        let tokens = Web3TokensViewController(session: self.session, wallet: wallet)
         navigationController?.pushViewController(tokens, animated: true)
     }
     
     override func viewAllTransactions() {
         let history = Web3TransactionHistoryViewController(
+            session: self.session,
             wallet: wallet,
             type: nil,
             availability: availability,
@@ -197,13 +203,8 @@ final class CommonWalletViewController: WalletViewController {
     }
     
     @objc private func reloadTokensFromRemote() {
-        let jobs = [
-            RefreshWeb3WalletTokenJob(walletID: wallet.walletID),
-            SyncWeb3TransactionJob(walletID: wallet.walletID),
-        ]
-        for job in jobs {
-            ConcurrentJobQueue.shared.addJob(job: job)
-        }
+        session.managedTasks.submit(RefreshWeb3WalletTokenTask(walletID: wallet.walletID))
+        session.managedTasks.submit(SyncWeb3TransactionTask(walletID: wallet.walletID))
     }
     
     @objc private func reloadDataIfWalletMatch(_ notification: Notification) {
@@ -219,178 +220,188 @@ final class CommonWalletViewController: WalletViewController {
     @objc private func reloadData() {
         let displayItemsCount = itemsCount
         let hasMoreDeterminatingItemsCount = itemsCount + 1
-        DispatchQueue.global().async { [weak self, wallet] in
-            let walletID = wallet.walletID
-            let addresses = Web3AddressDAO.shared.addresses(walletID: walletID)
-            let chainIDs = Set(addresses.map(\.chainID))
-            let importedSecret: CommonWalletImportedSecret?
-            let action: WalletOverview.Action?
-            let watchingAddresses: WatchingAddresses?
-            switch wallet.category.knownCase {
-            case .classic:
-                importedSecret = nil
-                action = .general
-                watchingAddresses = nil
-            case .importedMnemonic:
-                if let mnemonics = AppGroupKeychain.importedMnemonics(walletID: walletID) {
-                    importedSecret = .mnemonics(mnemonics)
-                } else {
+        Task { [weak self, session, wallet] in
+            do {
+                let walletID = wallet.walletID
+                let addresses = try await session.web3Store.addresses.addresses(walletID: walletID)
+                let chainIDs = Set(addresses.map(\.chainID))
+                let importedSecret: CommonWalletImportedSecret?
+                let action: WalletOverview.Action?
+                let watchingAddresses: WatchingAddresses?
+                switch wallet.category.knownCase {
+                case .classic:
                     importedSecret = nil
-                }
-                action = importedSecret == nil ? .importSecret(.importMnemonics) : .general
-                watchingAddresses = nil
-            case .importedPrivateKey:
-                if let privateKey = AppGroupKeychain.importedPrivateKey(walletID: walletID) {
-                    let kind: Web3Chain.Kind? = .singleKindWallet(chainIDs: chainIDs)
-                    switch kind {
-                    case .bitcoin:
-                        importedSecret = .privateKey(privateKey, .bitcoin)
-                    case .pearl:
-                        importedSecret = .privateKey(privateKey, .pearl)
-                    case .evm:
-                        importedSecret = .privateKey(privateKey, .evm)
-                    case .solana:
-                        importedSecret = .privateKey(privateKey, .solana)
-                    case .none:
+                    action = .general
+                    watchingAddresses = nil
+                case .importedMnemonic:
+                    let mnemonics = try await session.client.secrets { [walletID] store in
+                        try store.importedMnemonics(walletID: walletID)
+                    }
+                    if let mnemonics {
+                        importedSecret = .mnemonics(mnemonics)
+                    } else {
                         importedSecret = nil
                     }
-                } else {
+                    action = importedSecret == nil ? .importSecret(.importMnemonics) : .general
+                    watchingAddresses = nil
+                case .importedPrivateKey:
+                    let privateKey = try await session.client.secrets { [walletID] store in
+                        try store.importedPrivateKey(walletID: walletID)
+                    }
+                    if let privateKey {
+                        let kind: Web3Chain.Kind? = .singleKindWallet(chainIDs: chainIDs)
+                        switch kind {
+                        case .bitcoin:
+                            importedSecret = .privateKey(privateKey, .bitcoin)
+                        case .pearl:
+                            importedSecret = .privateKey(privateKey, .pearl)
+                        case .evm:
+                            importedSecret = .privateKey(privateKey, .evm)
+                        case .solana:
+                            importedSecret = .privateKey(privateKey, .solana)
+                        case .none:
+                            importedSecret = nil
+                        }
+                    } else {
+                        importedSecret = nil
+                    }
+                    action = importedSecret == nil ? .importSecret(.importPrivateKey) : .general
+                    watchingAddresses = nil
+                case .watchAddress, .none:
                     importedSecret = nil
+                    action = nil
+                    watchingAddresses = WatchingAddresses(addresses: addresses)
                 }
-                action = importedSecret == nil ? .importSecret(.importPrivateKey) : .general
-                watchingAddresses = nil
-            case .watchAddress, .none:
-                importedSecret = nil
-                action = nil
-                watchingAddresses = WatchingAddresses(addresses: addresses)
-            }
-            
-            let availability = Web3Wallet.Availability(
-                wallet: wallet,
-                importedSecret: importedSecret,
-                supportedChainIDs: chainIDs,
-            )
-            
-            let remoteBanners = AppBanner.loadFromCache(
-                placement: .wallet,
-                chainIDs: chainIDs,
-            )
-            
-            let tray: WalletOverview.Tray?
-            if let watchingAddresses {
-                let description = R.string.localizable.you_are_watching_address(
-                    watchingAddresses.prettyFormatted
+                
+                let availability = Web3Wallet.Availability(
+                    wallet: wallet,
+                    importedSecret: importedSecret,
+                    supportedChainIDs: chainIDs,
                 )
-                tray = .watching(description: description)
-            } else {
-                let pendingTransactions = Web3TransactionDAO.shared.pendingTransactions(walletID: walletID)
-                if pendingTransactions.isEmpty {
-                    tray = nil
+                
+                let remoteBanners = try await AppBanner.loadFromCache(
+                    client: session.client,
+                    placement: .wallet,
+                    chainIDs: chainIDs,
+                )
+                
+                let tray: WalletOverview.Tray?
+                if let watchingAddresses {
+                    let description = R.string.localizable.you_are_watching_address(
+                        watchingAddresses.prettyFormatted
+                    )
+                    tray = .watching(description: description)
                 } else {
-                    tray = .pendingTransactions(pendingTransactions)
+                    let pendingTransactions = try await session.web3Store.transactions.pendingTransactions(walletID: walletID)
+                    if pendingTransactions.isEmpty {
+                        tray = nil
+                    } else {
+                        tray = .pendingTransactions(pendingTransactions)
+                    }
                 }
-            }
-            
-            var snapshot = DataSourceSnapshot()
-            
-            let tokens = Web3TokenDAO.shared.notHiddenTokens(
-                walletID: walletID,
-                includesZeroBalanceItems: true,
-                limit: hasMoreDeterminatingItemsCount,
-            )
-            let hasMoreToken = tokens.count > displayItemsCount
-            let hasPositiveBalanceToken = tokens.contains { item in
-                item.decimalBalance > 0
-            }
-            let displayTokens = tokens
-                .prefix(displayItemsCount)
-                .reduce(into: OrderedDictionary()) { result, item in
-                    result[item.assetID] = item
-                }
-            
-            let transactions = Web3TransactionDAO.shared.transactions(
-                walletID: walletID,
-                filter: .init(),
-                order: .newest,
-                limit: hasMoreDeterminatingItemsCount,
-            )
-            let hasTransaction = !transactions.isEmpty
-            let hasMoreTransactions = transactions.count > displayItemsCount
-            let displayTransactions = transactions
-                .prefix(displayItemsCount)
-                .reduce(into: OrderedDictionary()) { result, item in
-                    result[item.transactionHash] = item
-                }
-            var assetIDs: Set<String> = []
-            for tx in displayTransactions.values {
-                assetIDs.formUnion(tx.allAssetIDs)
-            }
-            let tokenSymbols = Web3TokenDAO.shared.tokenSymbols(ids: assetIDs)
-                .mapValues { symbol in
-                    TextTruncation.truncateTail(string: symbol, prefixCount: 8)
-                }
-            
-            let tokensValue = Web3TokenDAO.shared.notHiddenUSDBalanceSum(walletID: walletID)
-            let formattedTokensValue = CurrencyFormatter.localizedString(
-                from: tokensValue * Currency.current.decimalRate,
-                format: .fiatMoneyPrecision,
-                sign: .never,
-                symbol: .currencySymbol
-            )
-            let btcPrice = TokenDAO.shared.usdPrice(assetID: AssetID.btc)
-            let overview = WalletOverview(
-                tokensValue: tokensValue,
-                perpsValue: 0,
-                cashValue: 0,
-                earnValue: 0,
-                btcPrice: btcPrice
-            )
-            
-            let isAvailable = switch availability {
-            case .always:
-                true
-            case .never, .afterImportingMnemonics, .afterImportingPrivateKey:
-                false
-            }
-            if !isAvailable || hasPositiveBalanceToken || hasTransaction {
-                snapshot.appendSections([.overview])
-                snapshot.appendItems([.overview], toSection: .overview)
-            } else {
-                snapshot.appendSections([.emptyWalletInstruction])
-                snapshot.appendItems([.emptyWalletInstruction], toSection: .emptyWalletInstruction)
-            }
-            
-            if !tokens.isEmpty {
-                snapshot.appendSections([.tokens])
-                snapshot.appendItems(
-                    displayTokens.values.map({ Item.token(assetID: $0.assetID) }),
-                    toSection: .tokens
+                
+                var snapshot = DataSourceSnapshot()
+                
+                let tokens = try await session.web3Store.tokens.notHiddenTokens(
+                    walletID: walletID,
+                    includesZeroBalanceItems: true,
+                    limit: hasMoreDeterminatingItemsCount,
                 )
-            }
-            if !transactions.isEmpty {
-                snapshot.appendSections([.transactions])
-                snapshot.appendItems(
-                    displayTransactions.values.map({ Item.transaction(id: $0.transactionHash) }),
-                    toSection: .transactions
+                let hasMoreToken = tokens.count > displayItemsCount
+                let hasPositiveBalanceToken = tokens.contains { item in
+                    item.decimalBalance > 0
+                }
+                let displayTokens = tokens
+                    .prefix(displayItemsCount)
+                    .reduce(into: OrderedDictionary()) { result, item in
+                        result[item.assetID] = item
+                    }
+                
+                let transactions = try await session.web3Store.transactions.transactions(
+                    walletID: walletID,
+                    offset: nil,
+                    filter: .init(),
+                    order: .newest,
+                    limit: hasMoreDeterminatingItemsCount,
                 )
-            }
-            
-            snapshot.appendSections([.support, .benefit])
-            snapshot.appendItems(
-                [.support(.contactUs), .support(.helpCenter)],
-                toSection: .support
-            )
-            snapshot.appendItems(
-                [.benefit(.commonWallet)],
-                toSection: .benefit
-            )
-            
-            let renaming = WalletDigest.LegacyClassicWalletRenaming(
-                wallet: .common(wallet),
-                hasLegacyAddress: addresses.contains { $0.path == nil }
-            )
-            
-            DispatchQueue.main.async {
+                let hasTransaction = !transactions.isEmpty
+                let hasMoreTransactions = transactions.count > displayItemsCount
+                let displayTransactions = transactions
+                    .prefix(displayItemsCount)
+                    .reduce(into: OrderedDictionary()) { result, item in
+                        result[item.transactionHash] = item
+                    }
+                var assetIDs: Set<String> = []
+                for tx in displayTransactions.values {
+                    assetIDs.formUnion(tx.allAssetIDs)
+                }
+                let tokenSymbols = try await session.web3Store.tokens.tokenSymbols(ids: Array(assetIDs))
+                    .mapValues { symbol in
+                        TextTruncation.truncateTail(string: symbol, prefixCount: 8)
+                    }
+                
+                let tokensValue = try await session.web3Store.tokens.notHiddenUSDBalanceSum(walletID: walletID)
+                let currency = session.client.fiatCurrency
+                let formattedTokensValue = CurrencyFormatter.localizedString(
+                    from: tokensValue * currency.decimalRate,
+                    format: .fiatMoneyPrecision,
+                    sign: .never,
+                    symbol: .currencySymbol(currency)
+                )
+                let btcPrice = try await session.client.usdPrice(assetID: AssetID.btc)
+                let overview = WalletOverview(
+                    currency: currency,
+                    tokensValue: tokensValue,
+                    perpsValue: 0,
+                    cashValue: 0,
+                    earnValue: 0,
+                    btcPrice: btcPrice
+                )
+                
+                let isAvailable = switch availability {
+                case .always:
+                    true
+                case .never, .afterImportingMnemonics, .afterImportingPrivateKey:
+                    false
+                }
+                if !isAvailable || hasPositiveBalanceToken || hasTransaction {
+                    snapshot.appendSections([.overview])
+                    snapshot.appendItems([.overview], toSection: .overview)
+                } else {
+                    snapshot.appendSections([.emptyWalletInstruction])
+                    snapshot.appendItems([.emptyWalletInstruction], toSection: .emptyWalletInstruction)
+                }
+                
+                if !tokens.isEmpty {
+                    snapshot.appendSections([.tokens])
+                    snapshot.appendItems(
+                        displayTokens.values.map({ Item.token(assetID: $0.assetID) }),
+                        toSection: .tokens
+                    )
+                }
+                if !transactions.isEmpty {
+                    snapshot.appendSections([.transactions])
+                    snapshot.appendItems(
+                        displayTransactions.values.map({ Item.transaction(id: $0.transactionHash) }),
+                        toSection: .transactions
+                    )
+                }
+                
+                snapshot.appendSections([.support, .benefit])
+                snapshot.appendItems(
+                    [.support(.contactUs), .support(.helpCenter)],
+                    toSection: .support
+                )
+                snapshot.appendItems(
+                    [.benefit(.commonWallet)],
+                    toSection: .benefit
+                )
+                
+                let renaming = WalletDigest.LegacyClassicWalletRenaming(
+                    wallet: .common(wallet),
+                    hasLegacyAddress: addresses.contains { $0.path == nil }
+                )
+                
                 guard let self = self else {
                     return
                 }
@@ -421,6 +432,7 @@ final class CommonWalletViewController: WalletViewController {
                     self.titleLabel.text = wallet.name
                 }
                 self.walletActionHandler = CommonWalletOverviewActionHandler(
+                    session: self.session,
                     wallet: wallet,
                     availability: availability,
                     supportedChainIDs: chainIDs,
@@ -432,6 +444,8 @@ final class CommonWalletViewController: WalletViewController {
                 self.applySnapshot(snapshot, remoteBanners: remoteBanners, mode: .reloadData)
                 self.reloadBannersIfAllowed(chainIDs: chainIDs)
                 self.updateDappConnectionWalletIfNeeded()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "CommonWalletViewController")
             }
         }
     }
@@ -480,6 +494,7 @@ extension CommonWalletViewController: UICollectionViewDelegate {
         case .token(let assetID):
             if let token = tokens[assetID] {
                 let viewController = Web3TokenViewController(
+                    session: self.session,
                     wallet: wallet,
                     token: token,
                     availability: availability
@@ -489,6 +504,7 @@ extension CommonWalletViewController: UICollectionViewDelegate {
         case .transaction(let id):
             if let transaction = transactions[id] {
                 let viewController = Web3TransactionViewController(
+                    session: session,
                     wallet: wallet,
                     transaction: transaction,
                     availability: availability,
@@ -509,6 +525,7 @@ extension CommonWalletViewController: CommonWalletSearchModelController.Delegate
         didSelectToken token: Web3TokenItem,
     ) {
         let controller = Web3TokenViewController(
+            session: self.session,
             wallet: wallet,
             token: token,
             availability: availability,
@@ -529,28 +546,26 @@ extension CommonWalletViewController {
         // If its category is classic and it has no path, the backend will assign
         // a default path with index 0. Therefore, after renaming, the wallet’s addresses
         // should be updated to avoid renaming it again.
-        Logger.web3.info(category: "WalletView", message: "Will rename legacy wallet")
+        session.client.logs.web3.info(category: "WalletView", message: "Will rename legacy wallet")
         let walletID = wallet.walletID
-        Task { [weak self] in
+        Task { [weak self, session] in
             do {
-                let wallet = try await RouteAPI.renameWallet(
+                let wallet = try await session.route.web3.renameWallet(
                     id: walletID,
-                    name: R.string.localizable.common_wallet()
+                    name: R.string.localizable.common_wallet(),
                 )
-                Web3WalletDAO.shared.save(wallets: [wallet], addresses: [])
-                let addresses = try await RouteAPI.addresses(walletID: walletID)
-                Web3AddressDAO.shared.save(addresses: addresses)
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    self.wallet = wallet
-                    self.legacyRenaming = .done
-                    self.title = wallet.name
-                    self.titleLabel.text = wallet.name
+                try await session.web3Store.wallets.save(wallets: [wallet], addresses: [])
+                let addresses = try await session.route.web3.addresses(walletID: walletID)
+                try await session.web3Store.addresses.save(addresses: addresses)
+                guard let self else {
+                    return
                 }
+                self.wallet = wallet
+                self.legacyRenaming = .done
+                self.title = wallet.name
+                self.titleLabel.text = wallet.name
             } catch {
-                Logger.web3.error(category: "WalletView", message: "Migrate: \(error)")
+                session.client.logs.web3.error(category: "WalletView", message: "Migrate: \(error)")
             }
         }
     }
@@ -558,10 +573,10 @@ extension CommonWalletViewController {
     private func updateDappConnectionWalletIfNeeded() {
         switch availability {
         case .always:
-            if AppGroupUserDefaults.Wallet.dappConnectionWalletID != wallet.walletID {
-                AppGroupUserDefaults.Wallet.dappConnectionWalletID = wallet.walletID
+            if session.client.userDefaults.wallet[.dappConnectionWalletID] != wallet.walletID {
+                session.client.userDefaults.wallet[.dappConnectionWalletID] = wallet.walletID
                 UIApplication.shared.homeContainerViewController?.clipSwitcher.reloadWebViews()
-                WalletConnectService.shared.updateSessions(with: wallet)
+                session.walletConnect.updateSessions(with: wallet)
             }
         case .never, .afterImportingMnemonics, .afterImportingPrivateKey:
             break
@@ -591,19 +606,15 @@ extension CommonWalletViewController {
         }
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        RouteAPI.renameWallet(id: wallet.walletID, name: name, queue: .main) { [weak self] result in
-            switch result {
-            case let .success(wallet):
-                DispatchQueue.global().async {
-                    Web3WalletDAO.shared.save(wallets: [wallet], addresses: [])
-                }
-                if let self {
-                    self.wallet = wallet
-                    self.title = wallet.name
-                    self.titleLabel.text = wallet.name
-                }
+        Task { [weak self, session, wallet] in
+            do {
+                let updated = try await session.route.web3.renameWallet(id: wallet.walletID, name: name)
+                try await session.web3Store.wallets.save(wallets: [updated], addresses: [])
+                self?.wallet = updated
+                self?.title = updated.name
+                self?.titleLabel.text = updated.name
                 hud.set(style: .notification, text: R.string.localizable.changed())
-            case let .failure(error):
+            } catch {
                 hud.set(style: .error, text: error.localizedDescription)
             }
             hud.scheduleAutoHidden()
@@ -611,13 +622,13 @@ extension CommonWalletViewController {
     }
     
     private func deleteWallet() {
-        let deleteWallet = DeleteWalletViewController(wallet: wallet) { [weak self] in
+        let deleteWallet = DeleteWalletViewController(session: session, wallet: wallet) { [weak self] in
             guard let self else {
                 return
             }
             self.switchFromWallets(self)
         }
-        let authentication = AuthenticationViewController(intent: deleteWallet)
+        let authentication = AuthenticationViewController(session: session, intent: deleteWallet)
         present(authentication, animated: true)
     }
     

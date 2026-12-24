@@ -1,8 +1,14 @@
+import MixinClient
+import Alamofire
+import Zip
 import UIKit
+import MixinFoundation
 import MobileCoreServices
 import AVKit
 import SDWebImage
-import MixinServices
+import MessagingEngine
+import MixinStorage
+import MixinTransport
 
 final class ConversationViewController: UIViewController {
     
@@ -37,6 +43,9 @@ final class ConversationViewController: UIViewController {
     @IBOutlet weak var showInputWrapperConstraint: NSLayoutConstraint!
     @IBOutlet weak var hideInputWrapperConstraint: NSLayoutConstraint!
     
+    var client: MixinClient {
+        dataSource.client
+    }
     var dataSource: ConversationDataSource!
     var composer: ConversationMessageComposer!
     var conversationId: String {
@@ -91,8 +100,10 @@ final class ConversationViewController: UIViewController {
     private var conversationInputViewController: ConversationInputViewController!
     private var previewDocumentController: UIDocumentInteractionController?
     private var previewDocumentMessageId: String?
-    private var myInvitation: Message?
+    private var inviterID: String?
     private var isShowingKeyboard = false
+    private(set) var session: SignedInSession!
+    private var eventTask: Task<Void, Never>?
     private var groupCallIndicatorCenterYConstraint: NSLayoutConstraint?
     private var makeInputTextViewFirstResponderOnAppear = false
     private var canPinMessages = false
@@ -153,6 +164,7 @@ final class ConversationViewController: UIViewController {
     
     private lazy var pinMessageBannerView: PinMessageBannerView = {
         let banner = R.nib.pinMessageBannerView(withOwner: nil)!
+        banner.messageLabel.font = session.messageFonts.current.cardSubtitle
         banner.isHidden = true
         banner.delegate = self
         if let indicator = groupCallIndicatorViewIfLoaded {
@@ -237,41 +249,63 @@ final class ConversationViewController: UIViewController {
     }
     
     deinit {
-        AppGroupUserDefaults.User.currentConversationId = nil
+        eventTask?.cancel()
+        if let dataSource {
+            dataSource.client.userDefaults.user.modify(.currentConversationID) { current in
+                if current == dataSource.conversationId {
+                    current = nil
+                }
+            }
+        }
         NotificationCenter.default.removeObserver(self)
     }
     
     // MARK: - Factory
-    class func instance(conversation: ConversationItem, highlight: ConversationDataSource.Highlight? = nil) -> ConversationViewController {
-        let vc = R.storyboard.chat.conversation()!
-        let dataSource = ConversationDataSource(conversation: conversation, highlight: highlight)
-        let ownerUser: UserItem?
-        if dataSource.category == .contact {
-            ownerUser = UserDAO.shared.getUser(userId: dataSource.conversation.ownerId)
-        } else {
-            ownerUser = nil
-        }
-        vc.ownerUser = ownerUser
-        vc.dataSource = dataSource
-        vc.composer = ConversationMessageComposer(dataSource: dataSource, ownerUser: ownerUser)
-        return vc
+    class func instance(session: SignedInSession, conversation: ConversationItem) -> ConversationViewController {
+        instance(session: session, conversation: conversation, highlight: nil)
     }
     
-    class func instance(ownerUser: UserItem) -> ConversationViewController {
-        let vc = R.storyboard.chat.conversation()!
-        vc.ownerUser = ownerUser
-        let conversationId = ConversationDAO.shared.makeConversationId(userId: myUserId, ownerUserId: ownerUser.userId)
-        let conversation = ConversationDAO.shared.getConversation(conversationId: conversationId)
-            ?? ConversationItem(ownerUser: ownerUser)
-        let dataSource = ConversationDataSource(conversation: conversation)
-        vc.dataSource = dataSource
-        vc.composer = ConversationMessageComposer(dataSource: dataSource, ownerUser: ownerUser)
-        return vc
+    class func instance(
+        session: SignedInSession,
+        conversation: ConversationItem,
+        highlight: ConversationDataSource.Highlight?,
+    ) -> ConversationViewController {
+        let controller = R.storyboard.chat.conversation()!
+        let dataSource = ConversationDataSource(
+            client: session.client,
+            messageFonts: session.messageFonts,
+            conversation: conversation,
+            highlight: highlight,
+            ownerUser: nil,
+        )
+        controller.session = session
+        controller.dataSource = dataSource
+        controller.composer = ConversationMessageComposer(dataSource: dataSource, ownerUser: nil)
+        return controller
+    }
+    
+    class func instance(session: SignedInSession, ownerUser: UserItem) -> ConversationViewController {
+        let userID = session.client.userID
+        let id = UUID.uniqueObjectIDString(min(userID, ownerUser.userId) + max(userID, ownerUser.userId))
+        let conversation = ConversationItem(ownerUser: ownerUser, id: id)
+        let controller = instance(session: session, conversation: conversation)
+        controller.ownerUser = ownerUser
+        controller.composer.ownerUser = ownerUser
+        return controller
     }
     
     // MARK: - Life cycle
     override func viewDidLoad() {
         super.viewDidLoad()
+        guard dataSource != nil else {
+            return
+        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(messageFontsDidChange),
+            name: MessageFontSet.didChange,
+            object: session.messageFonts,
+        )
         
         let titleView = R.nib.conversationTitleView(withOwner: self)!
         titleView.addTarget(self, action: #selector(profileAction(_:)), for: .touchUpInside)
@@ -303,7 +337,7 @@ final class ConversationViewController: UIViewController {
         wallpaperImageView.snp.makeConstraints { (make) in
             make.height.equalTo(UIScreen.main.bounds.height)
         }
-        wallpaperImageView.wallpaper = Wallpaper.wallpaper(for: .conversation(conversationId))
+        wallpaperImageView.wallpaper = Wallpaper.wallpaper(for: .conversation(conversationId), client: client)
         tableView.snp.makeConstraints { (make) in
             make.height.equalTo(UIScreen.main.bounds.height)
         }
@@ -342,7 +376,7 @@ final class ConversationViewController: UIViewController {
         mentionCountLabel.contentInset = UIEdgeInsets(top: 1, left: 6, bottom: 1, right: 6)
         unreadBadgeLabel.contentInset = UIEdgeInsets(top: 1, left: 6, bottom: 1, right: 6)
         if dataSource.category == .group {
-            let hasUnreadAnnouncement = AppGroupUserDefaults.User.hasUnreadAnnouncement[conversationId] ?? false
+            let hasUnreadAnnouncement = self.client.userDefaults.user[.hasUnreadAnnouncement][conversationId] ?? false
             if hasUnreadAnnouncement {
                 updateAnnouncementBadge(announcement: dataSource.conversation.announcement)
             } else {
@@ -351,13 +385,38 @@ final class ConversationViewController: UIViewController {
         } else {
             showScamAnnouncementIfNeeded()
         }
+        var needsAsyncContactLoad = false
+        if dataSource.category == .contact {
+            do {
+                let ownerID = dataSource.conversation.ownerId
+                let (local, owner) = try client.readChatSync { db in
+                    try (
+                        db.conversation(ConversationItem.self, id: conversationId),
+                        db.user(UserItem.self, id: ownerID),
+                    )
+                }
+                if let local {
+                    dataSource.update(conversation: local)
+                    composer.expireIn = local.expireIn
+                }
+                if let owner {
+                    ownerUser = owner
+                    composer.ownerUser = owner
+                }
+            } catch {
+                needsAsyncContactLoad = true
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.error(category: "Chat", message: "\(error)")
+                }
+            }
+        }
         dataSource.ownerUser = ownerUser
         dataSource.tableView = tableView
         updateStrangerActionView()
         inputWrapperView.isHidden = false
         updateNavigationBar()
         updateNavigationBarHeightAndTableViewTopInset()
-        conversationInputViewController = R.storyboard.chat.input()
+        conversationInputViewController = ConversationInputViewController.instance(messageFonts: session.messageFonts)
         addChild(conversationInputViewController)
         inputWrapperView.addSubview(conversationInputViewController.view)
         conversationInputViewController.view.snp.makeConstraints({ (make) in
@@ -406,85 +465,107 @@ final class ConversationViewController: UIViewController {
             conversationInputViewController.update(opponentUser: user)
             conversationInputViewController.detectsMentionToken = user.isBot
         }
-        AppGroupUserDefaults.User.currentConversationId = conversationId
-        dataSource.initData(completion: finishInitialLoading)
-        
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(conversationDidChange(_:)), name: MixinServices.conversationDidChangeNotification, object: nil)
-        center.addObserver(self, selector: #selector(usersDidChange(_:)), name: UserDAO.usersDidChangeNotification, object: nil)
-        center.addObserver(self, selector: #selector(participantDidChange(_:)), name: ParticipantDAO.participantDidChangeNotification, object: nil)
-        center.addObserver(self, selector: #selector(didAddMessageOutOfBounds(_:)), name: ConversationDataSource.newMessageOutOfVisibleBoundsNotification, object: dataSource)
-        center.addObserver(self, selector: #selector(audioMessagePlayingManagerWillPlayNextNode(_:)), name: AudioMessagePlayingManager.willPlayNextNotification, object: AudioMessagePlayingManager.shared)
-        center.addObserver(self, selector: #selector(willRecallMessage(_:)), name: SendMessageService.willRecallMessageNotification, object: nil)
-        center.addObserver(self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
-        center.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
-        center.addObserver(self, selector: #selector(pinMessageDidSave(_:)), name: PinMessageDAO.didSaveNotification, object: nil)
-        center.addObserver(self, selector: #selector(pinMessageDidDelete(_:)), name: PinMessageDAO.didDeleteNotification, object: nil)
-        center.addObserver(self, selector: #selector(pinMessageBannerDidChange), name: AppGroupUserDefaults.User.pinMessageBannerDidChangeNotification, object: nil)
-        center.addObserver(self, selector: #selector(expiredMessageDidDelete(_:)), name: ExpiredMessageDAO.expiredMessageDidDeleteNotification, object: nil)
-        center.addObserver(self, selector: #selector(wallpaperDidChange), name: Wallpaper.wallpaperDidChangeNotification, object: nil)
-        
-        if dataSource.category == .group {
-            updateGroupCallIndicatorViewHidden()
-            CallService.shared.membersManager.loadMembersAsynchornously(forConversationWith: conversationId)
-            center.addObserver(self,
-                               selector: #selector(updateGroupCallIndicatorViewHidden),
-                               name: GroupCallMembersManager.membersDidChangeNotification,
-                               object: nil)
-            center.addObserver(self,
-                               selector: #selector(updateGroupCallIndicatorViewHidden),
-                               name: CallService.didActivateCallNotification,
-                               object: nil)
-            center.addObserver(self,
-                               selector: #selector(updateGroupCallIndicatorViewHidden),
-                               name: CallService.didDeactivateCallNotification,
-                               object: nil)
+        client.userDefaults.user[.currentConversationID] = conversationId
+        eventTask = Task { @MainActor [weak self, client] in
+            for await event in await client.events() {
+                guard !Task.isCancelled else {
+                    return
+                }
+                self?.receive(event)
+            }
         }
-        
-        if !dataSource.conversation.isExpirationResolved {
-            let conversationID = conversationId
-            DispatchQueue.global().async { [weak self] in
-                let result = ConversationAPI.getConversation(conversationId: conversationID)
-                DispatchQueue.main.async {
+        if needsAsyncContactLoad {
+            conversationInputViewController.view.isUserInteractionEnabled = false
+            Task { [weak self, client, conversationId, ownerID = dataSource.conversation.ownerId] in
+                do {
+                    let (local, owner) = try await client.readChat { db in
+                        try (db.conversation(ConversationItem.self, id: conversationId), db.user(UserItem.self, id: ownerID))
+                    }
                     guard let self else {
                         return
                     }
-                    let conversation = self.dataSource.conversation
-                    guard !conversation.isExpirationResolved || conversation.status != ConversationStatus.SUCCESS.rawValue else {
-                        return
+                    if let local {
+                        apply(local)
                     }
-                    if let local = ConversationDAO.shared.getConversation(conversationId: conversationID),
-                       local.status == ConversationStatus.SUCCESS.rawValue
-                    {
-                        conversation.expireIn = local.expireIn
-                        conversation.status = local.status
-                    } else {
-                        switch result {
-                        case .success(let response):
-                            conversation.expireIn = response.expireIn
-                        case .failure(.notFound):
-                            if !conversation.isExpirationResolved {
-                                conversation.expireIn = Conversation.defaultExpirationDuration
-                                conversation.status = ConversationStatus.START.rawValue
-                            }
-                        case .failure:
-                            if !conversation.isExpirationResolved {
-                                return
-                            }
-                        }
+                    if let owner {
+                        apply(owner)
                     }
-                    conversation.isExpirationResolved = true
-                    NotificationCenter.default.post(
-                        name: MixinServices.conversationDidChangeNotification,
-                        object: ConversationChange(conversationId: conversationID, action: .update(conversation: conversation)),
-                    )
+                } catch {
+                    if !MixinClientError.isLifecycleInterruption(error) {
+                        client.logs.general.error(category: "Chat", message: "\(error)")
+                    }
                 }
+                guard let self else {
+                    return
+                }
+                conversationInputViewController.view.isUserInteractionEnabled = true
+                dataSource.initData { [weak self] in
+                    self?.finishInitialLoading()
+                }
+            }
+        } else {
+            dataSource.initData { [weak self] in
+                self?.finishInitialLoading()
+            }
+        }
+        
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(didAddMessageOutOfBounds(_:)), name: ConversationDataSource.newMessageOutOfVisibleBoundsNotification, object: dataSource)
+        center.addObserver(self, selector: #selector(audioMessagePlayingManagerWillPlayNextNode(_:)), name: AudioMessagePlayingManager.willPlayNextNotification, object: session.audioMessagePlayer)
+        center.addObserver(self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
+        center.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
+        center.addObserver(self, selector: #selector(wallpaperDidChange), name: Wallpaper.wallpaperDidChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(applicationDidBecomeActive(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
+        
+        if dataSource.category == .group {
+            updateGroupCallIndicatorViewHidden()
+            session.calls.membersManager.loadMembers(forConversationWith: conversationId)
+            center.addObserver(
+                self,
+                selector: #selector(groupCallMembersDidChange(_:)),
+                name: GroupCallMembersManager.membersDidChangeNotification,
+                object: session.calls.membersManager,
+            )
+            center.addObserver(
+                self,
+                selector: #selector(updateGroupCallIndicatorViewHidden),
+                name: CallService.didActivateCallNotification,
+                object: session.calls,
+            )
+            center.addObserver(
+                self,
+                selector: #selector(updateGroupCallIndicatorViewHidden),
+                name: CallService.didDeactivateCallNotification,
+                object: session.calls,
+            )
+        }
+        
+        if !dataSource.conversation.isExpirationResolved {
+            Task { [weak self, client, conversationId] in
+                let expiration: Int64
+                do {
+                    expiration = try await client.http.conversations(id: conversationId).expireIn
+                } catch HTTPClient.HTTPClientError.response(.notFound) {
+                    expiration = ConversationItem.defaultExpirationDuration
+                } catch {
+                    return
+                }
+                guard let self, !dataSource.conversation.isExpirationResolved else {
+                    return
+                }
+                let conversation = dataSource.conversation
+                conversation.expireIn = expiration
+                conversation.isExpirationResolved = true
+                apply(conversation)
             }
         }
     }
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        guard dataSource != nil else {
+            return
+        }
         isAppearanceAnimating = true
         if makeInputTextViewFirstResponderOnAppear {
             conversationInputViewController.textView.becomeFirstResponder()
@@ -494,15 +575,20 @@ final class ConversationViewController: UIViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        guard dataSource != nil else {
+            navigationController?.popViewController(animated: false)
+            return
+        }
         isAppearanceAnimating = false
         if let user = self.ownerUser {
-            let job = RefreshUserJob(userIds: [user.userId])
-            ConcurrentJobQueue.shared.addJob(job: job)
+            client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client, id = user.userId] in
+                try await client.withMessaging { await $0.refreshUsers(ids: [id]) }
+            }
         }
     }
     
     override func viewWillDisappear(_ animated: Bool) {
-        if conversationInputViewController.textView.isFirstResponder {
+        if dataSource != nil, conversationInputViewController.textView.isFirstResponder {
             makeInputTextViewFirstResponderOnAppear = true
         }
         super.viewWillDisappear(animated)
@@ -511,13 +597,16 @@ final class ConversationViewController: UIViewController {
     
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        AudioMessagePlayingManager.shared.stop()
+        guard dataSource != nil else {
+            return
+        }
+        session.audioMessagePlayer.stop()
         if let visibleIndexPaths = tableView.indexPathsForVisibleRows {
             if let lastIndexPath = dataSource?.lastIndexPath, visibleIndexPaths.contains(lastIndexPath), tableView.rectForRow(at: lastIndexPath).origin.y < tableView.contentOffset.y + tableView.frame.height - tableView.contentInset.bottom {
                 ConversationViewController.positions[conversationId] = nil
             } else {
                 for indexPath in visibleIndexPaths {
-                    guard let message = dataSource?.viewModel(for: indexPath)?.message, message.category != MessageCategory.EXT_UNREAD.rawValue else {
+                    guard let message = dataSource?.viewModel(for: indexPath)?.message, message.category != MessageCategory.extUnread.rawValue else {
                         continue
                     }
                     let rect = tableView.rectForRow(at: indexPath)
@@ -531,11 +620,14 @@ final class ConversationViewController: UIViewController {
         if parent == nil {
             dataSource?.cancelMessageProcessing()
         }
-        SendMessageService.shared.sendReadMessages(conversationId: conversationId)
+        dataSource.markConversationRead(id: conversationId)
     }
     
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        guard dataSource != nil else {
+            return
+        }
         guard followsKeyboard else {
             return
         }
@@ -548,32 +640,47 @@ final class ConversationViewController: UIViewController {
     
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
+        guard dataSource != nil else {
+            return
+        }
         updateNavigationBarHeightAndTableViewTopInset()
     }
     
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        guard let previous = previousTraitCollection, traitCollection.preferredContentSizeCategory != previous.preferredContentSizeCategory else {
+    /// Messages are not marked as read while the app is inactive, e.g. when opened from a notification.
+    @objc private func applicationDidBecomeActive(_ notification: Notification) {
+        // If the initial page is still loading, the data source marks them once it's loaded.
+        // Marking earlier would lose the position of the first unread message.
+        guard dataSource.didLoadInitialPage, navigationController?.topViewController === self else {
             return
         }
+        dataSource.markConversationRead(id: conversationId)
+    }
+    
+    @objc private func messageFontsDidChange() {
+        pinMessageBannerViewIfLoaded?.messageLabel.font = session.messageFonts.current.cardSubtitle
         let messageId: String?
         if let indexPath = dataSource.focusIndexPath {
             messageId = dataSource.viewModel(for: indexPath)?.message.messageId
         } else {
             messageId = nil
         }
-        dataSource.reload(initialMessageId: messageId)
+        dataSource.reload(
+            initialMessageId: messageId,
+            prepareBeforeReload: nil,
+            completion: nil,
+            animatedReloading: false,
+        )
     }
     
     // MARK: - Actions
     @IBAction func profileAction(_ sender: Any) {
         if let dataSource = dataSource, dataSource.category == .group {
-            let vc = GroupProfileViewController(conversation: dataSource.conversation,
+            let vc = GroupProfileViewController(session: session, conversation: dataSource.conversation,
                                                 numberOfParticipants: numberOfParticipants,
                                                 isMember: isMember)
             present(vc, animated: true, completion: nil)
         } else if let user = ownerUser {
-            let vc = UserProfileViewController(user: user)
+            let vc = UserProfileViewController(session: session, user: user)
             present(vc, animated: true, completion: nil)
         }
     }
@@ -588,10 +695,16 @@ final class ConversationViewController: UIViewController {
             self.quotingMessageId = nil
             scheduleCellBackgroundFlash(messageId: quotingMessageId)
             tableView.scrollToRow(at: indexPath, at: .middle, animated: true)
-        } else if let quotingMessageId = quotingMessageId, MessageDAO.shared.hasMessage(id: quotingMessageId) {
-            self.quotingMessageId = nil
-            messageIdToFlashAfterAnimationFinished = quotingMessageId
-            reloadWithMessageId(quotingMessageId, scrollUpwards: true)
+        } else if let quotingMessageId = quotingMessageId {
+            Task { [weak self, client] in
+                guard let self, (try? await client.messages.messageExists(id: quotingMessageId)) == true else {
+                    self?.dataSource.scrollToFirstUnreadMessageOrBottom()
+                    return
+                }
+                self.quotingMessageId = nil
+                self.messageIdToFlashAfterAnimationFinished = quotingMessageId
+                self.reloadWithMessageId(quotingMessageId, scrollUpwards: true)
+            }
         } else {
             dataSource?.scrollToFirstUnreadMessageOrBottom()
         }
@@ -605,10 +718,15 @@ final class ConversationViewController: UIViewController {
             mentionScrollingDestinations.removeFirst()
             scheduleCellBackgroundFlash(messageId: id)
             tableView.scrollToRow(at: indexPath, at: .middle, animated: true)
-        } else if MessageDAO.shared.hasMessage(id: id) {
-            mentionScrollingDestinations.removeFirst()
-            messageIdToFlashAfterAnimationFinished = id
-            reloadWithMessageId(id, scrollUpwards: true)
+        } else {
+            Task { [weak self, client] in
+                guard let self, (try? await client.messages.messageExists(id: id)) == true else {
+                    return
+                }
+                self.mentionScrollingDestinations.removeAll { $0 == id }
+                self.messageIdToFlashAfterAnimationFinished = id
+                self.reloadWithMessageId(id, scrollUpwards: true)
+            }
         }
     }
     
@@ -622,16 +740,16 @@ final class ConversationViewController: UIViewController {
                 $0.category.hasSuffix("_TRANSCRIPT")
             }
             if messages.count == 1 || containsTranscriptMessage {
-                let vc = MessageReceiverViewController.instance(content: .messages(messages))
+                let vc = MessageReceiverViewController(session: self.session, content: .messages(messages))
                 navigationController?.pushViewController(vc, animated: true)
             } else {
                 let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
                 alert.addAction(UIAlertAction(title: R.string.localizable.one_by_one_forward(), style: .default, handler: { (_) in
-                    let vc = MessageReceiverViewController.instance(content: .messages(messages))
+                    let vc = MessageReceiverViewController(session: self.session, content: .messages(messages))
                     self.navigationController?.pushViewController(vc, animated: true)
                 }))
                 alert.addAction(UIAlertAction(title: R.string.localizable.combine_and_forward(), style: .default, handler: { (_) in
-                    let vc = MessageReceiverViewController.instance(content: .transcript(messages))
+                    let vc = MessageReceiverViewController(session: self.session, content: .transcript(messages))
                     self.navigationController?.pushViewController(vc, animated: true)
                 }))
                 alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
@@ -640,11 +758,14 @@ final class ConversationViewController: UIViewController {
         case .delete:
             let viewModels = dataSource.selectedViewModels.values.map({ $0 })
             let controller = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-            let canRecallOthersMessages = dataSource.category != .group
-                || ParticipantDAO.shared.isAdmin(conversationId: conversationId, userId: myUserId)
-            if !viewModels.contains(where: { !$0.message.canRecall(canRecallOthersMessage: canRecallOthersMessages) }) {
+            let canRecallOthersMessages = dataSource.canEditExpiration
+            if viewModels.allSatisfy({ model in
+                let message = model.message
+                return (message.userId == client.userID || canRecallOthersMessages)
+                    && UserStore.canRecall(category: message.category, status: message.status, createdAt: message.createdAt)
+            }) {
                 controller.addAction(UIAlertAction(title: R.string.localizable.delete_for_everyone(), style: .destructive, handler: { (_) in
-                    if AppGroupUserDefaults.User.hasShownRecallTips {
+                    if self.client.userDefaults.user[.hasShownRecallTips] {
                         self.deleteForEveryone(viewModels: viewModels)
                     } else {
                         self.showRecallTips(viewModels: viewModels)
@@ -661,9 +782,9 @@ final class ConversationViewController: UIViewController {
     
     @IBAction func dismissAnnouncementBadgeAction(_ sender: Any) {
         if dataSource.category == .group {
-            AppGroupUserDefaults.User.hasUnreadAnnouncement.removeValue(forKey: conversationId)
+            client.userDefaults.user.modify(.hasUnreadAnnouncement) { $0[conversationId] = nil }
         } else if let user = self.ownerUser {
-            AppGroupUserDefaults.User.closeScamAnnouncementDate[user.userId] = Date()
+            client.userDefaults.user.modify(.closeScamAnnouncementDate) { $0[user.userId] = Date() }
         }
         updateAnnouncementBadge(announcement: nil)
     }
@@ -776,15 +897,15 @@ final class ConversationViewController: UIViewController {
             return
         }
         strangerHintView.blockButton.isBusy = true
-        UserAPI.blockUser(userId: userId) { [weak self] (result) in
-            guard let weakSelf = self else {
-                return
+        Task { [weak self, client] in
+            defer {
+                self?.strangerHintView.blockButton.isBusy = false
             }
-            weakSelf.strangerHintView.blockButton.isBusy = false
-            switch result {
-            case .success(let userResponse):
-                UserDAO.shared.updateUsers(users: [userResponse])
-            case let .failure(error):
+            do {
+                if let item = try await client.changeRelationship(id: userId, fullName: nil, action: .block) {
+                    self?.apply(item)
+                }
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
@@ -795,60 +916,47 @@ final class ConversationViewController: UIViewController {
             return
         }
         strangerHintView.addContactButton.isBusy = true
-        UserAPI.addFriend(userId: user.userId, fullName: user.fullName) { [weak self] (result) in
-            guard let weakSelf = self else {
-                return
+        Task { [weak self, client] in
+            defer {
+                self?.strangerHintView.addContactButton.isBusy = false
             }
-            weakSelf.strangerHintView.addContactButton.isBusy = false
-            switch result {
-            case .success(let userResponse):
-                UserDAO.shared.updateUsers(users: [userResponse])
-            case let .failure(error):
+            do {
+                if let item = try await client.changeRelationship(id: user.userId, fullName: user.fullName, action: .add) {
+                    self?.apply(item)
+                }
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }
     
     @objc func exitGroupAndReportInviterAction(_ sender: Any) {
-        guard let inviterId = myInvitation?.userId else {
+        guard let inviterId = inviterID else {
             return
         }
         let conversationId = self.conversationId
         let alert = UIAlertController(title: R.string.localizable.exit_group_and_report_inviter(), message: nil, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: R.string.localizable.confirm(), style: .destructive, handler: { _ in
             let hud = Hud()
-            if let view = self.navigationController?.view {
-                hud.show(style: .busy, text: "")
-            }
-            UserAPI.reportUser(userId: inviterId) { result in
-                switch result {
-                case let .success(user):
-                    DispatchQueue.global().async {
-                        UserDAO.shared.updateUsers(users: [user])
-                    }
-                    ConversationAPI.exitConversation(conversationId: conversationId) { result in
-                        let exitGroup = {
-                            DispatchQueue.global().async {
-                                ConversationDAO.shared.exitGroup(conversationId: conversationId)
-                            }
-                            hud.set(style: .notification, text: R.string.localizable.done())
-                        }
-                        switch result {
-                        case .success:
-                            exitGroup()
-                        case let .failure(error):
-                            switch error {
-                            case .forbidden, .notFound:
-                                exitGroup()
-                            default:
-                                hud.set(style: .error, text: error.localizedDescription)
-                            }
-                        }
-                        hud.scheduleAutoHidden()
-                    }
-                case let .failure(error):
-                    hud.set(style: .error, text: error.localizedDescription)
+            hud.show(style: .busy, text: "")
+            Task { [client = self.client] in
+                defer {
                     hud.scheduleAutoHidden()
+                }
+                do {
+                    _ = try await client.changeRelationship(id: inviterId, fullName: nil, action: .report)
+                    do {
+                        try await client.http.exitConversation(id: conversationId)
+                    } catch HTTPClient.HTTPClientError.response(let error) where error == .forbidden || error == .notFound {
+                        // The server no longer grants this account access.
+                    }
+                    try await client.withMessaging { try await $0.exitGroup(conversationID: conversationId) }
+                    self.dataSource.conversation.status = ConversationStatus.quit.rawValue
+                    self.updateSubtitleAndInputBar()
+                    self.tableView.tableFooterView = nil
+                    hud.set(style: .notification, text: R.string.localizable.done())
+                } catch {
+                    hud.set(style: .error, text: error.localizedDescription)
                 }
             }
         }))
@@ -858,7 +966,12 @@ final class ConversationViewController: UIViewController {
     
     @objc func greetAppAction(_ sender: Any) {
         tableView.tableFooterView = nil
-        composer.sendMessage(type: .SIGNAL_TEXT, value: "Hi")
+        composer.sendMessage(
+            type: .signalText,
+            quote: nil,
+            value: "Hi",
+            silentNotification: false,
+        )
     }
     
     @objc func tapAction(_ recognizer: UIGestureRecognizer) {
@@ -897,32 +1010,37 @@ final class ConversationViewController: UIViewController {
         if let indexPath = tappedIndexPath, let cell = tableView.cellForRow(at: indexPath) as? MessageCell, cell.contentFrame.contains(recognizer.location(in: cell)), let viewModel = tappedViewModel {
             let message = viewModel.message
             let isImageOrVideo = message.category.hasSuffix("_IMAGE") || message.category.hasSuffix("_VIDEO")
-            let mediaStatusIsReady = message.mediaStatus == MediaStatus.DONE.rawValue || message.mediaStatus == MediaStatus.READ.rawValue
+            let mediaStatusIsReady = message.mediaStatus == MediaStatus.done.rawValue || message.mediaStatus == MediaStatus.read.rawValue
             if let quoteMessageId = viewModel.message.quoteMessageId, !quoteMessageId.isEmpty, let quote = cell.quotedMessageViewIfLoaded, quote.bounds.contains(recognizer.location(in: quote)) {
                 if let indexPath = dataSource?.indexPath(where: { $0.messageId == quoteMessageId }) {
                     quotingMessageId = message.messageId
                     scheduleCellBackgroundFlash(messageId: quoteMessageId)
                     tableView.scrollToRow(at: indexPath, at: .middle, animated: true)
-                } else if MessageDAO.shared.hasMessage(id: quoteMessageId) {
-                    quotingMessageId = message.messageId
-                    messageIdToFlashAfterAnimationFinished = quoteMessageId
-                    reloadWithMessageId(quoteMessageId, scrollUpwards: false)
+                } else {
+                    Task { [weak self, client] in
+                        guard let self, (try? await client.messages.messageExists(id: quoteMessageId)) == true else {
+                            return
+                        }
+                        self.quotingMessageId = message.messageId
+                        self.messageIdToFlashAfterAnimationFinished = quoteMessageId
+                        self.reloadWithMessageId(quoteMessageId, scrollUpwards: false)
+                    }
                 }
-            } else if message.category.hasSuffix("_AUDIO"), message.mediaStatus == MediaStatus.DONE.rawValue || message.mediaStatus == MediaStatus.READ.rawValue {
-                if AudioMessagePlayingManager.shared.playingMessage?.messageId == message.messageId, AudioMessagePlayingManager.shared.player?.status == .playing {
-                    AudioMessagePlayingManager.shared.pause()
-                } else if CallService.shared.hasCall {
+            } else if message.isAudioReadyForPlayback {
+                if session.audioMessagePlayer.playingMessage?.messageId == message.messageId, session.audioMessagePlayer.player?.status == .playing {
+                    session.audioMessagePlayer.pause()
+                } else if session.calls.hasCall {
                     alert(R.string.localizable.call_on_another_call_hint())
                 } else {
                     (cell as? AudioMessageCell)?.updateUnreadStyle()
-                    AudioMessagePlayingManager.shared.play(message: message)
+                    session.audioMessagePlayer.play(message: message)
                 }
-            } else if (isImageOrVideo && mediaStatusIsReady) || message.category.hasSuffix("_LIVE"), let item = GalleryItem(message: message), let cell = cell as? PhotoRepresentableMessageCell {
+            } else if (isImageOrVideo && mediaStatusIsReady) || message.category.hasSuffix("_LIVE"), let item = GalleryItem(transcriptId: nil, message: message, attachments: dataSource.client.attachments), let cell = cell as? PhotoRepresentableMessageCell {
                 adjustTableViewContentOffsetWhenInputWrapperHeightChanges = false
                 conversationInputViewController.dismiss()
                 adjustTableViewContentOffsetWhenInputWrapperHeightChanges = true
                 if let sceneDelegate = cell.window?.windowScene?.delegate as? SceneDelegate,
-                   let galleryViewController = sceneDelegate.prepareGalleryWindow()?.galleryViewController,
+                   let galleryViewController = sceneDelegate.prepareGalleryWindow(session: session)?.galleryViewController,
                    !galleryViewController.isPresented
                 {
                     galleryViewController.source = self
@@ -930,97 +1048,99 @@ final class ConversationViewController: UIViewController {
                     galleryViewController.show(item: item, from: cell)
                 }
             } else if message.category.hasSuffix("_DATA"), let viewModel = viewModel as? DataMessageViewModel, let cell = cell as? DataMessageCell {
-                if viewModel.mediaStatus == MediaStatus.DONE.rawValue || viewModel.mediaStatus == MediaStatus.READ.rawValue {
+                if viewModel.mediaStatus == MediaStatus.done.rawValue || viewModel.mediaStatus == MediaStatus.read.rawValue {
                     conversationInputViewController.dismiss()
                     let sceneDelegate = view.window?.windowScene?.delegate as? SceneDelegate
                     sceneDelegate?.galleryWindow?.galleryViewController.pipController?.pauseAction(self)
                     if viewModel.isListPlayable {
-                        if CallService.shared.hasCall {
+                        if session.calls.hasCall {
                             alert(R.string.localizable.call_on_another_call_hint())
                         } else {
-                            let item = PlaylistItem(message: message)
+                            let item = PlaylistItem(message: message, attachments: client.attachments)
                             PlaylistManager.shared.playOrPause(index: 0, in: [item], source: .conversation(message.conversationId))
                         }
                     } else {
                         openDocumentAction(message: message)
                     }
                 } else {
-                    attachmentLoadingCellDidSelectNetworkOperation(cell)
+                    cell.toggleAttachmentTransfer()
                 }
             } else if message.category.hasSuffix("_CONTACT"), let shareUserId = message.sharedUserId {
                 conversationInputViewController.dismiss()
-                if shareUserId == myUserId {
-                    guard let account = LoginManager.shared.account else {
-                        return
-                    }
-                    let user = UserItem.createUser(from: account)
-                    let vc = UserProfileViewController(user: user)
-                    present(vc, animated: true, completion: nil)
-                } else if let user = UserDAO.shared.getUser(userId: shareUserId) {
-                    let vc = UserProfileViewController(user: user)
-                    present(vc, animated: true, completion: nil)
-                }
+                showUser(id: shareUserId)
             } else if message.category.hasSuffix("_POST") {
-                let message = Message.createMessage(message: message)
-                let post = PostWebViewController(message: message)
+                let message = Message(item: message)
+                let post = PostWebViewController(session: session, message: message)
                 navigationController?.pushViewController(post, animated: true)
             } else if viewModel is ExpirationDurationMessageViewModel {
                 conversationInputViewController.dismiss()
                 if dataSource.canEditExpiration {
-                    let controller = MessageExpirationDurationViewController(conversation: dataSource.conversation)
+                    let controller = MessageExpirationDurationViewController(client: client, conversation: dataSource.conversation)
                     navigationController?.pushViewController(controller, animated: true)
                 } else {
                     open(url: .disappearingMessage)
                 }
-            } else if message.category == MessageCategory.EXT_ENCRYPTION.rawValue {
+            } else if message.category == MessageCategory.extEncryption.rawValue {
                 conversationInputViewController.dismiss()
                 UserOperationAnalytics.tradeSource = .url
                 open(url: .aboutEncryption)
-            } else if message.category == MessageCategory.SYSTEM_ACCOUNT_SNAPSHOT.rawValue {
+            } else if message.category == MessageCategory.systemAccountSnapshot.rawValue,
+                      let assetID = message.snapshotAssetId,
+                      let snapshotID = message.snapshotId,
+                      let session = self.session
+            {
                 conversationInputViewController.dismiss()
-                DispatchQueue.global().async { [weak self] in
-                    guard let assetId = message.snapshotAssetId, let snapshotId = message.snapshotId, let asset = AssetDAO.shared.getAsset(assetId: assetId), let snapshot = SnapshotDAO.shared.getSnapshot(snapshotId: snapshotId) else {
-                        return
-                    }
-                    DispatchQueue.main.async {
-                        self?.navigationController?.pushViewController(LegacyTransactionViewController.instance(asset: asset, snapshot: snapshot), animated: true)
-                    }
-                }
-            } else if message.category == MessageCategory.SYSTEM_SAFE_SNAPSHOT.rawValue || message.category == MessageCategory.SYSTEM_SAFE_INSCRIPTION.rawValue {
-                conversationInputViewController.dismiss()
-                DispatchQueue.global().async { [weak self] in
-                    guard
-                        let assetId = message.snapshotAssetId,
-                        let snapshotId = message.snapshotId,
-                        let snapshot = SafeSnapshotDAO.shared.snapshotItem(id: snapshotId),
-                        let token = TokenDAO.shared.tokenItem(assetID: assetId)
+                Task { @MainActor [weak self] in
+                    guard let asset = try? await session.client.legacyAssetItem(id: assetID),
+                          let snapshot = try? await session.client.legacySnapshotItem(id: snapshotID)
                     else {
                         return
                     }
-                    DispatchQueue.main.async {
-                        let viewController = SafeSnapshotViewController(
+                    let viewController = LegacyTransactionViewController.instance(
+                        session: session,
+                        asset: asset,
+                        snapshot: snapshot,
+                    )
+                    self?.navigationController?.pushViewController(viewController, animated: true)
+                }
+            } else if message.category == MessageCategory.systemSafeSnapshot.rawValue
+                        || message.category == MessageCategory.systemSafeInscription.rawValue,
+                      let snapshotID = message.snapshotId,
+                      let session = self.session
+            {
+                Task { @MainActor [weak self] in
+                    guard let self else {
+                        return
+                    }
+                    do {
+                        guard let snapshot = try await session.client.userStore({ try await $0.snapshotItem(id: snapshotID) }),
+                              let token = try await session.client.tokenItem(assetID: snapshot.snapshot.assetID)
+                        else {
+                            return
+                        }
+                        let viewController = try await SafeSnapshotViewController(
+                            session: session,
                             token: token,
                             snapshot: snapshot,
-                            messageID: message.messageId,
-                            inscription: message.inscription
                         )
-                        self?.navigationController?.pushViewController(viewController, animated: true)
-                        reporter.report(event: .transactionDetail, tags: ["source": "chat"])
+                        self.navigationController?.pushViewController(viewController, animated: true)
+                    } catch {
+                        session.client.logs.reportWalletError(error, category: "ConversationViewController")
                     }
                 }
-            } else if message.category == MessageCategory.APP_CARD.rawValue, let appCard = message.appCard {
+            } else if message.category == MessageCategory.appCard.rawValue, let appCard = message.appCard {
                 conversationInputViewController.dismiss()
                 openAppCard(appCard: appCard, sendUserId: message.userId)
             } else if message.category.hasSuffix("_LOCATION"), let location = message.location {
                 let vc = LocationPreviewViewController(location: location)
                 navigationController?.pushViewController(vc, animated: true)
             } else if message.category.hasSuffix("_TRANSCRIPT") {
-                let vc = TranscriptPreviewViewController(transcriptMessage: message)
+                let vc = TranscriptPreviewViewController(session: session, transcriptMessage: message)
                 view.window?.endEditing(true)
                 present(vc, animated: true, completion: nil)
             } else if message.category.hasSuffix("_STICKER") {
                 conversationInputViewController.dismiss()
-                let vc = StickerPreviewViewController(message: message)
+                let vc = StickerPreviewViewController(stickerStore: session.stickers, message: message)
                 vc.presentAsChild(of: self)
             } else {
                 conversationInputViewController.dismiss()
@@ -1091,6 +1211,7 @@ final class ConversationViewController: UIViewController {
             return
         }
         let preview = TextPreviewViewController(
+            client: client,
             text: .attributed(viewModel.contentAttributedString),
         )
         preview.delegate = self
@@ -1103,115 +1224,152 @@ final class ConversationViewController: UIViewController {
         }
         
         let conversationId = self.conversationId
-        let alc = UIAlertController(title: R.string.localizable.report_title(), message: MixinHost.http, preferredStyle: .actionSheet)
-        alc.addAction(UIAlertAction(title: R.string.localizable.send_to_developer(), style: .default, handler: { (_) in
-            self.report(conversationId: conversationId)
-        }))
-        alc.addAction(UIAlertAction(title: R.string.localizable.share_log_file(), style: .default, handler: { (_) in
-            self.reportAirDop(conversationId: conversationId)
-        }))
-        if !Self.allowReportSingleMessage {
-            alc.addAction(UIAlertAction(title: R.string.localizable.allow_manual_report_message(), style: .default, handler: { (_) in
-                Self.allowReportSingleMessage = true
+        Task {
+            let host = try? await client.http.currentHost
+            let alc = UIAlertController(title: R.string.localizable.report_title(), message: host, preferredStyle: .actionSheet)
+            alc.addAction(UIAlertAction(title: R.string.localizable.send_to_developer(), style: .default, handler: { (_) in
+                self.report(conversationId: conversationId, message: nil)
             }))
-        }
-        
-        if myIdentityNumber == "762532" || myIdentityNumber == "26596" {
-            if let userId = ownerUser?.userId, dataSource.category == .contact {
-                alc.addAction(UIAlertAction(title: R.string.localizable.copy_user_id(), style: .default, handler: {(_) in
-                    UIPasteboard.general.string = userId
+            alc.addAction(UIAlertAction(title: R.string.localizable.share_log_file(), style: .default, handler: { (_) in
+                self.reportAirDop(conversationId: conversationId)
+            }))
+            if !Self.allowReportSingleMessage {
+                alc.addAction(UIAlertAction(title: R.string.localizable.allow_manual_report_message(), style: .default, handler: { (_) in
+                    Self.allowReportSingleMessage = true
                 }))
             }
-            alc.addAction(UIAlertAction(title: R.string.localizable.copy_conversation_id(), style: .default, handler: { (_) in
-                UIPasteboard.general.string = self.conversationId
-            }))
+            
+            if client.identityNumber == "762532" || client.identityNumber == "26596" {
+                if let userId = ownerUser?.userId, dataSource.category == .contact {
+                    alc.addAction(UIAlertAction(title: R.string.localizable.copy_user_id(), style: .default, handler: {(_) in
+                        UIPasteboard.general.string = userId
+                    }))
+                }
+                alc.addAction(UIAlertAction(title: R.string.localizable.copy_conversation_id(), style: .default, handler: { (_) in
+                    UIPasteboard.general.string = self.conversationId
+                }))
+            }
+            
+            alc.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
+            self.present(alc, animated: true, completion: nil)
         }
-        
-        alc.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
-        self.present(alc, animated: true, completion: nil)
     }
     
     // MARK: - Callbacks
-    @objc func conversationDidChange(_ sender: Notification) {
-        guard let change = sender.object as? ConversationChange, change.conversationId == conversationId else {
-            return
-        }
-        switch change.action {
-        case let .updateGroupIcon(iconUrl):
-            avatarImageView.setGroupImage(with: iconUrl)
-        case .update(let conversation):
-            updateDisappearingMessageIcon(expireIn: conversation.isExpirationResolved ? conversation.expireIn : nil)
-            hideLoading()
-        case let .updateConversation(conversation):
-            if ConversationDAO.shared.getConversationStatus(conversationId: conversationId) == ConversationStatus.SUCCESS.rawValue {
-                updateDisappearingMessageIcon(expireIn: conversation.expireIn)
-            }
-            if !conversation.name.isEmpty {
-                titleLabel.text = conversation.name
-                dataSource?.conversation.name = conversation.name
-                titleView?.invalidateIntrinsicContentSize()
-                navigationController?.navigationBar.setNeedsLayout()
-            }
-            if let dataSource = dataSource, dataSource.category == .group {
-                dataSource.conversation.announcement = conversation.announcement
-                let hasUnreadAnnouncement = AppGroupUserDefaults.User.hasUnreadAnnouncement[conversationId] ?? false
-                let canShowAnnouncement = ScreenHeight.current > .short || !isShowingKeyboard
-                if hasUnreadAnnouncement && canShowAnnouncement {
-                    updateAnnouncementBadge(announcement: conversation.announcement)
-                } else {
-                    updateAnnouncementBadge(announcement: nil)
+    private func receive(_ event: MessagingEvent) {
+        switch event {
+        case let .conversationSynced(id) where id == conversationId:
+            Task { [weak self, client] in
+                if let conversation = try? await client.conversations.fetchItem(id: id) {
+                    self?.apply(conversation)
                 }
             }
-            hideLoading()
-        case .updateExpireIn(let expireIn, _):
-            updateDisappearingMessageIcon(expireIn: expireIn)
-        case .startedUpdateConversation:
-            showLoading()
-        case let .updateMessageMentionStatus(messageId, newStatus):
-            if newStatus == .MENTION_READ {
-                mentionScrollingDestinations.removeAll(where: { $0 == messageId })
-            }
-        case let .updateConversationStatus(status) where status == .QUIT:
+        case let .conversationExpireInChanged(id, expireIn) where id == conversationId:
+            dataSource.conversation.expireIn = expireIn
+            dataSource.conversation.isExpirationResolved = true
+            apply(dataSource.conversation)
+        case let .conversationStatusChanged(id, .quit) where id == conversationId:
             updateInvitationHintView()
+        case let .mentionsMarkedRead(ids):
+            mentionScrollingDestinations.removeAll(where: ids.contains)
+        case let .usersUpdated(ids):
+            guard let id = ownerUser?.userId, ids.contains(id) else {
+                return
+            }
+            Task { [weak self, client] in
+                if let user = try? await client.users.fetchItem(id: id) {
+                    self?.apply(user)
+                }
+            }
+        case .connectionStateChanged(.connected):
+            if dataSource.category == .group {
+                session.calls.membersManager.loadMembers(forConversationWith: conversationId)
+            }
+        case let .groupParticipantsChanged(id) where id == conversationId:
+            updateSubtitleAndInputBar()
+            conversationInputViewController.loadBots(conversationID: id)
+            Task { [weak self, client] in
+                if let users = try? await client.participants.fetchUserItems(conversationID: id) {
+                    self?.userHandleViewController.users = users
+                }
+            }
+        case let .messageRecalled(id, conversation, _) where conversation == conversationId:
+            if id == previewDocumentMessageId {
+                previewDocumentController?.dismissPreview(animated: true)
+                previewDocumentController?.dismissMenu(animated: true)
+                previewDocumentController = nil
+                previewDocumentMessageId = nil
+            }
+            pinnedMessageIds.remove(id)
+            if pinnedMessageIds.isEmpty {
+                pinMessageBannerViewIfLoaded?.isHidden = true
+            } else if client.userDefaults.user[.pinMessageBanners][conversation] == nil {
+                hidePinMessagePreview()
+            }
+            layoutGroupCallIndicatorView()
+        case let .messagesPinned(id, ids, noticeID) where id == conversationId:
+            pinnedMessageIds.formUnion(ids)
+            Task { [weak self, client] in
+                guard let item = try? await client.messages.fetchItem(id: noticeID),
+                      let self, !pinnedMessageIds.isDisjoint(with: ids) else {
+                    return
+                }
+                pinMessageBannerView.isHidden = false
+                updatePinMessagePreview(item: item)
+                layoutGroupCallIndicatorView()
+            }
+        case let .messagesUnpinned(id, ids) where id == conversationId:
+            pinnedMessageIds.subtract(ids)
+            if pinnedMessageIds.isEmpty {
+                pinMessageBannerViewIfLoaded?.isHidden = true
+            } else if client.userDefaults.user[.pinMessageBanners][id] == nil {
+                hidePinMessagePreview()
+            }
+        case let .messagesExpired(id, ids) where id == conversationId,
+             let .messagesDeleted(id, ids) where id == conversationId:
+            pinnedMessageIds.subtract(ids)
+            if pinnedMessageIds.isEmpty {
+                pinMessageBannerViewIfLoaded?.isHidden = true
+            }
+            for id in ids {
+                if let index = dataSource.indexPath(where: { $0.messageId == id }) {
+                    _ = dataSource.removeViewModel(at: index)
+                }
+            }
+            tableView.reloadData()
         default:
             break
         }
     }
     
-    @objc func usersDidChange(_ notification: Notification) {
-        guard
-            let userResponses = notification.userInfo?[UserDAO.UserInfoKey.users] as? [UserResponse],
-            userResponses.count == 1,
-            userResponses[0].userId == ownerUser?.userId
-        else {
-            return
+    private func apply(_ conversation: ConversationItem) {
+        dataSource.update(conversation: conversation)
+        composer.expireIn = conversation.expireIn
+        updateDisappearingMessageIcon(expireIn: conversation.isExpirationResolved ? conversation.expireIn : nil)
+        if dataSource.category == .group {
+            if !conversation.name.isEmpty {
+                titleLabel.text = conversation.name
+                titleView?.invalidateIntrinsicContentSize()
+                navigationController?.navigationBar.setNeedsLayout()
+            }
+            let unread = client.userDefaults.user[.hasUnreadAnnouncement][conversationId] ?? false
+            let visible = ScreenHeight.current > .short || !isShowingKeyboard
+            updateAnnouncementBadge(announcement: unread && visible ? conversation.announcement : nil)
         }
-        let user = UserItem.createUser(from: userResponses[0])
-        ownerUser = user
-        updateNavigationBar()
-        conversationInputViewController.update(opponentUser: user)
-        updateStrangerActionView()
         hideLoading()
-        dataSource?.ownerUser = user
-        updateInvitationHintView()
-        showScamAnnouncementIfNeeded()
     }
     
-    @objc func participantDidChange(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[ParticipantDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard isViewLoaded, conversationId == self.conversationId else {
-            return
-        }
-        updateSubtitleAndInputBar()
-        dataSource.queue.async { [weak self] in
-            let users = ParticipantDAO.shared.getParticipants(conversationId: conversationId)
-            DispatchQueue.main.sync {
-                self?.userHandleViewController.users = users
-            }
-            self?.updateMessagePinningAvailability()
-        }
+    func apply(_ user: UserItem) {
+        ownerUser = user
+        composer.ownerUser = user
+        dataSource.ownerUser = user
+        updateNavigationBar()
+        conversationInputViewController.inputBarView.isHidden = false
+        conversationInputViewController.update(opponentUser: user)
+        conversationInputViewController.detectsMentionToken = user.isBot
+        updateStrangerActionView()
+        hideLoading()
+        showScamAnnouncementIfNeeded()
     }
     
     @objc func didAddMessageOutOfBounds(_ notification: Notification) {
@@ -1219,7 +1377,8 @@ final class ConversationViewController: UIViewController {
             unreadBadgeValue += count
         }
         if let ids = notification.userInfo?[ConversationDataSource.UserInfoKey.mentionedMessageIds] as? [String] {
-            mentionScrollingDestinations.append(contentsOf: ids)
+            let newIDs = ids.filter { !mentionScrollingDestinations.contains($0) }
+            mentionScrollingDestinations.append(contentsOf: newIDs)
         }
     }
     
@@ -1243,16 +1402,6 @@ final class ConversationViewController: UIViewController {
         } else {
             dataSource.scrollToBottomAndReload(initialMessageId: messageId, completion: nil)
         }
-    }
-    
-    @objc func willRecallMessage(_ notification: Notification) {
-        guard let messageId = notification.userInfo?[SendMessageService.UserInfoKey.messageId] as? String, messageId == previewDocumentMessageId else {
-            return
-        }
-        previewDocumentController?.dismissPreview(animated: true)
-        previewDocumentController?.dismissMenu(animated: true)
-        previewDocumentController = nil
-        previewDocumentMessageId = nil
     }
     
     @objc func endMultipleSelection() {
@@ -1295,7 +1444,7 @@ final class ConversationViewController: UIViewController {
     @objc func keyboardWillHide(_ notification: Notification) {
         isShowingKeyboard = false
         if dataSource.category == .group {
-            let hasUnreadAnnouncement = AppGroupUserDefaults.User.hasUnreadAnnouncement[conversationId] ?? false
+            let hasUnreadAnnouncement = self.client.userDefaults.user[.hasUnreadAnnouncement][conversationId] ?? false
             if ScreenHeight.current <= .short && hasUnreadAnnouncement {
                 updateAnnouncementBadge(announcement: dataSource.conversation.announcement)
             }
@@ -1306,80 +1455,11 @@ final class ConversationViewController: UIViewController {
         }
     }
     
-    @objc private func pinMessageDidSave(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[PinMessageDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard conversationId == self.conversationId else {
-            return
-        }
-        dataSource.queue.async { [weak self] in
-            guard
-                let messageId = notification.userInfo?[PinMessageDAO.UserInfoKey.messageId] as? String,
-                let message = MessageDAO.shared.getFullMessage(messageId: messageId),
-                let referencedMessageId = notification.userInfo?[PinMessageDAO.UserInfoKey.referencedMessageId] as? String
-            else {
-                return
-            }
-            DispatchQueue.main.async {
-                guard let self = self else {
-                    return
-                }
-                self.pinnedMessageIds.insert(referencedMessageId)
-                self.pinMessageBannerView.isHidden = false
-                self.updatePinMessagePreview(item: message)
-                self.layoutGroupCallIndicatorView()
-            }
-        }
-    }
-    
-    @objc private func pinMessageDidDelete(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[PinMessageDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard conversationId == self.conversationId else {
-            return
-        }
-        dataSource.queue.async { [weak self] in
-            let hasMessage = PinMessageDAO.shared.hasMessage(conversationId: conversationId)
-            DispatchQueue.main.async {
-                guard let self = self else {
-                    return
-                }
-                if let referencedMessageIds = notification.userInfo?[PinMessageDAO.UserInfoKey.referencedMessageIds] as? [String] {
-                    self.pinnedMessageIds.subtract(referencedMessageIds)
-                } else {
-                    self.pinnedMessageIds = []
-                }
-                if !hasMessage {
-                    self.pinMessageBannerViewIfLoaded?.isHidden = true
-                }
-            }
-        }
-    }
-    
-    @objc private func pinMessageBannerDidChange() {
-        if AppGroupUserDefaults.User.pinMessageBanners[conversationId] == nil {
-            hidePinMessagePreview()
-        }
-    }
-    
-    @objc private func expiredMessageDidDelete(_ notification: Notification) {
-        guard let messageId = notification.userInfo?[ExpiredMessageDAO.messageIdKey] as? String else {
-            return
-        }
-        guard let indexPath = dataSource.indexPath(where: { $0.messageId == messageId }) else {
-            return
-        }
-        _ = dataSource?.removeViewModel(at: indexPath)
-        tableView.reloadData()
-    }
-    
     @objc private func wallpaperDidChange(_ notification: Notification) {
         guard let conversationId = notification.userInfo?[Wallpaper.conversationIdUserInfoKey] as? String, conversationId == self.conversationId else {
             return
         }
-        wallpaperImageView.wallpaper = Wallpaper.wallpaper(for: .conversation(conversationId))
+        wallpaperImageView.wallpaper = Wallpaper.wallpaper(for: .conversation(conversationId), client: client)
     }
     
     func updateKeyboardDismissPadding(_ padding: CGFloat) {
@@ -1440,13 +1520,15 @@ final class ConversationViewController: UIViewController {
         if let ownerUser = ownerUser, ownerUser.isBot {
             self.lastMentionCandidate = keyword
             let conversationId = conversationId
-            DispatchQueue.global().async { [weak self] in
-                let users: [UserItem]
-                if let keyword = keyword, !keyword.isEmpty {
-                    let oneWeekAgo = Date().addingTimeInterval(-7 * TimeInterval.day).toUTCString()
-                    users = UserDAO.shared.botGroupUsers(conversationId: conversationId, keyword: keyword, createAt: oneWeekAgo)
-                } else {
-                    users = UserDAO.shared.contacts(count: 20)
+            Task { [weak self, client] in
+                let since = Date().addingTimeInterval(-7 * TimeInterval.day).toUTCString()
+                guard let users = try? await client.users.fetchMentionCandidates(
+                    conversationID: conversationId,
+                    userID: client.userID,
+                    keyword: keyword,
+                    since: since,
+                ) else {
+                    return
                 }
                 DispatchQueue.main.async {
                     guard let self = self else {
@@ -1499,12 +1581,13 @@ final class ConversationViewController: UIViewController {
         guard let ownerUser else {
             return
         }
-        reporter.report(event: .sendStart, tags: ["wallet": "main", "source": "chat"])
-        let selector = MixinTokenSelectorViewController(intent: .send)
+        EventReporting.report(event: .sendStart, tags: ["wallet": "main", "source": "chat"])
+        let selector = MixinTokenSelectorViewController(session: session, intent: .send)
         selector.onSelected = { (token, location) in
-            reporter.report(event: .sendTokenSelect, tags: ["method": location.asEventMethod])
-            reporter.report(event: .sendRecipient, tags: ["type": "contact"])
+            EventReporting.report(event: .sendTokenSelect, tags: ["method": location.asEventMethod])
+            EventReporting.report(event: .sendRecipient, tags: ["type": "contact"])
             let inputAmount = TransferInputAmountViewController(
+                session: self.session,
                 tokenItem: token,
                 receiver: .user(ownerUser)
             )
@@ -1519,7 +1602,7 @@ final class ConversationViewController: UIViewController {
     }
     
     func showContactSelector() {
-        let vc = ContactSelectorViewController.instance(conversationInputViewController: conversationInputViewController)
+        let vc = ContactSelectorViewController.instance(session: session, conversationInputViewController: conversationInputViewController)
         navigationController?.pushViewController(vc, animated: true)
     }
     
@@ -1527,7 +1610,7 @@ final class ConversationViewController: UIViewController {
         guard let ownerUser = dataSource.ownerUser else {
             return
         }
-        CallService.shared.makePeerCall(with: ownerUser)
+        session.calls.makePeerCall(with: ownerUser)
     }
     
     func openOpponentApp(_ app: App, verified: Bool) {
@@ -1543,37 +1626,38 @@ final class ConversationViewController: UIViewController {
         guard dataSource.category == .group else {
             return
         }
-        guard WebSocketService.shared.isConnected else {
-            CallService.shared.alert(error: CallError.networkFailure)
-            return
-        }
-        
-        let conversation = dataSource.conversation
-        let conversationId = conversation.conversationId
-        let service = CallService.shared
-        
-        AVAudioSession.sharedInstance().requestRecordPermission { (isGranted) in
-            DispatchQueue.main.async {
-                guard isGranted else {
-                    CallService.shared.alert(error: CallError.microphonePermissionDenied)
-                    return
-                }
-                let activeCall = service.activeCall
-                if service.isInterfaceMinimized, activeCall?.conversationId == conversationId {
-                    service.setInterfaceMinimized(false, animated: true)
-                } else if activeCall != nil {
-                    service.alert(error: CallError.busy)
-                } else {
-                    let inCallIds = service.membersManager.memberIds(forConversationWith: conversationId)
-                    if !inCallIds.isEmpty {
-                        service.showJoinGroupCallConfirmation(conversation: conversation, memberIds: inCallIds)
+        let service = session.calls
+        Task { @MainActor [weak self, client, service] in
+            guard await client.connectionState == .connected, let self else {
+                service.alert(error: CallError.networkFailure)
+                return
+            }
+            let conversation = self.dataSource.conversation
+            let conversationId = conversation.conversationId
+            
+            AVAudioSession.sharedInstance().requestRecordPermission { isGranted in
+                DispatchQueue.main.async {
+                    guard isGranted else {
+                        service.alert(error: CallError.microphonePermissionDenied)
+                        return
+                    }
+                    let activeCall = service.activeCall
+                    if service.isInterfaceMinimized, activeCall?.conversationId == conversationId {
+                        service.setInterfaceMinimized(false, animated: true, completion: nil)
+                    } else if activeCall != nil {
+                        service.alert(error: CallError.busy)
                     } else {
-                        let picker = GroupCallMemberPickerViewController(conversation: conversation)
-                        picker.appearance = .startNewCall
-                        picker.onConfirmation = { (members) in
-                            service.makeGroupCall(conversation: conversation, invitees: members)
+                        let inCallIDs = service.membersManager.memberIDs(forConversationWith: conversationId)
+                        if !inCallIDs.isEmpty {
+                            service.showJoinGroupCallConfirmation(conversation: conversation, memberIDs: inCallIDs)
+                        } else {
+                            let picker = GroupCallMemberPickerViewController(client: client, conversation: conversation)
+                            picker.appearance = .startNewCall
+                            picker.onConfirmation = { members in
+                                service.makeGroupCall(conversation: conversation, invitees: members)
+                            }
+                            self.present(picker, animated: true, completion: nil)
                         }
-                        self.present(picker, animated: true, completion: nil)
                     }
                 }
             }
@@ -1584,9 +1668,14 @@ final class ConversationViewController: UIViewController {
         if let indexPath = dataSource.indexPath(where: { $0.messageId == messageId }) {
             scheduleCellBackgroundFlash(messageId: messageId)
             tableView.scrollToRow(at: indexPath, at: .middle, animated: true)
-        } else if MessageDAO.shared.hasMessage(id: messageId) {
-            messageIdToFlashAfterAnimationFinished = messageId
-            reloadWithMessageId(messageId, scrollUpwards: true)
+        } else {
+            Task { [weak self, client] in
+                guard let self, (try? await client.messages.messageExists(id: messageId)) == true else {
+                    return
+                }
+                self.messageIdToFlashAfterAnimationFinished = messageId
+                self.reloadWithMessageId(messageId, scrollUpwards: true)
+            }
         }
     }
     
@@ -1657,11 +1746,11 @@ extension ConversationViewController: UITableViewDataSource {
             return self.tableView.dequeueReusableCell(withReuseId: .unknown, for: indexPath)
         }
         let cell = self.tableView.dequeueReusableCell(withMessage: viewModel.message, for: indexPath)
+        if let cell = cell as? UnreadHintMessageCell {
+            cell.label.font = viewModel.fonts.systemMessage
+        }
         if let cell = cell as? DetailInfoMessageCell {
             cell.delegate = self
-        }
-        if let cell = cell as? AttachmentLoadingMessageCell {
-            cell.attachmentLoadingDelegate = self
         }
         if let cell = cell as? TextMessageCell {
             cell.contentLabel.delegate = self
@@ -1673,7 +1762,7 @@ extension ConversationViewController: UITableViewDataSource {
             cell.appButtonDelegate = self
         }
         if let cell = cell as? AudioMessageCell {
-            cell.audioMessagePlayingManager = AudioMessagePlayingManager.shared
+            cell.audioMessagePlayingManager = session.audioMessagePlayer
         }
         if let cell = cell as? MessageCell {
             CATransaction.performWithoutAnimation {
@@ -1784,19 +1873,12 @@ extension ConversationViewController: UITableViewDelegate {
             let message = viewModel.message
             let messageId = message.messageId
             
-            if let viewModel = viewModel as? AttachmentLoadingViewModel, viewModel.automaticallyLoadsAttachment {
-                viewModel.beginAttachmentLoading(isTriggeredByUser: false)
-                (cell as? AttachmentLoadingMessageCell)?.updateOperationButtonStyle()
-            }
+            (cell as? AttachmentLoadingMessageCell)?.observeAttachment()
             if viewModel is InscriptionMessageViewModel, message.inscription == nil, let snapshotID = message.snapshotId {
-                DispatchQueue.global().async {
-                    guard let hash = SafeSnapshotDAO.shared.inscriptionHash(snapshotID: snapshotID), !hash.isEmpty else {
-                        return
+                client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client] in
+                    try await client.withMessaging { engine in
+                        try await engine.refreshInscription(snapshotID: snapshotID, messageID: messageId)
                     }
-                    let job = RefreshInscriptionJob(inscriptionHash: hash)
-                    job.snapshotID = snapshotID
-                    job.messageID = messageId
-                    ConcurrentJobQueue.shared.addJob(job: job)
                 }
             }
             if messageId == dataSource.firstUnreadMessageId || cell is UnreadHintMessageCell {
@@ -1809,23 +1891,23 @@ extension ConversationViewController: UITableViewDelegate {
             if let hasMentionRead = message.hasMentionRead, !hasMentionRead {
                 message.hasMentionRead = true
                 mentionScrollingDestinations.removeAll(where: { $0 == message.messageId })
-                dataSource.queue.async {
-                    SendMessageService.shared.sendMentionMessageRead(conversationId: message.conversationId,
-                                                                     messageId: message.messageId)
+                let id = message.messageId
+                client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client, conversationId] in
+                    try await client.withMessaging { engine in
+                        _ = try await engine.markMentionRead(conversationID: conversationId, messageID: id)
+                    }
                 }
             }
         }
     }
     
     func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? AttachmentLoadingMessageCell)?.transferObservation = nil
         if let cell = cell as? PhotoRepresentableMessageCell {
             cell.setGalleryContentHidden(false)
         }
         guard let viewModel = dataSource?.viewModel(for: indexPath) else {
             return
-        }
-        if let viewModel = viewModel as? AttachmentLoadingViewModel {
-            viewModel.cancelAttachmentLoading(isTriggeredByUser: false)
         }
         if viewModel.message.messageId == quotingMessageId, let lastVisibleIndexPath = tableView.indexPathsForVisibleRows?.last, lastVisibleIndexPath.section > indexPath.section || (lastVisibleIndexPath.section == indexPath.section && lastVisibleIndexPath.row > indexPath.row) {
             quotingMessageId = nil
@@ -1849,6 +1931,7 @@ extension ConversationViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         let header = tableView.dequeueReusableHeaderFooterView(withIdentifier: ConversationTableView.ReuseId.header.rawValue) as! ConversationDateHeaderView
+        header.label.font = session.messageFonts.current.systemMessage
         if let date = dataSource?.dates[section] {
             header.label.text = DateFormatter.yyyymmdd.date(from: date)?.chatTimeAgo()
         }
@@ -1891,13 +1974,21 @@ extension ConversationViewController: DetailInfoMessageCellDelegate {
     func detailInfoMessageCellDidSelectFullname(_ cell: DetailInfoMessageCell) {
         guard
             let indexPath = tableView.indexPath(for: cell),
-            let message = dataSource?.viewModel(for: indexPath)?.message,
-            let user = UserDAO.shared.getUser(userId: message.userId)
+            let message = dataSource?.viewModel(for: indexPath)?.message
         else {
             return
         }
-        let vc = UserProfileViewController(user: user)
-        present(vc, animated: true, completion: nil)
+        showUser(id: message.userId)
+    }
+    
+    private func showUser(id: String) {
+        Task { [weak self, client] in
+            guard let user = try? await client.users.fetchItem(id: id) else {
+                return
+            }
+            let vc = UserProfileViewController(session: session, user: user)
+            self?.present(vc, animated: true)
+        }
     }
     
 }
@@ -1940,26 +2031,6 @@ extension ConversationViewController: AppButtonDelegate {
     
     func previewForDismissingContextMenuOfAppButtonGroupMessageCell(_ cell: MessageCell, with configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
         previewForContextMenu(with: configuration)
-    }
-    
-}
-
-// MARK: - AttachmentLoadingMessageCellDelegate
-extension ConversationViewController: AttachmentLoadingMessageCellDelegate {
-    
-    func attachmentLoadingCellDidSelectNetworkOperation(_ cell: UITableViewCell & AttachmentLoadingMessageCell) {
-        guard let indexPath = tableView.indexPath(for: cell), let viewModel = dataSource?.viewModel(for: indexPath) as? MessageViewModel & AttachmentLoadingViewModel else {
-            return
-        }
-        switch viewModel.operationButtonStyle {
-        case .download, .upload:
-            viewModel.beginAttachmentLoading(isTriggeredByUser: true)
-        case .busy:
-            viewModel.cancelAttachmentLoading(isTriggeredByUser: true)
-        case .expired, .finished:
-            break
-        }
-        cell.updateOperationButtonStyle()
     }
     
 }
@@ -2105,22 +2176,27 @@ extension ConversationViewController: TextPreviewViewControllerDelegate {
 extension ConversationViewController: PinMessageBannerViewDelegate {
     
     func pinMessageBannerViewDidTapPin(_ view: PinMessageBannerView) {
-        let vc = PinMessagesPreviewViewController(conversationId: conversationId, isGroup: dataSource.category == .group)
+        let vc = PinMessagesPreviewViewController(session: session, conversationId: conversationId, isGroup: dataSource.category == .group)
         vc.delegate = self
         view.window?.endEditing(true)
         present(vc, animated: true, completion: nil)
     }
     
     func pinMessageBannerViewDidTapClose(_ view: PinMessageBannerView) {
-        AppGroupUserDefaults.User.pinMessageBanners[conversationId] = nil
+        client.userDefaults.user.modify(.pinMessageBanners) { $0[conversationId] = nil }
+        hidePinMessagePreview()
     }
     
     func pinMessageBannerViewDidTapPreview(_ view: PinMessageBannerView) {
-        guard let id = AppGroupUserDefaults.User.pinMessageBanners[conversationId],
-              let quoteMessageId = MessageDAO.shared.quoteMessageId(messageId: id) else {
+        guard let id = client.userDefaults.user[.pinMessageBanners][conversationId] else {
             return
         }
-        scrollToMessage(messageId: quoteMessageId)
+        Task { [weak self, client] in
+            let quoteID = try? await client.messages.fetchQuoteMessageID(messageID: id)
+            if let quoteID {
+                self?.scrollToMessage(messageId: quoteID)
+            }
+        }
     }
     
 }
@@ -2145,7 +2221,7 @@ extension ConversationViewController {
         let mediaStatus = message.mediaStatus
         
         var actions: [MessageAction]
-        if status == MessageStatus.FAILED.rawValue || status == MessageStatus.UNKNOWN.rawValue || category.hasPrefix("WEBRTC_") {
+        if status == MessageStatus.failed.rawValue || status == MessageStatus.unknown.rawValue || category.hasPrefix("WEBRTC_") {
             actions = [.delete]
         } else if category.hasSuffix("_TEXT") || category.hasSuffix("_POST") {
             actions = [.reply, .forward, .copy, .delete]
@@ -2155,13 +2231,13 @@ extension ConversationViewController {
             actions = [.reply, .forward, .delete]
         } else if category.hasSuffix("_IMAGE") {
             let hasCaption = !(message.caption?.isEmpty ?? true)
-            if mediaStatus == MediaStatus.DONE.rawValue || mediaStatus == MediaStatus.READ.rawValue {
+            if mediaStatus == MediaStatus.done.rawValue || mediaStatus == MediaStatus.read.rawValue {
                 actions = hasCaption ? [.addToStickers, .reply, .forward, .copy, .delete] : [.addToStickers, .reply, .forward, .delete]
             } else {
                 actions = hasCaption ? [.reply, .copy, .delete] : [.reply, .delete]
             }
         } else if category.hasSuffix("_DATA") || category.hasSuffix("_VIDEO") || category.hasSuffix("_AUDIO") {
-            if mediaStatus == MediaStatus.DONE.rawValue || mediaStatus == MediaStatus.READ.rawValue {
+            if mediaStatus == MediaStatus.done.rawValue || mediaStatus == MediaStatus.read.rawValue {
                 actions = [.reply, .forward, .delete]
             } else {
                 actions = [.reply, .delete]
@@ -2170,16 +2246,16 @@ extension ConversationViewController {
             actions = [.forward, .reply, .delete]
         } else if category.hasSuffix("_TRANSCRIPT") {
             actions = [.reply, .delete]
-            if message.mediaStatus == MediaStatus.DONE.rawValue {
+            if message.mediaStatus == MediaStatus.done.rawValue {
                 actions.insert(.forward, at: 0)
             }
         } else if ["SYSTEM_ACCOUNT_SNAPSHOT", "SYSTEM_SAFE_SNAPSHOT", "SYSTEM_SAFE_INSCRIPTION"].contains(category) {
             actions = [.delete]
-        } else if category == MessageCategory.APP_CARD.rawValue {
+        } else if category == MessageCategory.appCard.rawValue {
             actions = [.forward, .reply, .delete]
-        } else if category == MessageCategory.APP_BUTTON_GROUP.rawValue {
+        } else if category == MessageCategory.appButtonGroup.rawValue {
             actions = [.delete]
-        } else if category == MessageCategory.MESSAGE_RECALL.rawValue {
+        } else if category == MessageCategory.messageRecall.rawValue {
             actions = [.delete]
         } else {
             actions = []
@@ -2187,11 +2263,11 @@ extension ConversationViewController {
         if ConversationViewController.allowReportSingleMessage {
             actions.append(.report)
         }
-        if canPinMessages, status != MessageStatus.SENDING.rawValue, status != MessageStatus.UNKNOWN.rawValue {
+        if canPinMessages, status != MessageStatus.sending.rawValue, status != MessageStatus.unknown.rawValue {
             let index: Int?
             if let replyIndex = actions.firstIndex(of: .reply) {
                 index = replyIndex + 1
-            } else if category == MessageCategory.APP_BUTTON_GROUP.rawValue {
+            } else if category == MessageCategory.appButtonGroup.rawValue {
                 index = 0
             } else {
                 index = nil
@@ -2231,29 +2307,24 @@ extension ConversationViewController {
             conversationInputViewController.quote = (message, viewModel.thumbnail)
         case .addToStickers:
             if message.category.hasSuffix("_STICKER"), let stickerId = message.stickerId {
-                StickerAPI.addSticker(stickerId: stickerId, completion: { (result) in
-                    switch result {
-                    case let .success(sticker):
-                        DispatchQueue.global().async {
-                            StickerDAO.shared.insertOrUpdateFavoriteSticker(sticker: sticker)
-                            showAutoHiddenHud(style: .notification, text: R.string.localizable.added())
-                        }
-                    case let .failure(error):
-                        showAutoHiddenHud(style: .error, text: error.localizedDescription)
-                    }
-                })
+                session.stickers.addFavorite(id: stickerId)
             } else {
-                let vc = StickerAddViewController(source: .message(message))
+                let vc = StickerAddViewController(stickerStore: session.stickers, source: .message(message))
                 navigationController?.pushViewController(vc, animated: true)
             }
         case .report:
             report(conversationId: conversationId, message: message)
-        case .pin:
+        case .pin, .unpin:
             dataSource.postponeMessagePinningUpdate(with: message.messageId)
-            SendMessageService.shared.sendPinMessages(items: [message], conversationId: conversationId, action: .pin)
-        case .unpin:
-            dataSource.postponeMessagePinningUpdate(with: message.messageId)
-            SendMessageService.shared.sendPinMessages(items: [message], conversationId: conversationId, action: .unpin)
+            client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client, id = message.messageId, conversationId] in
+                try await client.withMessaging { [pin = action == .pin] engine in
+                    if pin {
+                        try await engine.pinMessages(messageIDs: [id], conversationID: conversationId)
+                    } else {
+                        try await engine.unpinMessages(messageIDs: [id], conversationID: conversationId)
+                    }
+                }
+            }
         }
     }
     
@@ -2301,24 +2372,23 @@ extension ConversationViewController {
     
     private func updateSubtitleAndInputBar() {
         let conversationId = dataSource.conversationId
-        dataSource.queue.async { [weak self] in
-            let count = ParticipantDAO.shared.getParticipantCount(conversationId: conversationId)
-            let isParticipant = ParticipantDAO.shared.userId(myUserId, isParticipantOfConversationId: conversationId)
-            DispatchQueue.main.sync {
-                guard let self else {
-                    return
-                }
-                let countChanged = self.numberOfParticipants != count
-                self.numberOfParticipants = count
-                self.isMember = isParticipant
-                self.conversationInputViewController.deleteConversationButton.isHidden = isParticipant
-                self.conversationInputViewController.inputBarView.isHidden = false
-                if countChanged || self.subtitleLabel.alpha == 0 {
-                    self.subtitleLabel.text = R.string.localizable.participants_count("\(count)")
-                    self.subtitleLabel.alpha = 1
-                    self.titleView?.invalidateIntrinsicContentSize()
-                    self.navigationController?.navigationBar.setNeedsLayout()
-                }
+        Task { [weak self, client] in
+            guard let members = try? await client.participants.fetch(conversationID: conversationId), let self else {
+                return
+            }
+            let count = members.count
+            let isParticipant = members.contains { $0.userID == client.userID }
+            canPinMessages = members.contains { $0.userID == client.userID && ["ADMIN", "OWNER"].contains($0.role) }
+            let countChanged = self.numberOfParticipants != count
+            self.numberOfParticipants = count
+            self.isMember = isParticipant
+            self.conversationInputViewController.deleteConversationButton.isHidden = isParticipant
+            self.conversationInputViewController.inputBarView.isHidden = false
+            if countChanged || self.subtitleLabel.alpha == 0 {
+                self.subtitleLabel.text = R.string.localizable.participants_count("\(count)")
+                self.subtitleLabel.alpha = 1
+                self.titleView?.invalidateIntrinsicContentSize()
+                self.navigationController?.navigationBar.setNeedsLayout()
             }
         }
     }
@@ -2357,22 +2427,15 @@ extension ConversationViewController {
             return
         }
         let conversationId = self.conversationId
-        DispatchQueue.global().async { [weak self] in
-            if let ownerUser = self?.ownerUser, ownerUser.relationship == Relationship.STRANGER.rawValue, !MessageDAO.shared.hasSentMessage(inConversationOf: conversationId) {
-                DispatchQueue.main.async {
-                    guard let weakSelf = self else {
-                        return
-                    }
-                    if ownerUser.isBot {
-                        weakSelf.tableView.tableFooterView = weakSelf.appReceptionView
-                    } else {
-                        weakSelf.tableView.tableFooterView = weakSelf.strangerHintView
-                    }
-                }
+        Task { [weak self, client] in
+            let sent = try? await client.messages.hasSentMessage(conversationID: conversationId, userID: client.userID)
+            guard let self else {
+                return
+            }
+            if let ownerUser, ownerUser.relationship == "STRANGER", sent == false {
+                tableView.tableFooterView = ownerUser.isBot ? appReceptionView : strangerHintView
             } else {
-                DispatchQueue.main.async {
-                    self?.tableView.tableFooterView = nil
-                }
+                tableView.tableFooterView = nil
             }
         }
     }
@@ -2381,29 +2444,22 @@ extension ConversationViewController {
         guard dataSource.category == .group else {
             return
         }
-        let conversationId = self.conversationId
-        DispatchQueue.global().async { [weak self] in
-            let isParticipant = ParticipantDAO.shared.userId(myUserId, isParticipantOfConversationId: conversationId)
-            guard isParticipant else {
-                DispatchQueue.main.async {
-                    self?.tableView.tableFooterView = nil
+        Task { [weak self, client, conversationId] in
+            let userID = client.userID
+            let inviter = try? await client.readChat { db -> String? in
+                guard let id = try db.inviterID(conversationID: conversationId, userID: userID),
+                      try !db.hasSentMessage(conversationID: conversationId, userID: userID),
+                      let user = try db.user(UserItem.self, id: id),
+                      user.relationship != "FRIEND" else {
+                    return nil
                 }
+                return id
+            }
+            guard let self else {
                 return
             }
-            let isInvitedByStranger: Bool
-            let myInvitation = MessageDAO.shared.getInvitationMessage(conversationId: conversationId, inviteeUserId: myUserId)
-            if let inviterId = myInvitation?.userId, !MessageDAO.shared.hasSentMessage(inConversationOf: conversationId), let inviter = UserDAO.shared.getUser(userId: inviterId), inviter.relationship != Relationship.FRIEND.rawValue {
-                isInvitedByStranger = true
-            } else {
-                isInvitedByStranger = false
-            }
-            DispatchQueue.main.async {
-                guard let self = self else {
-                    return
-                }
-                self.myInvitation = myInvitation
-                self.tableView.tableFooterView = isInvitedByStranger ? self.invitationHintView : nil
-            }
+            inviterID = inviter
+            tableView.tableFooterView = isMember && inviter != nil ? invitationHintView : nil
         }
     }
     
@@ -2617,7 +2673,7 @@ extension ConversationViewController {
             return
         }
         let shouldShowAnnouncement: Bool
-        if let date = AppGroupUserDefaults.User.closeScamAnnouncementDate[user.userId] {
+        if let date = self.client.userDefaults.user[.closeScamAnnouncementDate][user.userId] {
             shouldShowAnnouncement = abs(date.timeIntervalSinceNow) > .day
         } else {
             shouldShowAnnouncement = true
@@ -2630,19 +2686,21 @@ extension ConversationViewController {
         }
     }
     
+    @objc private func groupCallMembersDidChange(_ notification: Notification) {
+        guard let cid = notification.userInfo?[GroupCallMembersManager.UserInfoKey.conversationID] as? String,
+              cid == conversationId
+        else {
+            return
+        }
+        updateGroupCallIndicatorViewHidden()
+    }
+    
     @objc private func updateGroupCallIndicatorViewHidden() {
-        let service = CallService.shared
-        if let call = service.activeCall, call.conversationId == conversationId {
-            if let view = groupCallIndicatorViewIfLoaded {
-                view.isHidden = true
-            }
+        let memberIDs = session.calls.membersManager.memberIDs(forConversationWith: conversationId)
+        if memberIDs.isEmpty || session.calls.activeCall?.conversationId == conversationId {
+            groupCallIndicatorViewIfLoaded?.isHidden = true
         } else {
-            let ids = service.membersManager.memberIds(forConversationWith: conversationId)
-            if ids.isEmpty {
-                groupCallIndicatorViewIfLoaded?.isHidden = true
-            } else {
-                groupCallIndicatorView.isHidden = false
-            }
+            groupCallIndicatorView.isHidden = false
         }
     }
     
@@ -2656,7 +2714,7 @@ extension ConversationViewController {
     }
     
     private func updatePinMessagePreview(item: MessageItem) {
-        let preview = TransferPinAction.pinMessage(item: item).replacingOccurrences(of: "\n\n", with: "\n")
+        let preview = TransferPinAction.pinMessage(item: item, currentUserID: client.userID).replacingOccurrences(of: "\n\n", with: "\n")
         pinMessageBannerView.update(preview: preview)
         pinMessageBannerView.snp.updateConstraints { make in
             make.left.equalTo(0)
@@ -2664,6 +2722,9 @@ extension ConversationViewController {
     }
     
     private func hidePinMessagePreview() {
+        guard let pinMessageBannerView = pinMessageBannerViewIfLoaded else {
+            return
+        }
         pinMessageBannerView.hideMessagePreview()
         pinMessageBannerView.snp.updateConstraints { make in
             make.left.equalTo(view.bounds.width - 60)
@@ -2691,44 +2752,46 @@ extension ConversationViewController {
         }
         hideLoading()
         let conversationId = self.conversationId
-        dataSource.queue.async { [weak self] in
-            let users = ParticipantDAO.shared.getParticipants(conversationId: conversationId)
-            var ids = MessageMentionDAO.shared.unreadMessageIds(conversationId: conversationId)
-            let hasPinMessage = PinMessageDAO.shared.hasMessage(conversationId: conversationId)
-            let visiblePinMessage: MessageItem?
-            if let id = AppGroupUserDefaults.User.pinMessageBanners[conversationId] {
-                visiblePinMessage = MessageDAO.shared.getFullMessage(messageId: id)
-            } else {
-                visiblePinMessage = nil
+        Task { [weak self, client] in
+            let bannerID = client.userDefaults.user[.pinMessageBanners][conversationId]
+            guard let result = try? await client.readChat({ db in
+                try (
+                    db.participants(UserItem.self, conversationID: conversationId),
+                    db.unreadMentions(conversationID: conversationId),
+                    db.pinned(MessageItem.self, conversationID: conversationId),
+                    bannerID.flatMap { try db.message(MessageItem.self, id: $0) },
+                )
+            }), let self else {
+                return
             }
-            let pinnedMessageIds = Set(PinMessageDAO.shared.messageItems(conversationId: conversationId).map(\.messageId))
-            DispatchQueue.main.async {
-                guard let self = self else {
-                    return
-                }
-                self.pinnedMessageIds = pinnedMessageIds
-                UIView.performWithoutAnimation {
-                    self.userHandleViewController.users = users
-                    if isGroup {
-                        let keyword = self.conversationInputViewController.textView.inputingMentionToken
-                        self.userHandleViewController.reload(with: keyword) { (hasContent) in
-                            self.isUserHandleHidden = !hasContent
-                        }
-                    }
-                    ids.removeAll(where: self.dataSource.visibleMessageIds.contains)
-                    self.mentionScrollingDestinations = ids
-                    if hasPinMessage {
-                        self.pinMessageBannerView.isHidden = false
-                        if let item = visiblePinMessage {
-                            self.updatePinMessagePreview(item: item)
-                        } else {
-                            self.hidePinMessagePreview()
-                        }
-                        self.layoutGroupCallIndicatorView()
+            let (users, mentions, pinned, visiblePinMessage) = result
+            var ids = mentions
+            let pinnedMessageIds = Set(pinned.map(\.messageId))
+            let hasPinMessage = !pinned.isEmpty
+            if !isGroup {
+                canPinMessages = true
+            }
+            self.pinnedMessageIds = pinnedMessageIds
+            UIView.performWithoutAnimation {
+                self.userHandleViewController.users = users
+                if isGroup {
+                    let keyword = self.conversationInputViewController.textView.inputingMentionToken
+                    self.userHandleViewController.reload(with: keyword) { (hasContent) in
+                        self.isUserHandleHidden = !hasContent
                     }
                 }
+                ids.removeAll(where: self.dataSource.visibleMessageIds.contains)
+                self.mentionScrollingDestinations = ids
+                if hasPinMessage {
+                    self.pinMessageBannerView.isHidden = false
+                    if let item = visiblePinMessage {
+                        self.updatePinMessagePreview(item: item)
+                    } else {
+                        self.hidePinMessagePreview()
+                    }
+                    self.layoutGroupCallIndicatorView()
+                }
             }
-            self?.updateMessagePinningAvailability()
         }
     }
     
@@ -2736,7 +2799,9 @@ extension ConversationViewController {
         guard let mediaUrl = message.mediaUrl else {
             return
         }
-        let url = AttachmentContainer.url(for: .files, filename: mediaUrl)
+        guard let url = client.attachments.fileURL(for: .files, filename: mediaUrl) else {
+            return
+        }
         guard FileManager.default.fileExists(atPath: url.path)  else {
             return
         }
@@ -2767,16 +2832,8 @@ extension ConversationViewController {
         let action = appCard.action.absoluteString
         let isShareable = appCard.isShareable
         if let appId = appCard.appId, !appId.isEmpty {
-            DispatchQueue.global().async { [weak self] in
-                var app = AppDAO.shared.getApp(appId: appId)
-                var verified = UserDAO.shared.isVerified(userID: appId)
-                if app == nil {
-                    if case let .success(response) = UserAPI.showUser(userId: appId) {
-                        UserDAO.shared.updateUsers(users: [response])
-                        app = response.app
-                        verified = response.isVerified
-                    }
-                }
+            Task { [weak self, client] in
+                let (app, verified) = await client.appEnvironment(userID: appId)
                 DispatchQueue.main.async {
                     UserOperationAnalytics.tradeSource = .appCard
                     if let app {
@@ -2804,19 +2861,11 @@ extension ConversationViewController {
             return
         }
         if let app = composer.opponentApp, app.appId == sendUserId {
-            let verified = UserDAO.shared.isVerified(userID: app.appId)
+            let verified = ownerUser?.isVerified ?? false
             open(url: url, appEnvironment: (app, verified), shareable: shareable)
         } else {
-            DispatchQueue.global().async { [weak self] in
-                var app = AppDAO.shared.getApp(ofUserId: sendUserId)
-                var verified = UserDAO.shared.isVerified(userID: sendUserId)
-                if app == nil {
-                    if case let .success(response) = UserAPI.showUser(userId: sendUserId) {
-                        UserDAO.shared.updateUsers(users: [response])
-                        app = response.app
-                        verified = response.isVerified
-                    }
-                }
+            Task { [weak self, client] in
+                let (app, verified) = await client.appEnvironment(userID: sendUserId)
                 DispatchQueue.main.async {
                     if let app {
                         self?.open(url: url, appEnvironment: (app, verified), shareable: shareable)
@@ -2834,9 +2883,12 @@ extension ConversationViewController {
         }
         let inputAction = String(action.suffix(action.count - 6))
         if !inputAction.isEmpty {
-            composer.sendMessage(type: .SIGNAL_TEXT,
-                                 quote: nil,
-                                 value: inputAction)
+            composer.sendMessage(
+                type: .signalText,
+                quote: nil,
+                value: inputAction,
+                silentNotification: false,
+            )
         }
         return true
     }
@@ -2846,8 +2898,8 @@ extension ConversationViewController {
         appEnvironment: (app: App, isVerified: Bool)? = nil,
         shareable: Bool? = nil
     ) {
-        let wrapper = WeakWrapper(object: composer!)
-        guard !UrlWindow.checkUrl(url: url, from: .conversation(wrapper)) else {
+        let replier = URLRouter.ConversationReplier(composer: composer)
+        guard !session.urlRouter.open(url, from: .conversation(replier)) else {
             return
         }
         guard !conversationId.isEmpty else {
@@ -2868,39 +2920,42 @@ extension ConversationViewController {
         UIApplication.shared.homeNavigationController?.pushWebViewController(context: context)
     }
     
+    static func exportLogs(client: MixinClient, conversationID: String) async throws -> URL {
+        let connected = await client.connectionState == .connected
+        let reachable = NetworkReachabilityManager.default?.isReachable ?? false
+        client.logs.conversation(id: conversationID).info(
+            category: "Report",
+            message: "isReachable:\(reachable), isConnected:\(connected)",
+        )
+        let files = try await client.logFiles(conversationID: conversationID)
+        let name = "\(client.identityNumber)_\(DateFormatter.filename.string(from: Date()))"
+        return try Zip.quickZipFiles(files, fileName: name)
+    }
+    
     private func reportAirDop(conversationId: String) {
-        DispatchQueue.global().async {
-            let info: Logger.UserInfo = [
-                "isReachable": ReachabilityManger.shared.isReachable,
-                "isConnected": WebSocketService.shared.isConnected,
-            ]
-            Logger.conversation(id: conversationId).info(category: "Report", message: "Exported logs", userInfo: info)
-            guard let targetUrl = Logger.export(conversationID: conversationId), FileManager.default.fileSize(targetUrl.path) > 0 else {
-                return
-            }
-            
-            DispatchQueue.main.async {
-                let inviteController = UIActivityViewController(activityItems: [targetUrl], applicationActivities: nil)
-                self.navigationController?.present(inviteController, animated: true, completion: nil)
-            }
+        client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [weak self, client] in
+            let url = try await Self.exportLogs(client: client, conversationID: conversationId)
+            let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            self?.navigationController?.present(controller, animated: true)
         }
     }
     
-    private func report(conversationId: String, message: MessageItem? = nil) {
-        DispatchQueue.global().async { [weak self] in
-            let developID = myIdentityNumber == "762532" ? "31911" : "762532"
-            var user = UserDAO.shared.getUser(identityNumber: developID)
-            if user == nil {
-                switch UserAPI.search(keyword: developID) {
-                case let .success(userResponse):
-                    UserDAO.shared.updateUsers(users: [userResponse])
-                    user = UserItem.createUser(from: userResponse)
-                case .failure:
-                    return
-                }
+    private func report(conversationId: String, message: MessageItem?) {
+        client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [weak self, client] in
+            let developerIdentityNumber = client.identityNumber == "762532" ? "31911" : "762532"
+            let localID = try await client.users.fetchUserIDs(identityNumbers: [developerIdentityNumber]).first
+            let developerID: String
+            if let localID {
+                developerID = localID
+            } else {
+                let response = try await client.http.searchUser(keyword: developerIdentityNumber)
+                try await client.users.upsertProfiles([response])
+                developerID = response.userID
             }
-            Logger.conversation(id: conversationId).info(category: "Report", message: "isReachable:\(ReachabilityManger.shared.isReachable), isConnected:\(WebSocketService.shared.isConnected)")
-            
+            guard let developer = try await client.users.fetchItem(id: developerID) else {
+                return
+            }
+            let userID = developer.userId
             if let message = message {
                 var log = "[Message][\(message.messageId)][\(message.category)][\(message.status)]...userId:\(message.userId)"
                 if ["_IMAGE", "_VIDEO", "_AUDIO", "_LIVE"].contains(where: message.category.hasSuffix) {
@@ -2917,22 +2972,26 @@ extension ConversationViewController {
                     
                     if let mediaUrl = message.mediaUrl, !mediaUrl.isEmpty, !mediaUrl.hasPrefix("http") {
                         if message.category.hasSuffix("_IMAGE") {
-                            let url = AttachmentContainer.url(for: .photos, filename: mediaUrl)
+                            guard let url = client.attachments.fileURL(for: .photos, filename: mediaUrl) else {
+                                return
+                            }
                             log += "\(url.path)...fileExists:\(FileManager.default.fileExists(atPath: url.path))...fileSize:\(FileManager.default.fileSize(url.path))"
                         } else if message.category.hasSuffix("_VIDEO") {
-                            let url = AttachmentContainer.url(for: .videos, filename: mediaUrl)
+                            guard let url = client.attachments.fileURL(for: .videos, filename: mediaUrl) else {
+                                return
+                            }
                             log += "\(url.path)...fileExists:\(FileManager.default.fileExists(atPath: url.path))...fileSize:\(FileManager.default.fileSize(url.path))"
                         }
                     }
                 }
                 
-                Logger.conversation(id: conversationId).info(category: "Report", message: log)
+                client.logs.conversation(id: conversationId).info(category: "Report", message: log)
             }
             
-            guard let developUser = user, let url = Logger.export(conversationID: conversationId) else {
+            let url = try await Self.exportLogs(client: client, conversationID: conversationId)
+            guard let targetUrl = client.attachments.fileURL(for: .files, filename: url.lastPathComponent) else {
                 return
             }
-            let targetUrl = AttachmentContainer.url(for: .files, filename: url.lastPathComponent)
             do {
                 try FileManager.default.copyItem(at: url, to: targetUrl)
                 try FileManager.default.removeItem(at: url)
@@ -2943,63 +3002,66 @@ extension ConversationViewController {
                 return
             }
             
-            let developConversationId = ConversationDAO.shared.makeConversationId(userId: myUserId, ownerUserId: developUser.userId)
-            var message = Message.createMessage(category: MessageCategory.PLAIN_DATA.rawValue, conversationId: developConversationId, userId: myUserId)
+            let developConversationId = UUID.uniqueObjectIDString(min(userID, client.userID) + max(userID, client.userID))
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: developConversationId,
+                userID: client.userID,
+                category: MessageCategory.plainData.rawValue,
+                content: nil,
+                createdAt: Date().toUTCString(),
+            )
             message.name = url.lastPathComponent
             message.mediaSize = FileManager.default.fileSize(targetUrl.path)
             message.mediaMimeType = FileManager.default.mimeType(ext: url.pathExtension)
-            message.mediaUrl = url.lastPathComponent
-            message.mediaStatus = MediaStatus.PENDING.rawValue
+            message.mediaURL = url.lastPathComponent
+            message.mediaStatus = MediaStatus.pending.rawValue
             
-            self?.dataSource?.queue.async {
-                SendMessageService.shared.sendMessage(message: message, ownerUser: developUser, isGroupMessage: false)
-                DispatchQueue.main.async {
-                    self?.navigationController?.pushViewController(afterRoot: ConversationViewController.instance(ownerUser: developUser))
-                }
+            try await client.enqueueMessage(
+                message,
+                children: nil,
+                owner: developer,
+                isGroup: false,
+                silent: false,
+                expireIn: 0,
+            )
+            guard let self else {
+                return
             }
+            let controller = ConversationViewController.instance(session: session, ownerUser: developer)
+            navigationController?.pushViewController(afterRoot: controller)
         }
     }
     
     private func deleteForMe(viewModels: [MessageViewModel]) {
-        if let playingMessageId = AudioMessagePlayingManager.shared.playingMessage?.messageId, viewModels.contains(where: { $0.message.messageId == playingMessageId }) {
-            AudioMessagePlayingManager.shared.stop()
+        if let playingMessageId = session.audioMessagePlayer.playingMessage?.messageId, viewModels.contains(where: { $0.message.messageId == playingMessageId }) {
+            session.audioMessagePlayer.stop()
         }
         for case let viewModel as AttachmentLoadingViewModel in viewModels {
-            viewModel.cancelAttachmentLoading(isTriggeredByUser: true)
+            viewModel.cancelAttachmentLoading()
         }
-        for viewModel in viewModels {
-            dataSource?.queue.async { [weak self] in
-                let message = viewModel.message
-                guard let weakSelf = self, let indexPath = weakSelf.dataSource.indexPath(where: { $0.messageId == message.messageId }) else {
-                    return
-                }
-                let (deleted, childMessageIds) = MessageDAO.shared.deleteMessage(id: message.messageId)
-                if deleted {
-                    ReceiveMessageService.shared.stopRecallMessage(item: message, childMessageIds: childMessageIds)
-                }
-                DispatchQueue.main.sync {
-                    _ = weakSelf.dataSource?.removeViewModel(at: indexPath)
-                    weakSelf.tableView.reloadData()
-                    weakSelf.tableView.setFloatingHeaderViewsHidden(true, animated: true)
-                }
-                if message.actionName == SystemConversationAction.EXPIRE.rawValue {
-                    weakSelf.dataSource.refreshConversationHints()
-                }
+        let ids = viewModels.map { $0.message.messageId }
+        client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client, conversationId] in
+            try await client.withMessaging { engine in
+                try await engine.deleteMessages(conversationID: conversationId, ids: ids)
             }
         }
         endMultipleSelection()
     }
     
     private func deleteForEveryone(viewModels: [MessageViewModel]) {
-        if let playingMessageId = AudioMessagePlayingManager.shared.playingMessage?.messageId, viewModels.contains(where: { $0.message.messageId == playingMessageId }) {
-            AudioMessagePlayingManager.shared.stop()
+        if let playingMessageId = session.audioMessagePlayer.playingMessage?.messageId, viewModels.contains(where: { $0.message.messageId == playingMessageId }) {
+            session.audioMessagePlayer.stop()
         }
         for case let viewModel as AttachmentLoadingViewModel in viewModels {
-            viewModel.cancelAttachmentLoading(isTriggeredByUser: true)
+            viewModel.cancelAttachmentLoading()
         }
-        DispatchQueue.global().async {
-            for viewModel in viewModels {
-                SendMessageService.shared.recallMessage(item: viewModel.message)
+        let ids = viewModels.map { $0.message.messageId }
+        client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client, conversationId] in
+            try await client.withMessaging { engine in
+                for id in ids {
+                    try await engine.recallMessage(messageID: id, conversationID: conversationId)
+                }
             }
         }
         endMultipleSelection()
@@ -3008,11 +3070,11 @@ extension ConversationViewController {
     private func showRecallTips(viewModels: [MessageViewModel]) {
         let alc = UIAlertController(title: R.string.localizable.chat_recall_delete_alert(), message: "", preferredStyle: .alert)
         alc.addAction(UIAlertAction(title: R.string.localizable.learn_more(), style: .default, handler: { (_) in
-            AppGroupUserDefaults.User.hasShownRecallTips = true
+            self.client.userDefaults.user[.hasShownRecallTips] = true
             UIApplication.shared.openURL(url: .recallMessage)
         }))
         alc.addAction(UIAlertAction(title: R.string.localizable.ok(), style: .default, handler: { (_) in
-            AppGroupUserDefaults.User.hasShownRecallTips = true
+            self.client.userDefaults.user[.hasShownRecallTips] = true
             self.deleteForEveryone(viewModels: viewModels)
         }))
         present(alc, animated: true, completion: nil)
@@ -3086,7 +3148,7 @@ extension ConversationViewController {
         switch intent {
         case .forward:
             if actions.contains(.forward) {
-                if viewModel.message.category == MessageCategory.APP_CARD.rawValue {
+                if viewModel.message.category == MessageCategory.appCard.rawValue {
                     if viewModel.message.appCard?.isShareable ?? true {
                         return .available
                     } else {
@@ -3118,14 +3180,7 @@ extension ConversationViewController {
         }
     }
     
-    private func updateMessagePinningAvailability() {
-        let isAvailable = dataSource.category != .group
-            || ParticipantDAO.shared.isAdmin(conversationId: conversationId, userId: myUserId)
-        DispatchQueue.main.sync {
-            self.canPinMessages = isAvailable
-        }
-    }
-    
+
 }
 
 // MARK: - Context menu configs

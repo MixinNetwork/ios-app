@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class GroupCallConfirmationViewController: CallViewController {
     
@@ -56,18 +56,20 @@ class GroupCallConfirmationViewController: CallViewController {
         }
     }
     
-    func loadMembers(with userIds: [String]) {
-        DispatchQueue.global().async {
-            let members = UserDAO.shared.getUsers(with: userIds)
-            DispatchQueue.main.async {
-                self.members = members
-                if self.isViewLoaded {
-                    self.membersCollectionView.reloadData()
-                    self.membersCountLabel.text = R.string.localizable.title_participants_count(members.count)
-                    self.view.setNeedsLayout()
-                    self.view.layoutIfNeeded()
-                    self.updateMembersCountLabel()
-                }
+    func loadMembers(with userIDs: [String]) {
+        let client = service.client
+        Task { @MainActor [weak self] in
+            let members = (try? await client.users.fetchItems(ids: userIDs)) ?? []
+            guard let self else {
+                return
+            }
+            self.members = members
+            if self.isViewLoaded {
+                self.membersCollectionView.reloadData()
+                self.membersCountLabel.text = R.string.localizable.title_participants_count(members.count)
+                self.view.setNeedsLayout()
+                self.view.layoutIfNeeded()
+                self.updateMembersCountLabel()
             }
         }
     }

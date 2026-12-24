@@ -1,6 +1,7 @@
+import MixinStorage
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 class AnimatedStickerView: UIView {
     
@@ -47,12 +48,12 @@ class AnimatedStickerView: UIView {
 extension AnimatedStickerView {
     
     func load(sticker: StickerItem) {
-        guard let url = URL(string: sticker.assetUrl) else {
+        guard let url = URL(string: sticker.assetURL) else {
             return
         }
         imageView.sd_setImage(with: url,
                               placeholderImage: nil,
-                              context: sticker.imageLoadContext)
+                              context: sticker.isAdded ? [.customManager: StickerStore.manager] : nil)
     }
     
     func load(message: MessageItem) {
@@ -64,7 +65,7 @@ extension AnimatedStickerView {
         } else {
             return
         }
-        let context = stickerLoadContext(persistent: message.isStickerAdded)
+        let context: [SDWebImageContextOption: Any]? = message.isStickerAdded == true ? [.customManager: StickerStore.manager] : nil
         imageView.sd_setImage(with: url,
                               placeholderImage: nil,
                               context: context)
@@ -76,7 +77,7 @@ extension AnimatedStickerView {
         }
         imageView.sd_setImage(with: u,
                               placeholderImage: nil,
-                              context: stickerLoadContext(persistent: persistent))
+                              context: persistent ? [.customManager: StickerStore.manager] : nil)
     }
     
     func load(image: UIImage?, contentMode: UIView.ContentMode) {

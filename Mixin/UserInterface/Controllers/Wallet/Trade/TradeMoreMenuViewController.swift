@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TradeMoreMenuViewController: UIViewController {
     
@@ -10,6 +10,8 @@ final class TradeMoreMenuViewController: UIViewController {
         case perpsPro
     }
     
+    let session: SignedInSession
+    
     private let wallet: Wallet
     private let sections: [[Item]]
     
@@ -18,7 +20,8 @@ final class TradeMoreMenuViewController: UIViewController {
     private var pendingSwapOrdersCount: Int?
     private var pendingLimitOrdersCount: Int?
     
-    init(wallet: Wallet) {
+    init(session: SignedInSession, wallet: Wallet) {
+        self.session = session
         self.wallet = wallet
         self.sections = switch wallet {
         case .privacy:
@@ -106,29 +109,17 @@ final class TradeMoreMenuViewController: UIViewController {
         collectionView.snp.makeEdgesEqualToSuperview()
         self.collectionView = collectionView
         
-        DispatchQueue.global().async { [wallet, weak self] in
-            let walletID = wallet.tradingWalletID
-            let pendingSwapOrdersCount = {
-                let count = Web3OrderDAO.shared.openOrdersCount(
-                    walletID: walletID,
-                    type: .swap,
-                )
-                return count == 0 ? nil : count
-            }()
-            let pendingLimitOrdersCount = {
-                let count = Web3OrderDAO.shared.openOrdersCount(
-                    walletID: walletID,
-                    type: .limit,
-                )
-                return count == 0 ? nil : count
-            }()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else {
-                    return
-                }
-                self.pendingSwapOrdersCount = pendingSwapOrdersCount
-                self.pendingLimitOrdersCount = pendingLimitOrdersCount
-                self.collectionView.reloadData()
+        Task { [session] in
+            do {
+                let walletID = wallet.tradingWalletID(userID: session.client.userID)
+                let orders = session.web3Store.orders
+                let swaps = try await orders.openOrdersCount(walletID: walletID, type: .swap)
+                let limits = try await orders.openOrdersCount(walletID: walletID, type: .limit)
+                pendingSwapOrdersCount = swaps == 0 ? nil : swaps
+                pendingLimitOrdersCount = limits == 0 ? nil : limits
+                collectionView.reloadData()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradeMoreMenuViewController")
             }
         }
     }
@@ -193,11 +184,11 @@ extension TradeMoreMenuViewController: UICollectionViewDelegate {
         let next: UIViewController
         switch sections[indexPath.section][indexPath.item] {
         case .swapOrders:
-            next = TradeOrdersViewController(wallet: wallet, type: .swap, status: nil)
+            next = TradeOrdersViewController(session: session, wallet: wallet, type: .swap, status: nil)
         case .limitOrders:
-            next = TradeOrdersViewController(wallet: wallet, type: .limit, status: nil)
+            next = TradeOrdersViewController(session: session, wallet: wallet, type: .limit, status: nil)
         case .perpetualActivity:
-            next = PerpetualActivitiesViewController(wallet: wallet)
+            next = PerpetualActivitiesViewController(session: session, wallet: wallet)
         case .perpsPro:
             return
         }
@@ -212,8 +203,8 @@ extension TradeMoreMenuViewController: PerpsProCell.Delegate {
     
     func perpsProCellDidSelectEnter(_ cell: PerpsProCell) {
         presentingViewController?.dismiss(animated: true) {
-            _ = UrlWindow.checkUrl(url: .perpsPro)
-            reporter.report(
+            self.session.urlRouter.open(.perpsPro, from: .other)
+            EventReporting.report(
                 event: .tradeProClick,
                 tags: ["source": "trade_more_menu"]
             )

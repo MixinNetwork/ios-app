@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinReporting
 
 final class TIPPopupInputViewController: PINValidationViewController {
     
@@ -28,12 +29,9 @@ final class TIPPopupInputViewController: PINValidationViewController {
     
     private var oldPIN: String?
     
-    init(action: Action) {
+    init(session: SignedInSession, action: Action) {
         self.action = action
-        let nib = R.nib.pinValidationView
-        super.init(nibName: nib.name, bundle: nib.bundle)
-        transitioningDelegate = presentationManager
-        modalPresentationStyle = .custom
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -69,14 +67,14 @@ final class TIPPopupInputViewController: PINValidationViewController {
     override func validate(pin: String) {
         switch action {
         case .migrate(let completion):
-            AccountAPI.verify(pin: pin) { result in
-                switch result {
-                case .success:
+            Task { [session] in
+                do {
+                    try await session.tip.verifyPIN(pin)
                     self.presentingViewController?.dismiss(animated: true) {
                         completion(pin)
                     }
-                case .failure(let error):
-                    self.handle(error: error)
+                } catch {
+                    await showFailure(error)
                 }
             }
         case let .continue(context, onSuccess):
@@ -141,33 +139,26 @@ final class TIPPopupInputViewController: PINValidationViewController {
             return
         }
 #endif
-        Logger.tip.info(category: "TIPPopupInput", message: "Continue create with failed signers: \(failedSigners.map(\.index))")
+        session.client.logs.tip.info(category: "TIPPopupInput", message: "Continue create with failed signers: \(failedSigners.map(\.index))")
         Task {
             do {
-                _ = try await TIP.createTIPPriv(
+                let tip = session.tip
+                _ = try await tip.createTIPPriv(
                     pin: pin,
                     failedSigners: failedSigners,
                     legacyPIN: nil,
                     forRecover: false,
-                    progressHandler: nil
+                    progressHandler: nil,
                 )
-                AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
-                AppGroupUserDefaults.User.loginPINValidated = true
-                await MainActor.run {
-                    presentingViewController?.dismiss(animated: true)
-                    onSuccess(pin)
-                }
+                tip.client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
+                tip.client.userDefaults.user[.loginPINValidated] = true
+                presentingViewController?.dismiss(animated: true)
+                onSuccess(pin)
             } catch {
                 let reportingError = ReportingError(underlying: error, location: "ContinueCreate")
-                reporter.report(error: reportingError)
-                Logger.tip.error(category: "TIPPopupInput", message: "Failed to create: \(error)")
-                await MainActor.run {
-                    if let error = error as? MixinAPIError {
-                        handle(error: error)
-                    } else {
-                        handle(error: .pinEncryptionFailed(error))
-                    }
-                }
+                ErrorReporting.report(error: reportingError)
+                session.client.logs.tip.error(category: "TIPPopupInput", message: "Failed to create: \(error)")
+                await showFailure(error)
             }
         }
     }
@@ -187,16 +178,17 @@ final class TIPPopupInputViewController: PINValidationViewController {
             return
         }
 #endif
-        Logger.tip.info(category: "TIPPopupInput", message: "Continue change with failed signers: \(failedSigners.map(\.index))")
+        session.client.logs.tip.info(category: "TIPPopupInput", message: "Continue change with failed signers: \(failedSigners.map(\.index))")
         Task {
             do {
+                let tip = session.tip
                 if isOldPINLegacy {
-                    _ = try await TIP.createTIPPriv(
+                    _ = try await tip.createTIPPriv(
                         pin: new,
                         failedSigners: failedSigners,
                         legacyPIN: old,
                         forRecover: false,
-                        progressHandler: nil
+                        progressHandler: nil,
                     )
                 } else {
                     let isCounterBalanced: Bool
@@ -206,52 +198,42 @@ final class TIPPopupInputViewController: PINValidationViewController {
                     case .migrate:
                         isCounterBalanced = true
                     }
-                    try await TIP.updateTIPPriv(
+                    try await tip.updateTIPPriv(
                         oldPIN: old,
                         newPIN: new,
                         isCounterBalanced: isCounterBalanced,
                         failedSigners: failedSigners,
-                        progressHandler: nil
+                        progressHandler: nil,
                     )
                 }
-                if AppGroupUserDefaults.Wallet.payWithBiometricAuthentication {
+                if tip.client.userDefaults.wallet[.payWithBiometricAuthentication] {
                     Keychain.shared.storePIN(pin: new)
                 }
-                AppGroupUserDefaults.Wallet.periodicPinVerificationInterval = PeriodicPinVerificationInterval.min
-                AppGroupUserDefaults.Wallet.lastPINVerifiedDate = Date()
-                AppGroupUserDefaults.User.loginPINValidated = true
-                Logger.tip.info(category: "TIPPopupInput", message: "Changed successfully")
-                await MainActor.run {
-                    presentingViewController?.dismiss(animated: true)
-                    onSuccess(new)
-                }
+                tip.client.userDefaults.wallet[.periodicPINVerificationInterval] = PeriodicPINVerificationInterval.min
+                tip.client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
+                tip.client.userDefaults.user[.loginPINValidated] = true
+                session.client.logs.tip.info(category: "TIPPopupInput", message: "Changed successfully")
+                presentingViewController?.dismiss(animated: true)
+                onSuccess(new)
             } catch let error as TIPNode.Error {
                 let reportingError = ReportingError(underlying: error, location: "ContinueChange.Node")
-                reporter.report(error: reportingError)
-                Logger.tip.error(category: "TIPPopupInput", message: "Failed to change: \(error)")
-                await MainActor.run {
-                    loadingIndicator.stopAnimating()
-                    titleLabel.text = R.string.localizable.enter_your_old_pin()
-                    descriptionLabel.textColor = .mixinRed
-                    descriptionLabel.text = error.localizedDescription
-                    pinField.isHidden = false
-                    pinField.clear()
-                    pinField.receivesInput = true
-                    oldPIN = nil
-                }
+                ErrorReporting.report(error: reportingError)
+                session.client.logs.tip.error(category: "TIPPopupInput", message: "Failed to change: \(error)")
+                loadingIndicator.stopAnimating()
+                titleLabel.text = R.string.localizable.enter_your_old_pin()
+                descriptionLabel.textColor = .mixinRed
+                descriptionLabel.text = error.localizedDescription
+                pinField.isHidden = false
+                pinField.clear()
+                pinField.receivesInput = true
+                oldPIN = nil
             } catch {
                 let reportingError = ReportingError(underlying: error, location: "ContinueChange")
-                reporter.report(error: reportingError)
-                Logger.tip.error(category: "TIPPopupInput", message: "Failed to change: \(error)")
-                await MainActor.run {
-                    if let error = error as? MixinAPIError {
-                        handle(error: error)
-                    } else {
-                        handle(error: .pinEncryptionFailed(error))
-                    }
-                    titleLabel.text = R.string.localizable.enter_your_old_pin()
-                    oldPIN = nil
-                }
+                ErrorReporting.report(error: reportingError)
+                session.client.logs.tip.error(category: "TIPPopupInput", message: "Failed to change: \(error)")
+                await showFailure(error)
+                titleLabel.text = R.string.localizable.enter_your_old_pin()
+                oldPIN = nil
             }
         }
     }

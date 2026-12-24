@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class LoginLogViewController: UIViewController {
     
@@ -26,10 +26,21 @@ final class LoginLogViewController: UIViewController {
         trayView.rightButton.addTarget(self, action: #selector(copyLog(_:)), for: .touchUpInside)
         textView.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         textView.textContainer.lineFragmentPadding = 0
-        do {
-            textView.text = try String(contentsOf: Logger.login.fileURL, encoding: .utf8)
-        } catch {
-            textView.text = error.localizedDescription
+        trayView.leftButton.isEnabled = false
+        Task {
+            do {
+                switch AppDelegate.current.sessionHost.sessionState {
+                case let .onboarding(client):
+                    textView.text = try await client.loginLog()
+                case let .signedIn(session):
+                    textView.text = try await session.client.loginLog()
+                case .launching, .failed, .protectedDataUnavailable, .requiresUpdate:
+                    throw MixinClientError.clientInactive
+                }
+                trayView.leftButton.isEnabled = true
+            } catch {
+                textView.text = error.localizedDescription
+            }
         }
     }
     
@@ -38,8 +49,19 @@ final class LoginLogViewController: UIViewController {
     }
     
     @objc private func saveLog(_ sender: Any) {
-        let share = UIActivityViewController(activityItems: [Logger.login.fileURL], applicationActivities: nil)
-        present(share, animated: true)
+        do {
+            let container = try AppGroupContainer.resolve(
+                groupIdentifier: MixinClientConfiguration.appGroupIdentifier,
+            )
+            let share = UIActivityViewController(
+                activityItems: [container.loginLogURL],
+                applicationActivities: nil,
+            )
+            share.popoverPresentationController?.sourceView = sender as? UIView
+            present(share, animated: true)
+        } catch {
+            alert(error.localizedDescription)
+        }
     }
     
     @objc private func copyLog(_ sender: Any) {

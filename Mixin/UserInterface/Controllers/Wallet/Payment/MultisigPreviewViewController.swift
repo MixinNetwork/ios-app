@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 import TIP
 
 final class MultisigPreviewViewController: AuthenticationPreviewViewController {
@@ -38,8 +39,10 @@ final class MultisigPreviewViewController: AuthenticationPreviewViewController {
     private let index: Int
     private let state: State
     private let safe: SafeMultisigResponse.Safe?
+    private let recipientLabels: [String: String]
     
     init(
+        session: SignedInSession,
         requestID: String,
         token: MixinTokenItem,
         amount: Decimal,
@@ -53,7 +56,8 @@ final class MultisigPreviewViewController: AuthenticationPreviewViewController {
         action: MultisigAction,
         index: Int,
         state: State,
-        safe: SafeMultisigResponse.Safe?
+        safe: SafeMultisigResponse.Safe?,
+        recipientLabels: [String: String],
     ) {
         self.requestID = requestID
         self.token = token
@@ -69,7 +73,8 @@ final class MultisigPreviewViewController: AuthenticationPreviewViewController {
         self.index = index
         self.state = state
         self.safe = safe
-        super.init(warnings: [])
+        self.recipientLabels = recipientLabels
+        super.init(session: session, warnings: [])
     }
     
     required init?(coder: NSCoder) {
@@ -135,10 +140,21 @@ final class MultisigPreviewViewController: AuthenticationPreviewViewController {
         }
         
         let tokenValue = CurrencyFormatter.localizedString(from: amount, format: .precision, sign: .never, symbol: .custom(token.symbol))
-        let fiatMoneyAmount = amount * token.decimalUSDPrice * Decimal(Currency.current.rate)
-        let fiatMoneyValue = CurrencyFormatter.localizedString(from: fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never, symbol: .currencySymbol)
+        let currency = session.client.fiatCurrency
+        let fiatMoneyAmount = amount * token.decimalUSDPrice * currency.decimalRate
+        let fiatMoneyValue = CurrencyFormatter.localizedString(
+            from: fiatMoneyAmount,
+            format: .fiatMoneyPrecision,
+            sign: .never,
+            symbol: .currencySymbol(currency),
+        )
         let feeTokenValue = CurrencyFormatter.localizedString(from: Decimal(0), format: .precision, sign: .never)
-        let feeFiatMoneyValue = CurrencyFormatter.localizedString(from: Decimal(0), format: .fiatMoneyPrecision, sign: .never, symbol: .currencySymbol)
+        let feeFiatMoneyValue = CurrencyFormatter.localizedString(
+            from: Decimal(0),
+            format: .fiatMoneyPrecision,
+            sign: .never,
+            symbol: .currencySymbol(currency),
+        )
         
         var rows: [Row]
         if let safe {
@@ -149,7 +165,12 @@ final class MultisigPreviewViewController: AuthenticationPreviewViewController {
             ]
             switch safe.operation {
             case let .transaction(transaction):
-                rows.insert(.addressReceivers(token, transaction.recipients), at: 2)
+                let recipients = transaction.recipients.map { recipient in
+                    var recipient = recipient
+                    recipient.label = recipientLabels[recipient.address]
+                    return recipient
+                }
+                rows.insert(.addressReceivers(token, recipients), at: 2)
                 if !transaction.note.isEmpty {
                     rows.append(.info(caption: .note, content: transaction.note, action: nil))
                 }
@@ -173,7 +194,7 @@ final class MultisigPreviewViewController: AuthenticationPreviewViewController {
         }
         
         reloadData(with: rows)
-        reporter.report(event: .sendPreview)
+        EventReporting.report(event: .sendPreview)
     }
     
     override func loadInitialTrayView(animated: Bool) {
@@ -247,8 +268,9 @@ final class MultisigPreviewViewController: AuthenticationPreviewViewController {
         replaceTrayView(with: nil, animation: .vertical)
         Task {
             do {
-                let spendKey = try await TIP.spendPriv(pin: pin).hexEncodedString()
-                Logger.general.info(category: "Multisig", message: "SpendKey ready")
+                let tip = session.tip
+                let spendKey = try await tip.spendPriv(pin: pin).hexEncodedString()
+                session.client.logs.general.info(category: "Multisig", message: "SpendKey ready")
                 
                 switch action {
                 case .sign:
@@ -258,97 +280,89 @@ final class MultisigPreviewViewController: AuthenticationPreviewViewController {
                         throw Error.sign(error)
                     }
                     let request = TransactionRequest(id: requestID, raw: signature.raw)
-                    _ = try await SafeAPI.signMultisigs(id: requestID, request: request)
+                    try await session.client.http.signMultisig(id: requestID, transaction: request)
                 case .revoke:
-                    _ = try await SafeAPI.revokeMultisigs(id: requestID)
+                    try await session.client.http.revokeMultisig(id: requestID)
                 }
                 
-                await MainActor.run {
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .success)
-                    let (title, subtitle) = switch action {
-                    case .sign:
-                        if safe == nil {
-                            (R.string.localizable.multisig_signed(),
-                             R.string.localizable.multisig_signed_description())
-                        } else {
-                            (R.string.localizable.transaction_approved(),
-                             R.string.localizable.signature_request_from(.mixinSafe))
-                        }
-                    case .revoke:
-                        if safe == nil {
-                            (R.string.localizable.multisig_revoked(),
-                             R.string.localizable.multisig_unlocked_description())
-                        } else {
-                            (R.string.localizable.transaction_rejected(),
-                             R.string.localizable.signature_request_from(.mixinSafe))
-                        }
-                    }
-                    layoutTableHeaderView(title: title, subtitle: subtitle)
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .success)
+                let (title, subtitle) = switch action {
+                case .sign:
                     if safe == nil {
-                        // Update checkmark of myself after changes
-                        let rows: [Row] = rows.map { row in
-                            switch row {
-                            case .senders(let users, var signers, let threshold):
-                                switch action {
-                                case .sign:
-                                    signers?.insert(myUserId)
-                                case .revoke:
-                                    signers?.remove(myUserId)
-                                }
-                                return .senders(users, multisigSigners: signers, threshold: threshold)
-                            default:
-                                return row
+                        (R.string.localizable.multisig_signed(),
+                         R.string.localizable.multisig_signed_description())
+                    } else {
+                        (R.string.localizable.transaction_approved(),
+                         R.string.localizable.signature_request_from(.mixinSafe))
+                    }
+                case .revoke:
+                    if safe == nil {
+                        (R.string.localizable.multisig_revoked(),
+                         R.string.localizable.multisig_unlocked_description())
+                    } else {
+                        (R.string.localizable.transaction_rejected(),
+                         R.string.localizable.signature_request_from(.mixinSafe))
+                    }
+                }
+                layoutTableHeaderView(title: title, subtitle: subtitle)
+                if safe == nil {
+                    // Update checkmark of myself after changes
+                    let rows: [Row] = rows.map { row in
+                        switch row {
+                        case .senders(let users, var signers, let threshold):
+                            switch action {
+                            case .sign:
+                                signers?.insert(session.client.userID)
+                            case .revoke:
+                                signers?.remove(session.client.userID)
                             }
+                            return .senders(users, multisigSigners: signers, threshold: threshold)
+                        default:
+                            return row
                         }
-                        reloadData(with: rows)
                     }
-                    
-                    reporter.report(
-                        event: .sendEnd,
-                        tags: [
-                            "wallet": "main",
-                            "destination": "multisig"
-                        ]
-                    )
-                    
-                    tableView.setContentOffset(.zero, animated: true)
-                    loadSingleButtonTrayView(title: R.string.localizable.done(),
-                                             action: #selector(close(_:)))
+                    reloadData(with: rows)
                 }
+                
+                EventReporting.report(
+                    event: .sendEnd,
+                    tags: [
+                        "wallet": "main",
+                        "destination": "multisig"
+                    ]
+                )
+                
+                tableView.setContentOffset(.zero, animated: true)
+                loadSingleButtonTrayView(title: R.string.localizable.done(),
+                                         action: #selector(close(_:)))
             } catch {
-                let errorDescription = if let error = error as? MixinAPIError, PINVerificationFailureHandler.canHandle(error: error) {
-                    await PINVerificationFailureHandler.handle(error: error)
-                } else {
-                    error.localizedDescription
-                }
-                await MainActor.run {
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .failure)
-                    let title = switch action {
-                    case .sign:
-                        if safe == nil {
-                            R.string.localizable.multisig_signing_failed()
-                        } else {
-                            R.string.localizable.approving_transaction_failed()
-                        }
-                    case .revoke:
-                        if safe == nil {
-                            R.string.localizable.revoking_multisig_failed()
-                        } else {
-                            R.string.localizable.rejecting_transaction_failed()
-                        }
+                let errorDescription = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .failure)
+                let title = switch action {
+                case .sign:
+                    if safe == nil {
+                        R.string.localizable.multisig_signing_failed()
+                    } else {
+                        R.string.localizable.approving_transaction_failed()
                     }
-                    layoutTableHeaderView(title: title,
-                                          subtitle: errorDescription,
-                                          style: .destructive)
-                    tableView.setContentOffset(.zero, animated: true)
-                    loadDoubleButtonTrayView(leftTitle: R.string.localizable.cancel(),
-                                             leftAction: #selector(close(_:)),
-                                             rightTitle: R.string.localizable.retry(),
-                                             rightAction: #selector(confirm(_:)),
-                                             animation: .vertical)
+                case .revoke:
+                    if safe == nil {
+                        R.string.localizable.revoking_multisig_failed()
+                    } else {
+                        R.string.localizable.rejecting_transaction_failed()
+                    }
                 }
+                layoutTableHeaderView(title: title,
+                                      subtitle: errorDescription,
+                                      style: .destructive)
+                tableView.setContentOffset(.zero, animated: true)
+                loadDoubleButtonTrayView(leftTitle: R.string.localizable.cancel(),
+                                         leftAction: #selector(close(_:)),
+                                         rightTitle: R.string.localizable.retry(),
+                                         rightAction: #selector(confirm(_:)),
+                                         animation: .vertical)
             }
         }
     }

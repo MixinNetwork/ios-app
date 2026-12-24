@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class SecuritySettingViewController: SettingsTableViewController {
 
@@ -18,6 +17,17 @@ final class SecuritySettingViewController: SettingsTableViewController {
         ])
     ])
     
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.security()
@@ -32,13 +42,13 @@ extension SecuritySettingViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let next = switch indexPath.section {
         case 0:
-            PinSettingsViewController()
+            PinSettingsViewController(session: session)
         case 1:
-            RecoveryKitViewController()
+            RecoveryKitViewController(session: session)
         case 2:
-            MixinAuthorizationsViewController()
+            MixinAuthorizationsViewController(session: session)
         default:
-            LogViewController(category: .all)
+            LogViewController(client: session.client, category: .all)
         }
         navigationController?.pushViewController(next, animated: true)
     }

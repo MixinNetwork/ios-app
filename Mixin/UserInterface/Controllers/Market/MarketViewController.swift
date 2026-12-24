@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class MarketViewController: UIViewController {
     
@@ -9,6 +10,7 @@ final class MarketViewController: UIViewController {
     private weak var actionView: MarketActionView!
     private weak var favoriteButton: FavoriteButton!
     
+    private let session: SignedInSession
     private let id: Identifier
     private let isMalicious: Bool
     private let analyticSource: UserOperationAnalytics.TradeSource = .spotMarketDetail
@@ -19,16 +21,12 @@ final class MarketViewController: UIViewController {
     private var viewModel: MarketViewModel
     private var isDescriptionExpanded = false
     private var chartPoints: [ChartView.Point]?
-    private var chartPeriod: PriceHistoryPeriod = {
-        if let value = AppGroupUserDefaults.Wallet.marketChartPeriod,
-           let period = PriceHistoryPeriod(rawValue: value)
-        {
-            return period
-        } else {
-            return .day
-        }
-    }()
+    private var chartPeriod: PriceHistoryPeriod
     private var requester: MarketPeriodicRequester?
+    private var reloadLocalTask: Task<Void, Never>?
+    private var reloadAlertTask: Task<Void, Never>?
+    private var reloadChartTask: Task<Void, Never>?
+    private var reloadTokensTask: Task<Void, Never>?
     
     private var tokenPriceChartCell: TokenPriceChartCell? {
         let indexPath = IndexPath(item: 0, section: Section.chart.rawValue)
@@ -55,35 +53,44 @@ final class MarketViewController: UIViewController {
         }
     }
     
-    init(token: MixinTokenItem) {
+    init(session: SignedInSession, token: MixinTokenItem) {
+        self.session = session
         self.id = .asset(token.assetID)
         self.isMalicious = token.isMalicious
         self.market = nil
         self.tokens = [token]
-        self.viewModel = MarketViewModel(token: token)
+        self.viewModel = MarketViewModel(token: token, currency: session.client.fiatCurrency)
         self.chartPoints = nil
+        self.chartPeriod = session.client.userDefaults.wallet[.marketChartPeriod]
+            .flatMap(PriceHistoryPeriod.init(rawValue:)) ?? .day
         super.init(nibName: nil, bundle: nil)
         self.title = token.symbol
     }
     
-    init(token: Web3Token) {
+    init(session: SignedInSession, token: Web3Token) {
+        self.session = session
         self.id = .asset(token.assetID)
         self.isMalicious = token.isMalicious
         self.market = nil
         self.tokens = nil
-        self.viewModel = MarketViewModel(token: token)
+        self.viewModel = MarketViewModel(token: token, currency: session.client.fiatCurrency)
         self.chartPoints = nil
+        self.chartPeriod = session.client.userDefaults.wallet[.marketChartPeriod]
+            .flatMap(PriceHistoryPeriod.init(rawValue:)) ?? .day
         super.init(nibName: nil, bundle: nil)
         self.title = token.symbol
     }
     
-    init(market: FavorableMarket) {
+    init(session: SignedInSession, market: FavorableMarket) {
+        self.session = session
         self.id = .coin(market.coinID)
         self.isMalicious = false
         self.market = market
         self.tokens = nil
-        self.viewModel = MarketViewModel(market: market)
+        self.viewModel = MarketViewModel(market: market, currency: session.client.fiatCurrency)
         self.chartPoints = nil
+        self.chartPeriod = session.client.userDefaults.wallet[.marketChartPeriod]
+            .flatMap(PriceHistoryPeriod.init(rawValue:)) ?? .day
         super.init(nibName: nil, bundle: nil)
         self.title = market.symbol
     }
@@ -200,7 +207,7 @@ final class MarketViewController: UIViewController {
         }
         
         if let market {
-            viewModel.update(market: market, tokens: [])
+            viewModel.update(market: market, tokens: [], currency: session.client.fiatCurrency)
             collectionView.reloadData()
             favoriteButton.setFavorite(market.isFavorite, animated: false)
         }
@@ -211,7 +218,7 @@ final class MarketViewController: UIViewController {
             name: MarketDAO.didUpdateNotification,
             object: nil
         )
-        requester = MarketPeriodicRequester(id: id.value, onNotFound: { [weak self] in
+        requester = MarketPeriodicRequester(session: session, id: id.value, onNotFound: { [weak self] in
             guard let self else {
                 return
             }
@@ -222,8 +229,8 @@ final class MarketViewController: UIViewController {
             self.actionView.tradeButton.isEnabled = false
             switch id {
             case .coin(let coinID):
-                DispatchQueue.global().async {
-                    MarketDAO.shared.delete(coinID: coinID)
+                Task { [client = self.session.client] in
+                    try? await client.deleteMarket(coinID: coinID)
                 }
             case .asset:
                 break
@@ -257,14 +264,12 @@ final class MarketViewController: UIViewController {
         if market.isFavorite {
             market.isFavorite = false
             favoriteButton.setFavorite(false, animated: true)
-            RouteAPI.unfavoriteMarket(coinID: market.coinID) { [weak self] result in
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        MarketDAO.shared.unfavorite(coinIDs: [market.coinID])
-                    }
+            Task { [weak self, session] in
+                do {
+                    try await session.route.markets.unfavorite(coinID: market.coinID)
+                    try await session.client.unfavoriteMarkets(coinIDs: [market.coinID])
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.watchlist_remove_desc(market.symbol))
-                case .failure(let error):
+                } catch {
                     if let self {
                         showAutoHiddenHud(style: .error, text: error.localizedDescription)
                         market.isFavorite = true
@@ -272,21 +277,19 @@ final class MarketViewController: UIViewController {
                     }
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistRemove,
                 tags: ["type": "spot", "source": "market_detail"]
             )
         } else {
             market.isFavorite = true
             favoriteButton.setFavorite(true, animated: true)
-            RouteAPI.favoriteMarket(coinID: market.coinID) { [weak self] result in
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        MarketDAO.shared.favorite(coinIDs: [market.coinID])
-                    }
+            Task { [weak self, session] in
+                do {
+                    try await session.route.markets.favorite(coinID: market.coinID)
+                    try await session.client.favoriteMarkets(coinIDs: [market.coinID])
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.watchlist_add_desc(market.symbol))
-                case .failure(let error):
+                } catch {
                     if let self {
                         showAutoHiddenHud(style: .error, text: error.localizedDescription)
                         market.isFavorite = false
@@ -294,7 +297,7 @@ final class MarketViewController: UIViewController {
                     }
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistAdd,
                 tags: ["type": "spot", "source": "market_detail"]
             )
@@ -307,13 +310,16 @@ final class MarketViewController: UIViewController {
         }
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        Referral.loadAvailableCode { [weak self] code in
+        Task { [weak self, session] in
+            let code = try? await session.reward.referral().availableRebatingCode
             hud.hide()
             let share = PopupShareViewController(
+                session: session,
                 contentViewController: ShareMarketContentViewController(
+                    client: session.client,
                     market: market,
                     points: chartPoints,
-                    rebatingCode: code
+                    rebatingCode: code,
                 ),
                 rebatingCode: code,
             )
@@ -328,7 +334,7 @@ final class MarketViewController: UIViewController {
         NotificationManager.shared.getAuthorized { isAuthorized in
             if isAuthorized {
                 let coin = MarketAlertCoin(market: market)
-                let alerts = AllMarketAlertsViewController(initialCoin: coin)
+                let alerts = AllMarketAlertsViewController(session: self.session, initialCoin: coin)
                 self.navigationController?.pushViewController(alerts, animated: true)
             } else {
                 self.requestEnableNotifications()
@@ -344,11 +350,12 @@ final class MarketViewController: UIViewController {
                 navigationController?.popViewController(animated: true)
             } else {
                 let trade = TradeViewController(
+                    session: session,
                     wallet: .privacy,
                     trading: .simpleSpot,
                     sendAssetID: AssetID.erc20USDT,
                     receiveAssetID: token.assetID,
-                    referral: nil
+                    referral: nil,
                 )
                 if let trade {
                     navigationController?.pushViewController(trade, animated: true)
@@ -360,27 +367,33 @@ final class MarketViewController: UIViewController {
     }
     
     @objc private func reloadFromLocal() {
-        DispatchQueue.global().async { [weak self, id] in
-            let market = switch id {
-            case .coin(let coinID):
-                MarketDAO.shared.market(coinID: coinID)
-            case .asset(let assetID):
-                MarketDAO.shared.market(assetID: assetID)
-            }
-            guard let market else {
-                return
-            }
-            let hasAlert = MarketAlertDAO.shared.alertExists(coinID: market.coinID)
-            DispatchQueue.main.sync {
-                guard let self else {
+        reloadLocalTask?.cancel()
+        reloadLocalTask = Task { [weak self, client = session.client, id] in
+            do {
+                let market: FavorableMarket? = switch id {
+                case .coin(let coinID):
+                    try await client.market(coinID: coinID)
+                case .asset(let assetID):
+                    try await client.readChat { try $0.market(assetID: assetID) }
+                }
+                guard let market, !Task.isCancelled else {
+                    return
+                }
+                let hasAlert = try await client.alertExists(coinID: market.coinID)
+                guard let self, !Task.isCancelled else {
                     return
                 }
                 self.market = market
-                self.viewModel.update(market: market, tokens: [])
+                self.viewModel.update(market: market, tokens: [], currency: client.fiatCurrency)
                 self.collectionView.reloadData()
                 self.reloadTokens(market: market)
                 self.favoriteButton.setFavorite(market.isFavorite, animated: false)
                 self.actionView.hasAlert = hasAlert
+            } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
+                }
+                client.logs.reportWalletError(error, category: "MarketView")
             }
         }
     }
@@ -389,10 +402,19 @@ final class MarketViewController: UIViewController {
         guard let market else {
             return
         }
-        DispatchQueue.global().async { [weak self] in
-            let hasAlert = MarketAlertDAO.shared.alertExists(coinID: market.coinID)
-            DispatchQueue.main.sync {
-                self?.actionView.hasAlert = hasAlert
+        reloadAlertTask?.cancel()
+        reloadAlertTask = Task { [weak self, client = session.client, coinID = market.coinID] in
+            do {
+                let hasAlert = try await client.alertExists(coinID: coinID)
+                guard let self, !Task.isCancelled else {
+                    return
+                }
+                self.actionView.hasAlert = hasAlert
+            } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
+                }
+                client.logs.reportWalletError(error, category: "MarketView")
             }
         }
     }
@@ -415,31 +437,35 @@ final class MarketViewController: UIViewController {
     }
     
     private func reloadPriceChart(period: PriceHistoryPeriod) {
-        DispatchQueue.global().async { [id, weak self] in
-            let storage = switch id {
-            case .coin(let id):
-                MarketDAO.shared.priceHistory(coinID: id, period: period)
-            case .asset(let id):
-                MarketDAO.shared.priceHistory(assetID: id, period: period)
-            }
-            if let storage, let points = PriceHistory(storage: storage)?.chartViewPoints() {
-                DispatchQueue.main.sync {
-                    self?.reloadPriceChart(period: period, points: points)
+        reloadChartTask?.cancel()
+        reloadChartTask = Task { [id, session, weak self] in
+            let client = session.client
+            if let storage = try? await { () async throws -> PriceHistoryStorage? in
+                switch id {
+                case .coin(let id):
+                    try await client.priceHistory(coinID: id, period: period)
+                case .asset(let id):
+                    try await client.priceHistory(assetID: id, period: period.rawValue)
                 }
-            }
-            RouteAPI.priceHistory(id: id.value, period: period, queue: .global()) { result in
-                switch result {
-                case .success(let price):
-                    if let storage = price.asStorage() {
-                        MarketDAO.shared.savePriceHistory(storage)
-                    }
-                    let points = price.chartViewPoints()
-                    DispatchQueue.main.async {
-                        self?.reloadPriceChart(period: period, points: points)
-                    }
-                case .failure:
-                    break
+            }(), let points = PriceHistory(storage: storage)?.chartViewPoints() {
+                guard !Task.isCancelled else {
+                    return
                 }
+                self?.reloadPriceChart(period: period, points: points)
+            }
+            do {
+                let price = try await session.route.markets.priceHistory(id: id.value, period: period)
+                try Task.checkCancellation()
+                if let storage = price.asStorage() {
+                    try? await client.savePriceHistory(storage)
+                }
+                let points = price.chartViewPoints()
+                guard !Task.isCancelled else {
+                    return
+                }
+                self?.reloadPriceChart(period: period, points: points)
+            } catch {
+                return
             }
         }
     }
@@ -453,13 +479,13 @@ final class MarketViewController: UIViewController {
             cell.updateChart(points: points)
             if let market {
                 cell.updatePriceAndChangeByMarket(
-                    price: market.localizedPrice,
+                    price: market.localizedPrice(currency: session.client.fiatCurrency),
                     change: displayChange,
                     points: points
                 )
             } else if let token = tokens?.first {
                 cell.updatePriceAndChangeByMarket(
-                    price: token.localizedFiatMoneyPrice,
+                    price: token.localizeFiatMoneyPrice(currency: session.client.fiatCurrency),
                     change: displayChange,
                     points: points
                 )
@@ -471,44 +497,51 @@ final class MarketViewController: UIViewController {
         guard let ids = market.assetIDs, !ids.isEmpty else {
             return
         }
-        DispatchQueue.global().async { [weak self] in
-            let uniqueIDs = Set(ids)
-            let tokens = TokenDAO.shared.tokenItems(with: uniqueIDs)
-                .filter(\.isDisplayable)
-                .sorted { one, another in
-                    one.decimalBalance > another.decimalBalance
-                }
-            let tradingAssetID = ids.first
-            var tradingToken: MixinTokenItem?
-            if let id = tradingAssetID {
-                tradingToken = tokens.first { token in
-                    token.assetID == id
-                }
-            }
-            DispatchQueue.main.async {
-                self?.update(market: market, tokens: tokens, tradingToken: tradingToken)
-            }
-            if tokens.count != uniqueIDs.count {
-                let missingAssetIDs = uniqueIDs.subtracting(tokens.map(\.assetID))
-                Logger.general.debug(category: "MarketView", message: "Load missing asset: \(missingAssetIDs)")
-                switch SafeAPI.assets(ids: missingAssetIDs) {
-                case .success(let missingTokens):
-                    let missingTokenItems = missingTokens.filter(\.isDisplayable).map { token in
-                        let chain = ChainDAO.shared.chain(chainId: token.chainID)
-                        return MixinTokenItem(token: token, balance: "0", isHidden: false, chain: chain)
+        reloadTokensTask?.cancel()
+        reloadTokensTask = Task { [weak self, client = session.client] in
+            do {
+                let uniqueIDs = Set(ids)
+                let tokens = try await client.tokenItems(with: uniqueIDs)
+                    .filter(\.isDisplayable)
+                    .sorted { one, another in
+                        one.decimalBalance > another.decimalBalance
                     }
-                    let allTokens = tokens + missingTokenItems
-                    if let id = tradingAssetID {
-                        tradingToken = allTokens.first { token in
-                            token.assetID == id
+                let tradingAssetID = ids.first
+                var tradingToken: MixinTokenItem?
+                if let id = tradingAssetID {
+                    tradingToken = tokens.first { token in
+                        token.assetID == id
+                    }
+                }
+                guard let self, !Task.isCancelled else {
+                    return
+                }
+                self.update(market: market, tokens: tokens, tradingToken: tradingToken)
+                if tokens.count != uniqueIDs.count {
+                    let missingAssetIDs = uniqueIDs.subtracting(tokens.map(\.assetID))
+                    client.logs.general.debug(category: "MarketView", message: "Load missing asset: \(missingAssetIDs)")
+                    do {
+                        let missingTokens = try await client.http.safeTokens(ids: missingAssetIDs)
+                        let missingTokenItems = try await client.tokenItems(for: missingTokens.filter(\.isDisplayable))
+                        let allTokens = tokens + missingTokenItems
+                        if let id = tradingAssetID {
+                            tradingToken = allTokens.first { token in
+                                token.assetID == id
+                            }
                         }
+                        guard !Task.isCancelled else {
+                            return
+                        }
+                        self.update(market: market, tokens: allTokens, tradingToken: tradingToken)
+                    } catch {
+                        client.logs.general.debug(category: "MarketView", message: "\(error)")
                     }
-                    DispatchQueue.main.async {
-                        self?.update(market: market, tokens: allTokens, tradingToken: tradingToken)
-                    }
-                case .failure(let error):
-                    Logger.general.debug(category: "MarketView", message: "\(error)")
                 }
+            } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
+                }
+                client.logs.reportWalletError(error, category: "MarketView")
             }
         }
     }
@@ -520,7 +553,7 @@ final class MarketViewController: UIViewController {
     ) {
         self.tokens = tokens
         self.tradingToken = tradingToken
-        viewModel.update(market: market, tokens: tokens)
+        viewModel.update(market: market, tokens: tokens, currency: session.client.fiatCurrency)
         collectionView.reloadData()
     }
     
@@ -540,33 +573,41 @@ final class MarketViewController: UIViewController {
     }
     
     private func requestEnableNotifications() {
-        let tip = PopupTipViewController(tip: .notification)
+        let tip = PopupTipViewController(session: session, tip: .notification)
         present(tip, animated: true)
     }
     
     private func viewPerps(market: PerpetualMarket, openOnSide side: PerpetualOrderSide) {
-        let viewModel = PerpetualMarketViewModel(market: market)
-        let next: UIViewController
-        if PerpsPositionDAO.shared.hasPosition(marketID: viewModel.market.marketID) {
-            next = PerpetualMarketViewController(
-                wallet: .privacy,
-                viewModel: viewModel
-            )
-            reporter.report(
-                event: .marketDetail,
-                tags: ["type": "perps", "source": "market_detail"]
-            )
-        } else {
-            next = OpenPerpsPositionViewController(
-                wallet: .privacy,
-                side: side,
-                presentMarketViewOnSuccess: true,
-                viewModel: viewModel,
-                leaderPosition: nil
-            )
-            UserOperationAnalytics.tradeSource = analyticSource
+        Task { [weak self, session] in
+            let hasPosition = (try? await session.perpsStore.positions.hasPosition(marketID: market.marketID)) ?? false
+            guard let self else {
+                return
+            }
+            let viewModel = PerpetualMarketViewModel(market: market)
+            let next: UIViewController
+            if hasPosition {
+                next = PerpetualMarketViewController(
+                    session: session,
+                    wallet: .privacy,
+                    viewModel: viewModel,
+                )
+                EventReporting.report(
+                    event: .marketDetail,
+                    tags: ["type": "perps", "source": "market_detail"]
+                )
+            } else {
+                next = OpenPerpsPositionViewController(
+                    session: session,
+                    wallet: .privacy,
+                    side: side,
+                    presentMarketViewOnSuccess: true,
+                    viewModel: viewModel,
+                    leaderPosition: nil,
+                )
+                UserOperationAnalytics.tradeSource = self.analyticSource
+            }
+            self.navigationController?.pushViewController(next, animated: true)
         }
-        navigationController?.pushViewController(next, animated: true)
     }
     
 }
@@ -603,7 +644,7 @@ extension MarketViewController: UICollectionViewDataSource {
                 cell.rankLabel.text = market.numberedRank
                 cell.tokenIconView.setIcon(market: market)
                 cell.updatePriceAndChangeByMarket(
-                    price: market.localizedPrice,
+                    price: market.localizedPrice(currency: session.client.fiatCurrency),
                     change: displayChange,
                     points: chartPoints
                 )
@@ -613,7 +654,7 @@ extension MarketViewController: UICollectionViewDataSource {
                 cell.rankLabel.text = nil
                 cell.tokenIconView.setIcon(token: token)
                 cell.updatePriceAndChangeByMarket(
-                    price: token.localizedFiatMoneyPrice,
+                    price: token.localizeFiatMoneyPrice(currency: session.client.fiatCurrency),
                     change: displayChange,
                     points: chartPoints
                 )
@@ -627,6 +668,7 @@ extension MarketViewController: UICollectionViewDataSource {
             cell.updateChart(points: chartPoints)
             isPerpsAvailable ? cell.showPerpsActions() : cell.hidePerpsActions()
             cell.delegate = self
+            cell.updateColors(session.client.userDefaults.user.marketColorAppearance)
             cell.chartView.delegate = self
             return cell
         case .stats:
@@ -725,15 +767,19 @@ extension MarketViewController: UICollectionViewDelegate {
         collectionView.deselectItem(at: indexPath, animated: true)
         switch Section(rawValue: indexPath.section)! {
         case .myBalance:
-            let source = analyticSource.rawValue
-            pickSingleToken { [market] token in
+            pickSingleToken { token in
                 let pushingToken = (self.pushingViewController as? MixinTokenViewController)?.token
                 if token.assetID == pushingToken?.assetID {
                     self.navigationController?.popViewController(animated: true)
                 } else {
-                    let controller = MixinTokenViewController(token: token, market: market)
+                    let source = self.analyticSource.rawValue
+                    let controller = MixinTokenViewController(
+                        session: self.session,
+                        token: token,
+                        market: self.market,
+                    )
                     self.navigationController?.pushViewController(controller, animated: true)
-                    reporter.report(event: .assetDetail, tags: ["wallet": "main", "source": source])
+                    EventReporting.report(event: .assetDetail, tags: ["wallet": "main", "source": source])
                 }
             }
         default:
@@ -746,11 +792,12 @@ extension MarketViewController: UICollectionViewDelegate {
 extension MarketViewController: ChartView.Delegate {
     
     func chartView(_ view: ChartView, extremumAnnotationForPoint point: ChartView.Point) -> String {
-        CurrencyFormatter.localizedString(
-            from: point.value * Currency.current.decimalRate,
+        let currency = session.client.fiatCurrency
+        return CurrencyFormatter.localizedString(
+            from: point.value * currency.decimalRate,
             format: .fiatMoneyPrice,
             sign: .never,
-            symbol: .currencySymbol
+            symbol: .currencySymbol(currency)
         )
     }
     
@@ -767,7 +814,7 @@ extension MarketViewController: ChartView.Delegate {
         guard let base = view.points.first else {
             return
         }
-        tokenPriceChartCell?.updatePriceAndChangeByChart(base: base, now: point)
+        tokenPriceChartCell?.updatePriceAndChangeByChart(base: base, now: point, currency: session.client.fiatCurrency)
     }
     
     func chartViewDidCancelSelection(_ view: ChartView) {
@@ -777,14 +824,14 @@ extension MarketViewController: ChartView.Delegate {
         if let market {
             cell.tokenIconView.setIcon(market: market)
             cell.updatePriceAndChangeByMarket(
-                price: market.localizedPrice,
+                price: market.localizedPrice(currency: session.client.fiatCurrency),
                 change: displayChange,
                 points: chartPoints
             )
         } else if let token = tokens?.first {
             cell.tokenIconView.setIcon(token: token)
             cell.updatePriceAndChangeByMarket(
-                price: token.localizedFiatMoneyPrice,
+                price: token.localizeFiatMoneyPrice(currency: session.client.fiatCurrency),
                 change: displayChange,
                 points: chartPoints
             )
@@ -799,27 +846,25 @@ extension MarketViewController: TokenPriceChartCell.Delegate {
         chartPoints = nil
         self.chartPeriod = period
         reloadPriceChart(period: period)
-        AppGroupUserDefaults.Wallet.marketChartPeriod = period.rawValue
+        session.client.userDefaults.wallet[.marketChartPeriod] = period.rawValue
     }
     
     func tokenPriceChartCell(_ cell: TokenPriceChartCell, didSelectPerpsOn side: PerpetualOrderSide) {
         guard let marketID = market?.perpsMarketID else {
             return
         }
-        if let market = PerpsMarketDAO.shared.market(marketID: marketID) {
-            viewPerps(market: market, openOnSide: side)
-        } else {
-            let hud = Hud()
-            hud.show(style: .busy, text: "")
-            RouteAPI.perpsMarket(marketID: marketID) { [weak self] result in
-                switch result {
-                case .success(let market):
-                    DispatchQueue.global().async {
-                        PerpsMarketDAO.shared.save(market: market)
-                    }
+        Task { [weak self, session] in
+            if let market = try? await session.perpsStore.markets.market(marketID: marketID) {
+                self?.viewPerps(market: market, openOnSide: side)
+            } else {
+                let hud = Hud()
+                hud.show(style: .busy, text: "")
+                do {
+                    let market = try await session.route.perps.market(marketID: marketID)
+                    try? await session.perpsStore.markets.save(market: market)
                     hud.hide()
                     self?.viewPerps(market: market, openOnSide: side)
-                case .failure(let error):
+                } catch {
                     hud.set(style: .error, text: error.localizedDescription)
                     hud.scheduleAutoHidden()
                 }
@@ -915,7 +960,7 @@ extension MarketViewController {
                 )
             }
             
-            static func marketInfos(market: Market) -> [Info] {
+            static func marketInfos(market: Market, currency: FiatCurrency) -> [Info] {
                 var infos: [Info] = []
                 if let marketCap = Decimal(string: market.marketCap, locale: .enUSPOSIX) {
                     let title = R.string.localizable.market_cap().uppercased()
@@ -924,8 +969,8 @@ extension MarketViewController {
                         infos.append(Info.contentNotApplicable(title: title))
                     default:
                         let content = NamedLargeNumberFormatter.string(
-                            number: marketCap * Currency.current.decimalRate,
-                            currency: .current,
+                            number: marketCap * currency.decimalRate,
+                            currency: currency,
                         )
                         infos.append(Info(title: title, primaryContent: content))
                     }
@@ -963,10 +1008,10 @@ extension MarketViewController {
                         infos.append(Info.contentNotApplicable(title: title))
                     default:
                         let price = CurrencyFormatter.localizedString(
-                            from: ath * Currency.current.decimalRate,
+                            from: ath * currency.decimalRate,
                             format: .fiatMoneyPrice,
                             sign: .never,
-                            symbol: .currencySymbol
+                            symbol: .currencySymbol(currency)
                         )
                         let date = (
                             DateFormatter.shortDateOnly.string(from: market.athDate.toUTCDate()),
@@ -982,10 +1027,10 @@ extension MarketViewController {
                         infos.append(Info.contentNotApplicable(title: title))
                     default:
                         let price = CurrencyFormatter.localizedString(
-                            from: atl * Currency.current.decimalRate,
+                            from: atl * currency.decimalRate,
                             format: .fiatMoneyPrice,
                             sign: .never,
-                            symbol: .currencySymbol
+                            symbol: .currencySymbol(currency)
                         )
                         let date = (
                             DateFormatter.shortDateOnly.string(from: market.atlDate.toUTCDate()),
@@ -1026,14 +1071,14 @@ extension MarketViewController {
         private var basicInfos: [Info]
         private var marketInfos: [Info]
         
-        init(market: Market) {
+        init(market: Market, currency: FiatCurrency) {
             let basicInfos = [
                 Info(title: R.string.localizable.name().uppercased(), primaryContent: market.name),
                 Info(title: R.string.localizable.symbol().uppercased(), primaryContent: market.symbol),
             ]
-            let marketInfos = Info.marketInfos(market: market)
+            let marketInfos = Info.marketInfos(market: market, currency: currency)
             
-            self.stats = MarketStatistics(market: market)
+            self.stats = MarketStatistics(market: market, currency: currency)
             self.balance = nil
             self.infos = basicInfos + marketInfos
             
@@ -1044,7 +1089,7 @@ extension MarketViewController {
             self.description = market.localizedDescription
         }
         
-        init(token: any ValuableToken) {
+        init(token: any ValuableToken, currency: FiatCurrency) {
             let basicInfos = [
                 Info(title: R.string.localizable.name().uppercased(), primaryContent: token.name),
                 Info(title: R.string.localizable.symbol().uppercased(), primaryContent: token.symbol),
@@ -1054,7 +1099,7 @@ extension MarketViewController {
             self.stats = nil
             self.balance = Balance(
                 balance: token.localizedBalanceWithSymbol,
-                value: token.estimatedFiatMoneyBalance,
+                value: token.estimateFiatMoneyBalance(currency: currency),
             )
             self.infos = basicInfos
             
@@ -1077,8 +1122,8 @@ extension MarketViewController {
             self.infos = basicInfos + marketInfos
         }
         
-        func update(market: Market, tokens: [MixinTokenItem]) {
-            self.stats = MarketStatistics(market: market)
+        func update(market: Market, tokens: [MixinTokenItem], currency: FiatCurrency) {
+            self.stats = MarketStatistics(market: market, currency: currency)
             
             self.balance = {
                 let balance: Decimal
@@ -1100,15 +1145,15 @@ extension MarketViewController {
                         symbol: .custom(symbol)
                     ),
                     value: "≈ " + CurrencyFormatter.localizedString(
-                        from: balance * market.decimalPrice * Currency.current.decimalRate,
+                        from: balance * market.decimalPrice * currency.decimalRate,
                         format: .fiatMoneyPrecision,
                         sign: .never,
-                        symbol: .currencySymbol
+                        symbol: .currencySymbol(currency)
                     ),
                 )
             }()
             
-            self.marketInfos = Info.marketInfos(market: market)
+            self.marketInfos = Info.marketInfos(market: market, currency: currency)
             self.infos = basicInfos + marketInfos
             self.description = market.localizedDescription
         }
@@ -1117,16 +1162,19 @@ extension MarketViewController {
     
     private final class MarketPeriodicRequester {
         
+        private let session: SignedInSession
         private let id: String
         private let refreshInterval: TimeInterval = 30
         private let onNotFound: () -> Void
         
         private var isRunning = false
         private var lastReloadingDate: Date = .distantPast
+        private var requestTask: Task<Void, Never>?
         
         private weak var timer: Timer?
         
-        init(id: String, onNotFound: @escaping () -> Void) {
+        init(session: SignedInSession, id: String, onNotFound: @escaping () -> Void) {
+            self.session = session
             self.id = id
             self.onNotFound = onNotFound
         }
@@ -1139,10 +1187,10 @@ extension MarketViewController {
             isRunning = true
             let delay = lastReloadingDate.addingTimeInterval(refreshInterval).timeIntervalSinceNow
             if delay <= 0 {
-                Logger.general.debug(category: "MarketRequester", message: "Load now")
+                session.client.logs.general.debug(category: "MarketRequester", message: "Load now")
                 requestData()
             } else {
-                Logger.general.debug(category: "MarketRequester", message: "Load after \(delay)s")
+                session.client.logs.general.debug(category: "MarketRequester", message: "Load after \(delay)s")
                 timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
                     self?.requestData()
                 }
@@ -1151,36 +1199,60 @@ extension MarketViewController {
         
         func pause() {
             assert(Thread.isMainThread)
-            Logger.general.debug(category: "MarketRequester", message: "Pause loading")
+            session.client.logs.general.debug(category: "MarketRequester", message: "Pause loading")
             isRunning = false
             timer?.invalidate()
+            requestTask?.cancel()
+            requestTask = nil
         }
         
         private func requestData() {
             assert(Thread.isMainThread)
             timer?.invalidate()
-            Logger.general.debug(category: "MarketRequester", message: "Request data")
-            guard LoginManager.shared.isLoggedIn else {
-                return
-            }
-            RouteAPI.markets(id: id, queue: .global()) { [refreshInterval, onNotFound] result in
-                switch result {
-                case let .success(market):
-                    MarketDAO.shared.save(market: market)
-                    Logger.general.debug(category: "MarketRequester", message: "Saved")
-                    DispatchQueue.main.async {
-                        Logger.general.debug(category: "MarketRequester", message: "Reload after \(refreshInterval)s")
-                        self.lastReloadingDate = Date()
-                        self.timer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: false) { [weak self] _ in
+            requestTask?.cancel()
+            session.client.logs.general.debug(category: "MarketRequester", message: "Request data")
+            requestTask = Task { [weak self, session, id, refreshInterval, onNotFound] in
+                do {
+                    let market = try await session.route.markets.market(id: id)
+                    let record = try UserStore.MarketRecord(
+                        record: market,
+                        coinID: market.coinID,
+                        assetIDs: market.assetIDs ?? [],
+                    )
+                    try Task.checkCancellation()
+                    try await session.client.saveMarkets([record], list: .other, createdAt: Date().toUTCString())
+                    NotificationCenter.default.post(
+                        name: MarketDAO.didUpdateNotification,
+                        object: nil,
+                        userInfo: [MarketDAO.UserInfoKey.coinID: market.coinID],
+                    )
+                    session.client.logs.general.debug(category: "MarketRequester", message: "Saved")
+                    guard let self, self.isRunning, !Task.isCancelled else {
+                        return
+                    }
+                    session.client.logs.general.debug(category: "MarketRequester", message: "Reload after \(refreshInterval)s")
+                    self.lastReloadingDate = Date()
+                    self.timer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: false) { [weak self] _ in
+                        Task { @MainActor [weak self] in
                             self?.requestData()
                         }
                     }
-                case .failure(.response(.notFound)):
-                    DispatchQueue.main.async(execute: onNotFound)
-                case let .failure(error):
-                    Logger.general.debug(category: "MarketRequester", message: "\(error)")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                        self.requestData()
+                } catch is CancellationError {
+                    return
+                } catch BotAPIError.response(.notFound) {
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                    onNotFound()
+                } catch {
+                    session.client.logs.general.debug(category: "MarketRequester", message: "\(error)")
+                    guard let self, self.isRunning, !Task.isCancelled else {
+                        return
+                    }
+                    self.timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
+                        Task { @MainActor [weak self] in
+                            self?.requestData()
+                        }
                     }
                 }
             }

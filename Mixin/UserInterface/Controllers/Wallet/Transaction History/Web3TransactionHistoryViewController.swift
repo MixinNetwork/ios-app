@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class Web3TransactionHistoryViewController: TransactionHistoryViewController {
     
@@ -25,9 +26,10 @@ final class Web3TransactionHistoryViewController: TransactionHistoryViewControll
     private var loadNextPageIndexPath: IndexPath?
     private var lastItem: Web3Transaction?
     
-    private var reviewPendingTransactionJobID: String?
+    
     
     init(
+        session: SignedInSession,
         wallet: Web3Wallet,
         token: Web3TokenItem,
         availability: Web3Wallet.Availability,
@@ -36,10 +38,11 @@ final class Web3TransactionHistoryViewController: TransactionHistoryViewControll
         self.wallet = wallet
         self.availability = availability
         self.filter = .init(tokens: [token], reputationOptions: reputationOptions)
-        super.init()
+        super.init(session: session)
     }
     
     init(
+        session: SignedInSession,
         wallet: Web3Wallet,
         type: Web3Transaction.DisplayType?,
         availability: Web3Wallet.Availability,
@@ -47,10 +50,11 @@ final class Web3TransactionHistoryViewController: TransactionHistoryViewControll
         self.wallet = wallet
         self.availability = availability
         self.filter = .init(type: type)
-        super.init()
+        super.init(session: session)
     }
     
     init(
+        session: SignedInSession,
         wallet: Web3Wallet,
         address: AddressItem,
         availability: Web3Wallet.Availability,
@@ -58,7 +62,7 @@ final class Web3TransactionHistoryViewController: TransactionHistoryViewControll
         self.wallet = wallet
         self.availability = availability
         self.filter = .init(addresses: [address])
-        super.init()
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -108,26 +112,25 @@ final class Web3TransactionHistoryViewController: TransactionHistoryViewControll
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         let walletID = wallet.walletID
-        let jobs = [
-            SyncWeb3TransactionJob(walletID: walletID),
-            ReviewPendingWeb3RawTransactionJob(walletID: walletID),
-            ReviewPendingWeb3TransactionJob(walletID: walletID),
-        ]
-        reviewPendingTransactionJobID = jobs[2].getJobId()
-        for job in jobs {
-            ConcurrentJobQueue.shared.addJob(job: job)
+        session.managedTasks.submit(SyncWeb3TransactionTask(walletID: walletID))
+        session.managedTasks.submit(ReviewPendingWeb3RawTransactionTask(walletID: walletID))
+        Task { [session] in
+            let task = ReviewPendingWeb3TransactionTask(walletID: walletID)
+            await session.client.managedTaskQueue.enqueue(task, in: session)
         }
     }
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if let id = reviewPendingTransactionJobID {
-            ConcurrentJobQueue.shared.cancelJob(jobId: id)
+        let walletID = wallet.walletID
+        Task { [session] in
+            let key = ReviewPendingWeb3TransactionTask(walletID: walletID).key
+            await session.client.managedTaskQueue.cancel(key: key)
         }
     }
     
     @objc private func pickTokens(_ sender: Any) {
-        let picker = Web3TransactionHistoryTokenFilterPickerViewController(selectedTokens: filter.tokens)
+        let picker = Web3TransactionHistoryTokenFilterPickerViewController(session: session, selectedTokens: filter.tokens)
         picker.delegate = self
         present(picker, animated: true)
     }
@@ -140,6 +143,7 @@ final class Web3TransactionHistoryViewController: TransactionHistoryViewControll
     
     @objc private func pickRecipients(_ sender: Any) {
         let picker = TransactionHistoryRecipientFilterPickerViewController(
+            session: session,
             segments: [.address],
             users: [],
             addresses: filter.addresses
@@ -155,7 +159,7 @@ final class Web3TransactionHistoryViewController: TransactionHistoryViewControll
     }
     
     @objc private func reloadData() {
-        queue.cancelAllOperations()
+        historyLoader.cancelRequests()
         loadPreviousPageIndexPath = nil
         loadNextPageIndexPath = nil
         let operation = LoadLocalDataOperation(
@@ -164,7 +168,7 @@ final class Web3TransactionHistoryViewController: TransactionHistoryViewControll
             filter: filter,
             order: order
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
 }
@@ -301,11 +305,11 @@ extension Web3TransactionHistoryViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         switch indexPath {
         case loadPreviousPageIndexPath:
-            Logger.general.debug(category: "TxnHistory", message: "Previous canary consumed")
+            session.client.logs.general.debug(category: "TxnHistory", message: "Previous canary consumed")
             loadPreviousPageIndexPath = nil
             loadPreviousPage()
         case loadNextPageIndexPath:
-            Logger.general.debug(category: "TxnHistory", message: "Next canary consumed")
+            session.client.logs.general.debug(category: "TxnHistory", message: "Next canary consumed")
             loadNextPageIndexPath = nil
             loadNextPage()
         default:
@@ -319,6 +323,7 @@ extension Web3TransactionHistoryViewController: UITableViewDelegate {
             return
         }
         let viewController = Web3TransactionViewController(
+            session: session,
             wallet: wallet,
             transaction: item,
             availability: availability,
@@ -406,32 +411,32 @@ extension Web3TransactionHistoryViewController {
     
     private func loadPreviousPage() {
         guard let firstItem else {
-            Logger.general.debug(category: "TxnHistory", message: "No firstItem, abort loading")
+            session.client.logs.general.debug(category: "TxnHistory", message: "No firstItem, abort loading")
             return
         }
-        Logger.general.debug(category: "TxnHistory", message: "Will load before \(firstItem.id)")
+        session.client.logs.general.debug(category: "TxnHistory", message: "Will load before \(firstItem.id)")
         let operation = LoadLocalDataOperation(
             viewController: self,
             behavior: .prepend(offset: firstItem),
             filter: filter,
             order: order
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
     private func loadNextPage() {
         guard let lastItem else {
-            Logger.general.debug(category: "TxnHistory", message: "No lastItem, abort loading")
+            session.client.logs.general.debug(category: "TxnHistory", message: "No lastItem, abort loading")
             return
         }
-        Logger.general.debug(category: "TxnHistory", message: "Will load after \(lastItem.id)")
+        session.client.logs.general.debug(category: "TxnHistory", message: "Will load after \(lastItem.id)")
         let operation = LoadLocalDataOperation(
             viewController: self,
             behavior: .append(offset: lastItem),
             filter: filter,
             order: order
         )
-        queue.addOperation(operation)
+        historyLoader.enqueue(operation)
     }
     
 }
@@ -460,7 +465,9 @@ extension Web3TransactionHistoryViewController {
         
     }
     
-    private class LoadLocalDataOperation: Operation {
+    private class LoadLocalDataOperation: TransactionHistoryLoader.Request {
+        
+        private let session: SignedInSession
         
         enum Behavior: CustomDebugStringConvertible {
             
@@ -514,12 +521,13 @@ extension Web3TransactionHistoryViewController {
             self.filter = filter
             self.order = order
             self.tokenSymbols = viewController.tokenSymbols
+            self.session = viewController.session
             self.viewController = viewController
             assert(limit > loadMoreThreshold)
         }
         
-        override func main() {
-            Logger.general.debug(category: "TxnLoader", message: "Load with behavior: \(behavior), filter: \(filter.description), order: \(order)")
+        func load() async throws {
+            session.client.logs.general.debug(category: "TxnLoader", message: "Load with behavior: \(behavior), filter: \(filter.description), order: \(order)")
             let offset: Web3TransactionDAO.Offset? = switch behavior {
             case .reload:
                     .none
@@ -531,23 +539,21 @@ extension Web3TransactionHistoryViewController {
                     .after(offset: offset, includesOffset: false)
             }
             
-            let transactions = Web3TransactionDAO.shared.transactions(
+            let transactions = try await session.web3Store.transactions.transactions(
                 walletID: walletID,
                 offset: offset,
                 filter: filter,
                 order: order,
                 limit: limit
             )
-            Logger.general.debug(category: "TxnLoader", message: "Loaded \(transactions.count) items:\n\(transactions.map(\.id))")
+            session.client.logs.general.debug(category: "TxnLoader", message: "Loaded \(transactions.count) items:\n\(transactions.map(\.id))")
             
             var dataSnapshot: DataSourceSnapshot
             switch behavior {
             case .reload, .reloadVisibleItems:
                 dataSnapshot = DataSourceSnapshot()
             case .prepend, .append:
-                let snapshot = DispatchQueue.main.sync {
-                    viewController?.dataSource.snapshot()
-                }
+                let snapshot = viewController?.dataSource.snapshot()
                 if let snapshot {
                     dataSnapshot = snapshot
                 } else {
@@ -599,84 +605,82 @@ extension Web3TransactionHistoryViewController {
                 missingAssetIDs.formUnion(missingIDs)
             }
             if !missingAssetIDs.isEmpty {
-                let symbols = Web3TokenDAO.shared.tokenSymbols(ids: missingAssetIDs)
+                let symbols = try await session.web3Store.tokens.tokenSymbols(ids: Array(missingAssetIDs))
                 for (assetID, symbol) in symbols {
                     tokenSymbols[assetID] = TextTruncation.truncateTail(string: symbol, prefixCount: 8)
                 }
             }
             
-            DispatchQueue.main.sync {
-                guard let controller = viewController, !isCancelled else {
-                    return
+            guard let controller = viewController, !Task.isCancelled else {
+                return
+            }
+            controller.order = order
+            switch behavior {
+            case .reload, .reloadVisibleItems:
+                controller.items = transactions.reduce(into: [:]) { results, item in
+                    results[item.id] = item
                 }
-                controller.order = order
-                switch behavior {
-                case .reload, .reloadVisibleItems:
-                    controller.items = transactions.reduce(into: [:]) { results, item in
-                        results[item.id] = item
-                    }
-                case .prepend, .append:
-                    for item in transactions {
-                        controller.items[item.id] = item
-                    }
+            case .prepend, .append:
+                for item in transactions {
+                    controller.items[item.id] = item
                 }
-                controller.tokenSymbols = tokenSymbols
-                switch behavior {
-                case .reload:
-                    controller.loadPreviousPageIndexPath = nil
-                    controller.firstItem = nil
-                    Logger.general.debug(category: "TxnLoader", message: "Going to table top by reloading")
-                    controller.tableView.setContentOffset(.zero, animated: false)
+            }
+            controller.tokenSymbols = tokenSymbols
+            switch behavior {
+            case .reload:
+                controller.loadPreviousPageIndexPath = nil
+                controller.firstItem = nil
+                session.client.logs.general.debug(category: "TxnLoader", message: "Going to table top by reloading")
+                controller.tableView.setContentOffset(.zero, animated: false)
+                await controller.dataSource.applySnapshotUsingReloadData(dataSnapshot)
+            case .reloadVisibleItems:
+                controller.withTableViewContentOffsetManaged {
+                    if let item = transactions.first {
+                        controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
+                        controller.firstItem = item
+                        session.client.logs.general.debug(category: "TxnLoader", message: "Set previous canary \(item.id)")
+                    } else {
+                        controller.loadPreviousPageIndexPath = nil
+                        controller.firstItem = nil
+                        session.client.logs.general.debug(category: "TxnLoader", message: "Previous canary cleared")
+                    }
                     controller.dataSource.applySnapshotUsingReloadData(dataSnapshot)
-                case .reloadVisibleItems:
-                    controller.withTableViewContentOffsetManaged {
-                        if let item = transactions.first {
-                            controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
-                            controller.firstItem = item
-                            Logger.general.debug(category: "TxnLoader", message: "Set previous canary \(item.id)")
-                        } else {
-                            controller.loadPreviousPageIndexPath = nil
-                            controller.firstItem = nil
-                            Logger.general.debug(category: "TxnLoader", message: "Previous canary cleared")
-                        }
-                        controller.dataSource.applySnapshotUsingReloadData(dataSnapshot)
+                }
+            case .prepend:
+                controller.withTableViewContentOffsetManaged {
+                    if let item = transactions.first {
+                        controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
+                        controller.firstItem = item
+                        session.client.logs.general.debug(category: "TxnLoader", message: "Set previous canary \(item.id)")
+                    } else {
+                        controller.loadPreviousPageIndexPath = nil
+                        controller.firstItem = nil
+                        session.client.logs.general.debug(category: "TxnLoader", message: "Previous canary cleared")
                     }
-                case .prepend:
-                    controller.withTableViewContentOffsetManaged {
-                        if let item = transactions.first {
-                            controller.loadPreviousPageIndexPath = IndexPath(row: 0, section: 0)
-                            controller.firstItem = item
-                            Logger.general.debug(category: "TxnLoader", message: "Set previous canary \(item.id)")
-                        } else {
-                            controller.loadPreviousPageIndexPath = nil
-                            controller.firstItem = nil
-                            Logger.general.debug(category: "TxnLoader", message: "Previous canary cleared")
-                        }
-                        controller.dataSource.apply(dataSnapshot, animatingDifferences: false)
-                    }
-                case .append:
                     controller.dataSource.apply(dataSnapshot, animatingDifferences: false)
                 }
-                controller.updateEmptyIndicator(numberOfItems: dataSnapshot.numberOfItems)
-                switch behavior {
-                case .prepend:
-                    // Index path changes after prepending
-                    if let lastItem = controller.lastItem {
-                        controller.loadNextPageIndexPath = controller.dataSource.indexPath(for: lastItem.id)
-                    }
-                case .reload, .reloadVisibleItems, .append:
-                    if transactions.count >= limit,
-                       let canary = transactions.last,
-                       let indexPath = controller.dataSource.indexPath(for: canary.id)
-                    {
-                        Logger.general.debug(category: "TxnLoader", message: "Set next canary \(canary.id)")
-                        controller.loadNextPageIndexPath = indexPath
-                        controller.lastItem = canary
-                    } else {
-                        Logger.general.debug(category: "TxnHistory", message: "Next canary cleared")
-                        controller.loadNextPageIndexPath = nil
-                        controller.lastItem = nil
-                    }
+            case .append:
+                await controller.dataSource.apply(dataSnapshot, animatingDifferences: false)
+            }
+            controller.updateEmptyIndicator(numberOfItems: dataSnapshot.numberOfItems)
+            switch behavior {
+            case .prepend:
+                // Index path changes after prepending
+                if let lastItem = controller.lastItem {
+                    controller.loadNextPageIndexPath = controller.dataSource.indexPath(for: lastItem.id)
+                }
+            case .reload, .reloadVisibleItems, .append:
+                if transactions.count >= limit,
+                   let canary = transactions.last,
+                   let indexPath = controller.dataSource.indexPath(for: canary.id)
+                {
+                    session.client.logs.general.debug(category: "TxnLoader", message: "Set next canary \(canary.id)")
+                    controller.loadNextPageIndexPath = indexPath
+                    controller.lastItem = canary
+                } else {
+                    session.client.logs.general.debug(category: "TxnHistory", message: "Next canary cleared")
+                    controller.loadNextPageIndexPath = nil
+                    controller.lastItem = nil
                 }
             }
         }

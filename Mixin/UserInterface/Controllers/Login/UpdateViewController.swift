@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinFoundation
 
 final class UpdateViewController: UIViewController {
     
@@ -8,8 +8,23 @@ final class UpdateViewController: UIViewController {
     @IBOutlet weak var contactButton: UIButton!
     @IBOutlet weak var versionLabel: UILabel!
     
+    private let logger: MixinLogger
+    
+    init(logger: MixinLogger) {
+        self.logger = logger
+        super.init(nibName: "UpdateView", bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
+        logger.info(
+            category: "UpdateViewController",
+            message: "View did load",
+        )
         navigationItem.rightBarButtonItem = .customerService(
             target: self,
             action: #selector(presentCustomerService(_:))
@@ -30,7 +45,6 @@ final class UpdateViewController: UIViewController {
             scaledFor: .systemFont(ofSize: 14),
             adjustForContentSize: true
         )
-        Logger.login.info(category: "UpdateViewController", message: "View did load")
     }
     
     @IBAction func update(_ sender: Any) {
@@ -39,9 +53,9 @@ final class UpdateViewController: UIViewController {
     
     @IBAction func presentCustomerService(_ sender: Any) {
         let customerService = CustomerServiceViewController(
-            context: nil,
+            environment: .login,
             presentLoginLogsOnLongPressingTitle: true,
-            reportingTags: ["source": "update"]
+            reportingTags: ["source": "update"],
         )
         present(customerService, animated: true)
     }

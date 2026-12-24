@@ -1,6 +1,7 @@
 import Foundation
+import MixinFoundation
 import WalletConnectSign
-import MixinServices
+import MixinClient
 
 class BitcoinTransferOperation: Web3TransferOperation {
     
@@ -27,6 +28,7 @@ class BitcoinTransferOperation: Web3TransferOperation {
     private let markAddressUsed: Bool
     
     fileprivate init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         toAddress: String,
@@ -34,8 +36,8 @@ class BitcoinTransferOperation: Web3TransferOperation {
         isFeeWaived: Bool,
         markAddressUsed: Bool,
         sendAmount: Decimal,
-    ) throws {
-        let token = Web3TokenDAO.shared.token(
+    ) async throws {
+        let token = try await signedInSession.web3Store.tokens.token(
             walletID: wallet.walletID,
             assetID: Self.assetID
         )
@@ -46,6 +48,7 @@ class BitcoinTransferOperation: Web3TransferOperation {
         self.sendAmount = sendAmount
         self.markAddressUsed = markAddressUsed
         super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: toAddress,
@@ -71,9 +74,9 @@ class BitcoinTransferOperation: Web3TransferOperation {
         }
         let signedTransaction: Bitcoin.SignedTransaction
         do {
-            Logger.web3.info(category: "BTCTransfer", message: "Start")
-            let privateKey = try await wallet.bitcoinPrivateKey(pin: pin, address: fromAddress)
-            Logger.web3.info(category: "BTCTransfer", message: "Spend outputs: \(spendingOutputs)")
+            signedInSession.client.logs.web3.info(category: "BTCTransfer", message: "Start")
+            let privateKey = try await wallet.bitcoinPrivateKey(session: signedInSession, pin: pin, address: fromAddress)
+            signedInSession.client.logs.web3.info(category: "BTCTransfer", message: "Spend outputs: \(spendingOutputs)")
             signedTransaction = try Bitcoin.signedTransaction(
                 outputs: spendingOutputs,
                 sendAddress: fromAddress.destination,
@@ -83,24 +86,24 @@ class BitcoinTransferOperation: Web3TransferOperation {
                 privateKey: privateKey
             )
             if let changeOutput = signedTransaction.changeOutput {
-                Logger.web3.info(category: "BTCTransfer", message: "Change: \(changeOutput)")
+                signedInSession.client.logs.web3.info(category: "BTCTransfer", message: "Change: \(changeOutput)")
             }
         } catch {
-            Logger.web3.error(category: "BTCTransfer", message: "Failed to sign: \(error)")
+            signedInSession.client.logs.web3.error(category: "BTCTransfer", message: "Failed to sign: \(error)")
             await MainActor.run {
                 self.updateState(.signingFailed(error))
             }
             return
         }
         let feeRate = TokenAmountFormatter.string(
-            from: fee.amount / .satoshi / Decimal(signedTransaction.vsize)
+            from: fee.amount / .satoshi / Decimal(signedTransaction.vsize),
         )
         await MainActor.run {
             self.updateState(.sending)
         }
         do {
-            Logger.web3.info(category: "BTCTransfer", message: "Will send tx")
-            let rawTransaction = try await RouteAPI
+            signedInSession.client.logs.web3.info(category: "BTCTransfer", message: "Will send tx")
+            let rawTransaction = try await signedInSession.route.web3
                 .postTransaction(
                     chainID: ChainID.bitcoin,
                     from: fromAddress.destination,
@@ -109,44 +112,52 @@ class BitcoinTransferOperation: Web3TransferOperation {
                 )
                 .replacingNonce(with: feeRate)
             let hash = rawTransaction.hash
-            Logger.web3.info(category: "BTCTransfer", message: "Tx sent, hash: \(hash)")
+            signedInSession.client.logs.web3.info(category: "BTCTransfer", message: "Tx sent, hash: \(hash)")
             if markAddressUsed {
-                AddressDAO.shared.markAddressUsed(
-                    chainID: chain.chainID,
-                    destination: toAddress,
-                    tag: "",
-                    usedAt: Date(),
-                )
+                try? await signedInSession.client.userStore { store in
+                    try await store.markAddressUsed(
+                        chainID: chain.chainID,
+                        destination: toAddress,
+                        tag: "",
+                        usedAt: Date(),
+                    )
+                }
             }
             let pendingTransaction = Web3Transaction(
                 rawTransaction: rawTransaction,
                 fee: fee,
                 myAddress: fromAddress.destination,
             )
-            Web3TransactionDAO.shared.save(transactions: [pendingTransaction]) { db in
+            let walletID = wallet.walletID
+            let address = fromAddress.destination
+            let assetID = token.assetID
+            let previousChangeOutputID = (self as? BitcoinRBFOperation)?.previousChangeOutputID
+            let spendingOutputIDs = spendingOutputs.map(\.id)
+            let changeOutput = signedTransaction.changeOutput
+            await signedInSession.web3Store.transactions.savePending(pendingTransaction) { db in
                 try rawTransaction.save(db)
-                if let id = (self as? BitcoinRBFOperation)?.previousChangeOutputID {
-                    try Web3OutputDAO.shared.delete(id: id, db: db)
+                if let id = previousChangeOutputID {
+                    try Web3Store.Outputs.delete(id: id, in: db)
                 }
-                try Web3OutputDAO.shared.sign(
-                    outputIDs: spendingOutputs.map(\.id),
-                    save: signedTransaction.changeOutput,
-                    db: db
+                try Web3Store.Outputs.sign(
+                    outputIDs: spendingOutputIDs,
+                    save: changeOutput,
+                    in: db,
                 )
-                try Web3TokenDAO.shared.updateAmountByOutputs(
-                    walletID: wallet.walletID,
-                    address: fromAddress.destination,
-                    assetID: token.assetID,
-                    db: db,
-                    postTokenChangeNofication: true,
+                try Web3Store.Tokens.updateAmountByOutputs(
+                    walletID: walletID,
+                    address: address,
+                    assetID: assetID,
+                    in: db,
+                    postTokenChangeNotification: true,
                 )
             }
-            Logger.web3.info(category: "BTCTransfer", message: "Tx saved")
+            signedInSession.client.logs.web3.info(category: "BTCTransfer", message: "Tx saved")
             await MainActor.run {
                 self.updateState(.success)
             }
         } catch {
-            Logger.web3.error(category: "BTCTransfer", message: "Failed to send: \(error)")
+            signedInSession.client.logs.web3.error(category: "BTCTransfer", message: "Failed to send: \(error)")
             await MainActor.run {
                 self.updateState(.sendingFailed(error))
             }
@@ -165,10 +176,11 @@ final class BitcoinTransferToAddressOperation: BitcoinTransferOperation {
     private let allOutputs: [Web3Output]
     
     init(
+        signedInSession: SignedInSession,
         payment: Web3SendingTokenToAddressPayment,
         decimalAmount: Decimal,
-    ) throws {
-        let allOutputs = Web3OutputDAO.shared.outputs(
+    ) async throws {
+        let allOutputs = try await signedInSession.web3Store.outputs.outputs(
             address: payment.fromAddress.destination,
             assetID: payment.token.assetID,
             status: [.unspent, .pending],
@@ -181,7 +193,8 @@ final class BitcoinTransferToAddressOperation: BitcoinTransferOperation {
         let isFeeWaived = payment.toAddressLabel?.isFeeWaived() ?? false
         self.payment = payment
         self.allOutputs = allOutputs
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: payment.wallet,
             fromAddress: payment.fromAddress,
             toAddress: payment.toAddress,
@@ -194,7 +207,7 @@ final class BitcoinTransferToAddressOperation: BitcoinTransferOperation {
     
     override func reloadFee() async throws -> Fee {
         let fee: Fee
-        let info = try await RouteAPI.bitcoinNetworkInfo(feeRate: nil)
+        let info = try await signedInSession.route.rpc.bitcoinNetworkInfo(feeRate: nil)
         do {
             let calculator = Bitcoin.P2WPKHFeeCalculator(
                 outputs: allOutputs,
@@ -242,6 +255,7 @@ class BitcoinRBFOperation: BitcoinTransferOperation {
     fileprivate let availableOutputs: [Web3Output]
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         rawTransaction: Web3RawTransaction,
@@ -249,7 +263,7 @@ class BitcoinRBFOperation: BitcoinTransferOperation {
         newToAddress: String,
         newSendAmount: Decimal,
         previousChangeOutputID: String?,
-    ) throws {
+    ) async throws {
         guard decodedTransaction.isReplaceable else {
             throw InitError.notReplaceable
         }
@@ -259,12 +273,12 @@ class BitcoinRBFOperation: BitcoinTransferOperation {
             throw InitError.invalidFeeRate(previousFeeRate)
         }
         
-        var availableOutputs = Web3OutputDAO.shared.outputs(
+        var availableOutputs = try await signedInSession.web3Store.outputs.outputs(
             address: fromAddress.destination,
             assetID: Self.assetID,
             status: [.unspent]
         )
-        let spentOutputs = Web3OutputDAO.shared.outputs(
+        let spentOutputs = try await signedInSession.web3Store.outputs.outputs(
             ids: decodedTransaction.inputs.map(\.outputID)
         )
         guard spentOutputs.count == decodedTransaction.inputs.count else {
@@ -284,7 +298,8 @@ class BitcoinRBFOperation: BitcoinTransferOperation {
         self.previousSpentOutputs = spentOutputs
         self.previousChangeOutputID = previousChangeOutputID
         self.availableOutputs = availableOutputs
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: newToAddress,
@@ -300,10 +315,11 @@ class BitcoinRBFOperation: BitcoinTransferOperation {
 final class BitcoinSpeedUpOperation: BitcoinRBFOperation {
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         transaction: Web3RawTransaction,
-    ) throws {
+    ) async throws {
         let tx = try Bitcoin.decode(transaction: transaction.raw)
         guard tx.isReplaceable else {
             throw InitError.notReplaceable
@@ -330,11 +346,12 @@ final class BitcoinSpeedUpOperation: BitcoinRBFOperation {
         } else {
             throw InitError.missingTransferOutput
         }
-        if let id = changeOutputID, !Web3OutputDAO.shared.isOutputAvailable(id: id) {
+        if let id = changeOutputID, !(try await signedInSession.web3Store.outputs.isOutputAvailable(id: id)) {
             throw InitError.spentChangeOutput
         }
         
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             rawTransaction: transaction,
@@ -347,7 +364,7 @@ final class BitcoinSpeedUpOperation: BitcoinRBFOperation {
     
     override func reloadFee() async throws -> Fee {
         let fee: Fee
-        let info = try await RouteAPI.bitcoinNetworkInfo(feeRate: previousFeeRate)
+        let info = try await signedInSession.route.rpc.bitcoinNetworkInfo(feeRate: previousFeeRate)
         do {
             if info.decimalFeeRate <= decimalPreviousFeeRate {
                 let calculator = Bitcoin.P2WPKHFeeCalculator(
@@ -357,7 +374,7 @@ final class BitcoinSpeedUpOperation: BitcoinRBFOperation {
                     rbfContext: nil,
                 )
                 let result = try calculator.calculate(transferAmount: sendAmount)
-                Logger.web3.info(category: "BTCSpeedUp", message: "Already speedy")
+                signedInSession.client.logs.web3.info(category: "BTCSpeedUp", message: "Already speedy")
                 fee = Fee.native(token: token, amount: result.feeAmount)
                 await MainActor.run {
                     self.fee = fee
@@ -370,11 +387,11 @@ final class BitcoinSpeedUpOperation: BitcoinRBFOperation {
                     minimum: max(info.minimalFee, previousFeeAmount),
                     rbfContext: .init(
                         originalFee: previousFeeAmount,
-                        incrementalFee: info.incrementalFee
+                        incrementalFee: info.incrementalFee,
                     ),
                 )
                 let result = try calculator.calculate(transferAmount: sendAmount)
-                Logger.web3.info(category: "BTCSpeedUp", message: "Using \(result)")
+                signedInSession.client.logs.web3.info(category: "BTCSpeedUp", message: "Using \(result)")
                 fee = Fee.native(token: token, amount: result.feeAmount)
                 await MainActor.run {
                     self.spendingOutputs = result.spendingOutputs
@@ -401,10 +418,11 @@ final class BitcoinCancelOperation: BitcoinRBFOperation {
     }
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         transaction: Web3RawTransaction,
-    ) throws {
+    ) async throws {
         let tx = try Bitcoin.decode(transaction: transaction.raw)
         guard tx.isReplaceable else {
             throw InitError.notReplaceable
@@ -426,11 +444,12 @@ final class BitcoinCancelOperation: BitcoinRBFOperation {
         guard hasOutputToOthers else {
             throw InitError.invalidCancellation
         }
-        if let id = changeOutputID, !Web3OutputDAO.shared.isOutputAvailable(id: id) {
+        if let id = changeOutputID, !(try await signedInSession.web3Store.outputs.isOutputAvailable(id: id)) {
             throw InitError.spentChangeOutput
         }
         
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             rawTransaction: transaction,
@@ -443,7 +462,7 @@ final class BitcoinCancelOperation: BitcoinRBFOperation {
     
     override func reloadFee() async throws -> Fee {
         let fee: Fee
-        let info = try await RouteAPI.bitcoinNetworkInfo(feeRate: previousFeeRate)
+        let info = try await signedInSession.route.rpc.bitcoinNetworkInfo(feeRate: previousFeeRate)
         do {
             let calculator = Bitcoin.P2WPKHFeeCalculator(
                 outputs: availableOutputs,
@@ -451,13 +470,13 @@ final class BitcoinCancelOperation: BitcoinRBFOperation {
                 minimum: info.minimalFee,
                 rbfContext: .init(
                     originalFee: previousFeeAmount,
-                    incrementalFee: info.incrementalFee
+                    incrementalFee: info.incrementalFee,
                 ),
             )
             let result = try calculator.calculateCancellation(
                 requiredOutputIDs: Set(previousSpentOutputs.map(\.id)),
             )
-            Logger.web3.info(category: "BTCCancel", message: "Using \(result)")
+            signedInSession.client.logs.web3.info(category: "BTCCancel", message: "Using \(result)")
             fee = Fee.native(token: token, amount: result.feeAmount)
             await MainActor.run {
                 self.spendingOutputs = result.spendingOutputs
@@ -490,9 +509,9 @@ final class BitcoinCancelOperation: BitcoinRBFOperation {
         let sendAmount = totalInputsAmount - fee.amount
         let signedTransaction: Bitcoin.SignedTransaction
         do {
-            Logger.web3.info(category: "BTCCancel", message: "Start")
-            let privateKey = try await wallet.bitcoinPrivateKey(pin: pin, address: fromAddress)
-            Logger.web3.info(category: "BTCCancel", message: "Cancel inputs: \(spendingOutputs)")
+            signedInSession.client.logs.web3.info(category: "BTCCancel", message: "Start")
+            let privateKey = try await wallet.bitcoinPrivateKey(session: signedInSession, pin: pin, address: fromAddress)
+            signedInSession.client.logs.web3.info(category: "BTCCancel", message: "Cancel inputs: \(spendingOutputs)")
             signedTransaction = try Bitcoin.signedTransaction(
                 outputs: spendingOutputs,
                 sendAddress: fromAddress.destination,
@@ -505,21 +524,21 @@ final class BitcoinCancelOperation: BitcoinRBFOperation {
                 throw CancellationError.unexpectedChange
             }
         } catch {
-            Logger.web3.error(category: "BTCCancel", message: "Failed to sign: \(error)")
+            signedInSession.client.logs.web3.error(category: "BTCCancel", message: "Failed to sign: \(error)")
             await MainActor.run {
                 self.updateState(.signingFailed(error))
             }
             return
         }
         let feeRate = TokenAmountFormatter.string(
-            from: fee.amount / .satoshi / Decimal(signedTransaction.vsize)
+            from: fee.amount / .satoshi / Decimal(signedTransaction.vsize),
         )
         await MainActor.run {
             self.updateState(.sending)
         }
         do {
-            Logger.web3.info(category: "BTCCancel", message: "Will send tx")
-            let rawTransaction = try await RouteAPI
+            signedInSession.client.logs.web3.info(category: "BTCCancel", message: "Will send tx")
+            let rawTransaction = try await signedInSession.route.web3
                 .postTransaction(
                     chainID: ChainID.bitcoin,
                     from: fromAddress.destination,
@@ -527,11 +546,11 @@ final class BitcoinCancelOperation: BitcoinRBFOperation {
                     feeType: isFeeWaived ? .free : nil,
                 )
                 .replacingNonce(with: feeRate)
-            Logger.web3.info(category: "BTCCancel", message: "Tx sent, hash: \(rawTransaction.hash)")
+            signedInSession.client.logs.web3.info(category: "BTCCancel", message: "Tx sent, hash: \(rawTransaction.hash)")
             let pendingTransaction = Web3Transaction(
                 rawTransaction: rawTransaction,
                 fee: fee,
-                myAddress: fromAddress.destination
+                myAddress: fromAddress.destination,
             )
             let now = Date().toUTCString()
             let receivingOutput = Web3Output(
@@ -545,32 +564,37 @@ final class BitcoinCancelOperation: BitcoinRBFOperation {
                 pubkeyType: "",
                 status: .pending,
                 createdAt: now,
-                updatedAt: now
+                updatedAt: now,
             )
-            Web3TransactionDAO.shared.save(transactions: [pendingTransaction]) { db in
+            let walletID = wallet.walletID
+            let address = fromAddress.destination
+            let assetID = token.assetID
+            let previousChangeOutputID = self.previousChangeOutputID
+            let spendingOutputIDs = spendingOutputs.map(\.id)
+            await signedInSession.web3Store.transactions.savePending(pendingTransaction) { db in
                 try rawTransaction.save(db)
                 if let id = previousChangeOutputID {
-                    try Web3OutputDAO.shared.delete(id: id, db: db)
+                    try Web3Store.Outputs.delete(id: id, in: db)
                 }
-                try Web3OutputDAO.shared.sign(
-                    outputIDs: spendingOutputs.map(\.id),
+                try Web3Store.Outputs.sign(
+                    outputIDs: spendingOutputIDs,
                     save: receivingOutput,
-                    db: db
+                    in: db,
                 )
-                try Web3TokenDAO.shared.updateAmountByOutputs(
-                    walletID: wallet.walletID,
-                    address: fromAddress.destination,
-                    assetID: token.assetID,
-                    db: db,
-                    postTokenChangeNofication: true,
+                try Web3Store.Tokens.updateAmountByOutputs(
+                    walletID: walletID,
+                    address: address,
+                    assetID: assetID,
+                    in: db,
+                    postTokenChangeNotification: true,
                 )
             }
-            Logger.web3.info(category: "BTCCancel", message: "Tx saved")
+            signedInSession.client.logs.web3.info(category: "BTCCancel", message: "Tx saved")
             await MainActor.run {
                 self.updateState(.success)
             }
         } catch {
-            Logger.web3.error(category: "BTCCancel", message: "Failed to send: \(error)")
+            signedInSession.client.logs.web3.error(category: "BTCCancel", message: "Failed to send: \(error)")
             await MainActor.run {
                 self.updateState(.sendingFailed(error))
             }

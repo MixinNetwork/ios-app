@@ -1,16 +1,19 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class WalletSearchRecentsViewController<ModelController: WalletSearchModelController>: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
     
     private(set) weak var collectionView: UICollectionView!
     
+    let session: SignedInSession
+    
     private let modelController: ModelController
-    private let queue = DispatchQueue(label: "one.mixin.messenger.WalletRecentSearches")
+    private var loadTask: Task<Void, Error>?
     
     private var items: [WalletSearchItem<ModelController.Item>] = []
     
-    init(modelController: ModelController) {
+    init(session: SignedInSession, modelController: ModelController) {
+        self.session = session
         self.modelController = modelController
         super.init(nibName: nil, bundle: nil)
     }
@@ -62,32 +65,29 @@ final class WalletSearchRecentsViewController<ModelController: WalletSearchModel
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(recentSearchesDidChange(_:)),
-            name: PropertiesDAO.propertyDidUpdateNotification,
+            name: UserStore.Properties.recentWalletSearchesDidChangeNotification,
             object: nil,
         )
         reloadData()
     }
     
     @objc func recentSearchesDidChange(_ notification: Notification) {
-        guard notification.userInfo?[PropertiesDAO.Key.walletRecentSearches] != nil else {
-            return
-        }
         reloadData()
     }
     
     @objc private func reloadData() {
-        queue.async { [weak self, modelController] in
-            let items = modelController.recentItems()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else {
-                    return
-                }
-                UIView.performWithoutAnimation {
-                    self.items = items
-                    self.collectionView.reloadData()
-                    self.view.layoutIfNeeded()
-                    self.collectionView.layoutIfNeeded()
-                }
+        loadTask?.cancel()
+        loadTask = Task { [weak self, modelController] in
+            let items = try await modelController.recentItems()
+            try Task.checkCancellation()
+            guard let self else {
+                return
+            }
+            UIView.performWithoutAnimation {
+                self.items = items
+                self.collectionView.reloadData()
+                self.view.layoutIfNeeded()
+                self.collectionView.layoutIfNeeded()
             }
         }
     }
@@ -123,7 +123,7 @@ final class WalletSearchRecentsViewController<ModelController: WalletSearchModel
             cell.titleLabel.text = token.name
             cell.subtitleLabel.text = token.localizedBalanceWithSymbol
             return cell
-        case let .perps(position, market):
+        case .perps:
             let cell = collectionView.dequeueReusableCell(
                 withReuseIdentifier: R.reuseIdentifier.wallet_search_recent_token,
                 for: indexPath,
@@ -183,6 +183,7 @@ final class WalletSearchRecentsViewController<ModelController: WalletSearchModel
             modelController.reportUserSelection(token: token)
         case let .perps(_, market):
             let controller = PerpetualMarketViewController(
+                session: session,
                 wallet: .privacy,
                 viewModel: PerpetualMarketViewModel(market: market),
             )
@@ -193,7 +194,7 @@ final class WalletSearchRecentsViewController<ModelController: WalletSearchModel
             )
         case .collectible(let output):
             navigationController?.pushViewController(
-                InscriptionViewController(output: output),
+                InscriptionViewController(session: session, output: output),
                 animated: true,
             )
         }
@@ -206,7 +207,13 @@ extension WalletSearchRecentsViewController: RecentSearchHeaderView.Delegate {
     func recentSearchHeaderViewDidSendAction(_ view: RecentSearchHeaderView) {
         items = []
         collectionView.reloadData()
-        PropertiesDAO.shared.removeValue(forKey: .walletRecentSearches)
+        Task { [client = session.client] in
+            do {
+                try await client.clearRecentWalletSearches()
+            } catch {
+                client.logs.reportWalletError(error, category: "WalletSearchRecentsViewController")
+            }
+        }
     }
     
 }

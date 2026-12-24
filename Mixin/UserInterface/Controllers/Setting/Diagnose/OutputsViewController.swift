@@ -1,18 +1,20 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class OutputsViewController: UITableViewController {
     
-    private let token: MixinTokenItem?
+    private let session: SignedInSession
+    private let kernelAssetID: String?
     private let pageCount = 50
     
     private var outputs: [Output] = []
     private var isLoading = false
     private var didLoadEarliestOutput = false
-    private var hud: Hud?
     
-    init(token: MixinTokenItem?) {
-        self.token = token
+    init(session: SignedInSession, kernelAssetID: String?) {
+        self.session = session
+        self.kernelAssetID = kernelAssetID
         super.init(style: .plain)
     }
     
@@ -36,7 +38,7 @@ final class OutputsViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.output, for: indexPath)!
         let output = outputs[indexPath.row]
-        cell.load(output: output, showAssetID: token == nil)
+        cell.load(output: output, showAssetID: kernelAssetID == nil)
         return cell
     }
     
@@ -72,64 +74,58 @@ final class OutputsViewController: UITableViewController {
         return UISwipeActionsConfiguration(actions: [copyAction])
     }
     
-    @objc private func tokenOutputsDidSync(_ notification: Notification) {
-        if let hud {
-            if let error = notification.userInfo?[SyncTokenOutputsJob.errorUserInfoKey] as? Error {
-                hud.set(style: .error, text: error.localizedDescription)
-            } else {
-                hud.set(style: .notification, text: R.string.localizable.done())
-            }
-            hud.scheduleAutoHidden()
-        }
-        self.outputs = []
-        self.tableView.reloadData()
-        self.didLoadEarliestOutput = false
-        self.loadMoreOutputsIfNeeded()
-    }
-    
     private func loadMoreOutputsIfNeeded() {
         guard !isLoading && !didLoadEarliestOutput else {
             return
         }
         isLoading = true
-        let earliestOutputID = outputs.last?.id
-        DispatchQueue.global().async { [kernelAssetID=token?.kernelAssetID, limit=pageCount] in
-            let outputs = OutputDAO.shared.outputs(asset: kernelAssetID, before: earliestOutputID, limit: limit)
-            let didLoadEarliestOutput = outputs.count < limit
-            DispatchQueue.main.async {
-                self.outputs.append(contentsOf: outputs)
-                self.tableView.reloadData()
-                self.isLoading = false
-                self.didLoadEarliestOutput = didLoadEarliestOutput
+        Task {
+            defer { isLoading = false }
+            do {
+                let page = try await session.client.outputs(
+                    asset: kernelAssetID,
+                    before: outputs.last?.id,
+                    limit: pageCount,
+                )
+                outputs += page
+                tableView.reloadData()
+                didLoadEarliestOutput = page.count < pageCount
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }
     
     @objc private func resync(_ sender: Any) {
+        guard !isLoading else {
+            return
+        }
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        self.hud = hud
-        DispatchQueue.global().async {
-            if let token = self.token {
-                OutputDAO.shared.deleteAll(kernelAssetID: token.kernelAssetID) {
-                    let job = SyncTokenOutputsJob(assetID: token.assetID, kernelAssetID: token.kernelAssetID)
-                    NotificationCenter.default.addObserver(self,
-                                                           selector: #selector(self.tokenOutputsDidSync(_:)),
-                                                           name: SyncTokenOutputsJob.didFinishNotification,
-                                                           object: job)
-                    ConcurrentJobQueue.shared.addJob(job: job)
+        isLoading = true
+        Task { [weak self, kernelAssetID, tasks = session.managedTasks] in
+            do {
+                let task = ResyncOutputsTask(kernelAssetID: kernelAssetID)
+                try await tasks.run(task)
+                guard let self else {
+                    hud.hide()
+                    return
                 }
-            } else {
-                OutputDAO.shared.deleteAll() {
-                    DispatchQueue.main.async {
-                        let job = SyncOutputsJob()
-                        ConcurrentJobQueue.shared.addJob(job: job)
-                        hud.set(style: .notification, text: R.string.localizable.done())
-                        hud.scheduleAutoHidden()
-                        self.navigationController?.popViewController(animated: true)
-                    }
+                isLoading = false
+                hud.set(style: .notification, text: R.string.localizable.done())
+                if kernelAssetID == nil {
+                    navigationController?.popViewController(animated: true)
+                } else {
+                    outputs = []
+                    didLoadEarliestOutput = false
+                    tableView.reloadData()
+                    loadMoreOutputsIfNeeded()
                 }
+            } catch {
+                self?.isLoading = false
+                hud.set(style: .error, text: error.localizedDescription)
             }
+            hud.scheduleAutoHidden()
         }
     }
     

@@ -40,7 +40,7 @@ extension OnChainToken {
         case ChainID.bnbSmartChain:
             "BNB Smart Chain (BEP-20)"
         case ChainID.tron:
-            assetKey.utf8.allSatisfy { (48...57).contains($0) } ? "TRON (TRC-10)" : "TRON (TRC-20)"
+            assetKey.allSatisfy(\.isNumber) ? "TRON (TRC-10)" : "TRON (TRC-20)"
         case ChainID.bitShares:
             "BitShares"
         case ChainID.opMainnet:

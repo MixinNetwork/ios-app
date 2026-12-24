@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol Web3TransactionHistoryTokenFilterPickerViewControllerDelegate: AnyObject {
     
@@ -18,12 +18,13 @@ final class Web3TransactionHistoryTokenFilterPickerViewController: TransactionHi
         super.viewDidLoad()
         tableView.dataSource = self
         collectionView.dataSource = self
-        queue.addOperation {
-            let tokens = Web3TokenDAO.shared.allTokens()
-            DispatchQueue.main.sync {
-                self.tokens = tokens
-                self.tableView.reloadData()
-                self.reloadTableViewSelections()
+        Task { [session] in
+            do {
+                tokens = try await session.web3Store.tokens.allTokens()
+                tableView.reloadData()
+                reloadTableViewSelections()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "Web3TransactionHistoryTokenFilterPickerViewController")
             }
         }
     }

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class SignInMethodSelectorViewController: UIViewController {
     
@@ -7,7 +7,18 @@ final class SignInMethodSelectorViewController: UIViewController {
     @IBOutlet weak var agreementTextView: IntroTextView!
     @IBOutlet weak var signUpButton: UIButton!
     
+    private let client: OnboardingClient
+    
     private weak var collectionView: UICollectionView!
+    
+    init(client: OnboardingClient) {
+        self.client = client
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard is not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -58,7 +69,7 @@ final class SignInMethodSelectorViewController: UIViewController {
     }
     
     @IBAction func signUp(_ sender: Any) {
-        let intro = CreateAccountIntroductionViewController(signUpSource: "login_methods")
+        let intro = CreateAccountIntroductionViewController(client: client, signUpSource: "login_methods")
         present(intro, animated: true)
     }
     
@@ -131,14 +142,14 @@ extension SignInMethodSelectorViewController: UICollectionViewDelegate {
         case .fromOtherWallets:
             switch FromOtherWalletsMethod.allCases[indexPath.item] {
             case .mnemonicPhrases:
-                SignInWithBIP39MnemonicsViewController(analyticSource: "login_methods")
+                SignInWithBIP39MnemonicsViewController(client: client, analyticSource: "login_methods")
             }
         case .mixinRecoveryKit:
             switch MixinRecoveryKitMethod.allCases[indexPath.item] {
             case .phoneNumber:
-                SignInWithMobileNumberViewController(loginSource: "login_methods")
+                SignInWithMobileNumberViewController(client: client, loginSource: "login_methods")
             case .mnemonicPhrases:
-                SignInWithMixinMnemonicsViewController(analyticSource: "login_methods")
+                SignInWithMixinMnemonicsViewController(client: client, analyticSource: "login_methods")
             }
         }
         navigationController?.pushViewController(next, animated: true)

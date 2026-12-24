@@ -68,9 +68,9 @@ class PerpetualOrder: Codable, DatabaseColumnConvertible, FetchableRecord, @unch
     let createdAt: String
     let updatedAt: String
     
-    private(set) lazy var decimalPayAmount = Decimal(string: payAmount, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var decimalMarginAmount = Decimal(string: marginAmount, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var decimalFeeAmount = Decimal(string: feeAmount, locale: .enUSPOSIX) ?? 0
+    var decimalPayAmount: Decimal { Decimal(string: payAmount, locale: .enUSPOSIX) ?? 0 }
+    var decimalMarginAmount: Decimal { Decimal(string: marginAmount, locale: .enUSPOSIX) ?? 0 }
+    var decimalFeeAmount: Decimal { Decimal(string: feeAmount, locale: .enUSPOSIX) ?? 0 }
     
 }
 

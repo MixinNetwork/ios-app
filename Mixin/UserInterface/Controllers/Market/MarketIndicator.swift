@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class MarketIndicator {
     
@@ -63,11 +63,11 @@ final class MarketIndicator {
     let btcPercentageString: String
     let otherPercentageString: String
     
-    init(market: GlobalMarket) {
+    init(market: GlobalMarket, currency: FiatCurrency) {
         self.sentiment = Sentiment(rawValue: market.fearAndGreedIndex)
         self.marketCap = NamedLargeNumberFormatter.string(
-            number: market.marketCap * Currency.current.decimalRate,
-            currency: .current,
+            number: market.marketCap * currency.decimalRate,
+            currency: currency,
         )
         self.marketCapChange = NumberFormatter.percentage.string(
             decimal: market.marketCapChangePercentage / 100
@@ -75,8 +75,8 @@ final class MarketIndicator {
         self.marketCapColor = .byValue(market.marketCapChangePercentage)
         
         self.volume = NamedLargeNumberFormatter.string(
-            number: market.volume * Currency.current.decimalRate,
-            currency: .current,
+            number: market.volume * currency.decimalRate,
+            currency: currency,
         )
         self.volumeChange = NumberFormatter.percentage.string(
             decimal: market.volumeChangePercentage / 100

@@ -1,9 +1,10 @@
+import MixinClient
 import UIKit
-import MixinServices
+import MessagingEngine
 
 class VideoMessageCell: PhotoRepresentableMessageCell, AttachmentExpirationHintingMessageCell {
     
-    weak var attachmentLoadingDelegate: AttachmentLoadingMessageCellDelegate?
+    var transferObservation: AttachmentTransferObservation?
     
     let operationButton: NetworkOperationButton! = ModernNetworkOperationButton(type: .custom)
     let expiredHintLabel = UILabel()
@@ -20,8 +21,8 @@ class VideoMessageCell: PhotoRepresentableMessageCell, AttachmentExpirationHinti
         contentImageWrapperView.aspectRatio = viewModel.contentRatio
         contentImageView.image = viewModel.thumbnail
         if let viewModel = viewModel as? VideoMessageViewModel, viewModel.duration != nil || viewModel.fileSize != nil {
-            let mediaHasDownloaded = viewModel.message.mediaStatus == MediaStatus.DONE.rawValue
-                || viewModel.message.mediaStatus == MediaStatus.READ.rawValue
+            let mediaHasDownloaded = viewModel.message.mediaStatus == MediaStatus.done.rawValue
+                || viewModel.message.mediaStatus == MediaStatus.read.rawValue
             let length = mediaHasDownloaded
                 ? (viewModel.duration ?? viewModel.fileSize)
                 : (viewModel.fileSize ?? viewModel.duration)
@@ -43,7 +44,7 @@ class VideoMessageCell: PhotoRepresentableMessageCell, AttachmentExpirationHinti
     }
     
     @objc func networkOperationAction(_ sender: Any) {
-        attachmentLoadingDelegate?.attachmentLoadingCellDidSelectNetworkOperation(self)
+        toggleAttachmentTransfer()
     }
     
 }

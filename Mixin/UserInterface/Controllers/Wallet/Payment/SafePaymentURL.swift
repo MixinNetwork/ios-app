@@ -37,7 +37,7 @@ struct SafePaymentURL {
         }
     }
     
-    init?(url: URL) {
+    init?(url: URL, logger: MixinLogger) {
         let pathComponents = url.pathComponents
         guard pathComponents.count == 3, pathComponents[1] == "pay" else {
             return nil
@@ -71,7 +71,7 @@ struct SafePaymentURL {
         } else if let mixAddress = MIXAddress(string: addressString) {
             address = mixAddress
         } else {
-            Logger.general.warn(category: "SafePayment", message: "Invalid address: \(addressString)")
+            logger.warning(category: "SafePayment", message: "Invalid address: \(addressString)")
             return nil
         }
         
@@ -92,7 +92,7 @@ struct SafePaymentURL {
             if UUID.isValidLowercasedUUIDString(id) {
                 asset = id
             } else {
-                Logger.general.warn(category: "SafePayment", message: "Invalid asset")
+                logger.warning(category: "SafePayment", message: "Invalid asset")
                 return nil
             }
         } else {
@@ -104,7 +104,7 @@ struct SafePaymentURL {
             if let amount = Decimal(string: amount, locale: .enUSPOSIX), amount > 0, amount.numberOfSignificantFractionalDigits <= 8 {
                 decimalAmount = amount
             } else {
-                Logger.general.warn(category: "SafePayment", message: "Invalid amount")
+                logger.warning(category: "SafePayment", message: "Invalid amount")
                 return nil
             }
         } else {
@@ -116,7 +116,7 @@ struct SafePaymentURL {
             if UUID.isValidLowercasedUUIDString(id) {
                 trace = id
             } else {
-                Logger.general.warn(category: "SafePayment", message: "Invalid trace")
+                logger.warning(category: "SafePayment", message: "Invalid trace")
                 return nil
             }
         } else {
@@ -137,7 +137,7 @@ struct SafePaymentURL {
             if Inscription.isHashValid(hash) {
                 inscription = hash
             } else {
-                Logger.general.warn(category: "SafePayment", message: "Invalid inscription: \(hash)")
+                logger.warning(category: "SafePayment", message: "Invalid inscription: \(hash)")
                 return nil
             }
         } else {

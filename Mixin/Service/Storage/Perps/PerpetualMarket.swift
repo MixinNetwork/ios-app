@@ -97,25 +97,29 @@ class PerpetualMarket: Codable, DatabaseColumnConvertible, FetchableRecord, @unc
             .precision(.fractionLength(0...quantityScale))
     }
     
-    private(set) lazy var decimalMarkPrice = Decimal(string: markPrice, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var localizedMarkPrice = decimalMarkPrice.formatted(
-        PerpetualMarket.userDisplayPriceFormatStyle(scale: priceScale)
-    )
-    private(set) lazy var decimalLastPrice = Decimal(string: last, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var localizedLastPrice = decimalLastPrice.formatted(
-        PerpetualMarket.userDisplayPriceFormatStyle(scale: priceScale)
-    )
+    var decimalMarkPrice: Decimal { Decimal(string: markPrice, locale: .enUSPOSIX) ?? 0 }
+    var localizedMarkPrice: String {
+        decimalMarkPrice.formatted(
+            PerpetualMarket.userDisplayPriceFormatStyle(scale: priceScale)
+        )
+    }
+    var decimalLastPrice: Decimal { Decimal(string: last, locale: .enUSPOSIX) ?? 0 }
+    var localizedLastPrice: String {
+        decimalLastPrice.formatted(
+            PerpetualMarket.userDisplayPriceFormatStyle(scale: priceScale)
+        )
+    }
     
-    private(set) lazy var decimalVolume = Decimal(string: volume, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var prettyVolume = NamedLargeNumberFormatter.string(number: decimalVolume, currency: .usd)
+    var decimalVolume: Decimal { Decimal(string: volume, locale: .enUSPOSIX) ?? 0 }
+    var prettyVolume: String { NamedLargeNumberFormatter.string(number: decimalVolume, currency: .usd) }
     
-    private(set) lazy var decimalChange = Decimal(string: change, locale: .enUSPOSIX) ?? 0
-    private(set) lazy var changePercentage = NumberFormatter.percentage.string(decimal: decimalChange) ?? "-%"
+    var decimalChange: Decimal { Decimal(string: change, locale: .enUSPOSIX) ?? 0 }
+    var changePercentage: String { NumberFormatter.percentage.string(decimal: decimalChange) ?? "-%" }
     
-    private(set) lazy var decimalMinAmount = Decimal(string: minAmount, locale: .enUSPOSIX) ?? 1
-    private(set) lazy var decimalMinOrderValue = Decimal(string: minOrderValue, locale: .enUSPOSIX) ?? 0
+    var decimalMinAmount: Decimal { Decimal(string: minAmount, locale: .enUSPOSIX) ?? 1 }
+    var decimalMinOrderValue: Decimal { Decimal(string: minOrderValue, locale: .enUSPOSIX) ?? 0 }
     
-    private(set) lazy var decimalFeeRate = Decimal(string: feeRate, locale: .enUSPOSIX)
+    var decimalFeeRate: Decimal? { Decimal(string: feeRate, locale: .enUSPOSIX) }
     
     init(
         marketID: String,

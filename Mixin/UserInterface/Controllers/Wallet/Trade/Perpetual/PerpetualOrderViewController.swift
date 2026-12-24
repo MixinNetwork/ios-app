@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class PerpetualOrderViewController: UIViewController {
     
@@ -23,13 +23,16 @@ final class PerpetualOrderViewController: UIViewController {
         
     }
     
+    let session: SignedInSession
+    
     private let wallet: Wallet
     private let viewModel: PerpetualOrderViewModel
     private let infos: [Info]
     
     private weak var collectionView: UICollectionView!
     
-    init(wallet: Wallet, viewModel: PerpetualOrderViewModel) {
+    init(session: SignedInSession, wallet: Wallet, viewModel: PerpetualOrderViewModel) {
+        self.session = session
         let order = viewModel.order
         lazy var fee: String? = if order.decimalFeeAmount == 0 {
             nil
@@ -217,32 +220,40 @@ final class PerpetualOrderViewController: UIViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: ["source": "perps_position"])
+        CustomerServiceViewController.invoke(session: session, reportingTags: ["source": "perps_position"])
     }
     
     private func viewMarket() {
-        if let market = PerpsMarketDAO.shared.market(marketID: viewModel.order.marketID),
-           let navigationController
-        {
-            let viewModel = PerpetualMarketViewModel(market: market)
-            let market = PerpetualMarketViewController(
-                wallet: wallet,
-                viewModel: viewModel,
-            )
-            reporter.report(
-                event: .marketDetail,
-                tags: ["type": "perps", "source": "perps_position"]
-            )
-            var viewControllers = navigationController.viewControllers
-            viewControllers.removeAll { controller in
-                controller is PerpetualMarketViewController
-                || controller is PerpetualPositionsViewController
-                || controller is PerpetualActivitiesViewController
-                || controller is PerpetualOrderViewController
+        Task {
+            do {
+                if let market = try await session.perpsStore.markets.market(marketID: viewModel.order.marketID),
+                   let navigationController
+                {
+                    let viewModel = PerpetualMarketViewModel(market: market)
+                    let market = PerpetualMarketViewController(
+                        session: session,
+                        wallet: wallet,
+                        viewModel: viewModel,
+                    )
+                    EventReporting.report(
+                        event: .marketDetail,
+                        tags: ["type": "perps", "source": "perps_position"]
+                    )
+                    var viewControllers = navigationController.viewControllers
+                    viewControllers.removeAll { controller in
+                        controller is PerpetualMarketViewController
+                        || controller is PerpetualPositionsViewController
+                        || controller is PerpetualActivitiesViewController
+                        || controller is PerpetualOrderViewController
+                    }
+                    viewControllers.append(market)
+                    navigationController.setViewControllers(viewControllers, animated: true)
+                }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PerpetualOrderViewController")
             }
-            viewControllers.append(market)
-            navigationController.setViewControllers(viewControllers, animated: true)
         }
+
     }
     
 }
@@ -357,10 +368,13 @@ extension PerpetualOrderViewController: PillActionView.Delegate {
             }
             let hud = Hud()
             hud.show(style: .busy, text: "")
-            Referral.loadAvailableCode { [weak self] code in
+            Task { [weak self, session] in
+                let code = try? await session.reward.referral().availableRebatingCode
                 hud.hide()
                 let share = PopupShareViewController(
+                    session: session,
                     contentViewController: SharePerpsPositionViewController(
+                        appearance: session.client.userDefaults.user.marketColorAppearance,
                         dataSource: dataSource,
                         rebatingCode: code
                     ),
@@ -398,7 +412,7 @@ extension PerpetualOrderViewController: PerpetualPositionCompactInfoCell.Delegat
             case .fee:
                 let manual = PerpsManual.viewController(initialPage: .tradingFee)
                 present(manual, animated: true)
-                reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_order"])
+                EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_order"])
             case nil:
                 break
             }

@@ -584,10 +584,9 @@ final class WalletPnLBarChartView: UIView {
     private static let topScrubSpace: CGFloat = 20
     private static let bottomInset: CGFloat = 6
     private static let yAxisPadding: CGFloat = 6
-    private static let maxTickCount = 5
+    private static let maxTickCount = 3
     private static let minZeroBarHeight: CGFloat = 1.5
     private static let yAxisLabelHeight: CGFloat = 14
-    private static let minMidpointSpace: CGFloat = 56
     
     var onHighlightIndexChanged: ((Int?) -> Void)?
     
@@ -717,55 +716,17 @@ final class WalletPnLBarChartView: UIView {
         // One denominator for every tick, so bar heights stay proportional. Ticks are ratios: 1.00 means 100%.
         let fiatCostBasis = ((points.last?.cumulativeCostBasisUSD ?? 0) as NSDecimalNumber).doubleValue * fiatRate
         let ratioScale = fiatCostBasis > 0 ? 1 / fiatCostBasis : 0
-        let span = (axis.maxValue - axis.minValue) * ratioScale
-        let fractionDigits: Int = if span >= 200 {
-            0
-        } else if span > 0 {
-            min(max(1 - Int(floor(log10(span))), 2), 6)
-        } else {
-            2
-        }
         let posixLocale = Locale(identifier: "en_US_POSIX")
-        let zeroText = fractionDigits == 0 ? "0" : "0." + String(repeating: "0", count: fractionDigits)
         
-        func formatTick(_ tick: Double) -> String {
-            let absTick = abs(tick)
-            let sign = tick < 0 ? "-" : ""
-            if !tick.isFinite || absTick == 0 {
-                return zeroText
+        func tickText(_ value: Double) -> String {
+            let ratio = value * ratioScale
+            return if ratio == 0 {
+                "0.00"
+            } else if abs(ratio) < 0.01 {
+                ratio > 0 ? "<0.01" : "<-0.01"
+            } else {
+                String(format: "%.2f", locale: posixLocale, ratio)
             }
-            if absTick >= 1000 || (fractionDigits == 0 && absTick.rounded() >= 1000) {
-                let units: [(divisor: Double, suffix: String)] = [
-                    (1_000_000_000, "B"),
-                    (1_000_000, "M"),
-                    (1_000, "K"),
-                ]
-                var unitIndex = units.firstIndex { absTick >= $0.divisor } ?? units.count - 1
-                var scaled = (absTick / units[unitIndex].divisor * 10).rounded() / 10
-                if scaled >= 1000 && unitIndex > 0 {
-                    unitIndex -= 1
-                    scaled = (absTick / units[unitIndex].divisor * 10).rounded() / 10
-                }
-                let number = if scaled == scaled.rounded(.towardZero) {
-                    String(format: "%.0f", locale: posixLocale, scaled)
-                } else {
-                    String(format: "%.1f", locale: posixLocale, scaled)
-                }
-                return sign + number + units[unitIndex].suffix
-            }
-            if fractionDigits == 0 {
-                let rounded = absTick.rounded()
-                return rounded == 0 ? "0" : sign + String(format: "%.0f", locale: posixLocale, rounded)
-            }
-            let multiplier = pow(10, Double(fractionDigits))
-            let rounded = (absTick * multiplier).rounded() / multiplier
-            return rounded == 0
-                ? zeroText
-                : sign + String(format: "%.\(fractionDigits)f", locale: posixLocale, rounded)
-        }
-        
-        func ratioTick(_ value: Double) -> String {
-            formatTick(value * ratioScale)
         }
         
         struct TickItem {
@@ -773,92 +734,46 @@ final class WalletPnLBarChartView: UIView {
             let y: CGFloat
             let text: String
             let isZero: Bool
-            var labelY: CGFloat
-            var showsLabel: Bool
+            let labelY: CGFloat
             
         }
         
+        // Zero is always shown; the highest and lowest lines only when PnL goes above or below it.
+        // Labels are pushed apart when the lines are too close to each other.
         let labelHeight = Self.yAxisLabelHeight
-        let minTopLabelY = plotMinY - 6
-        let zeroLabelY = min(max(zeroY - labelHeight / 2, minTopLabelY), bounds.height - labelHeight)
-        var ticks: [TickItem] = [
-            TickItem(y: zeroY, text: zeroText, isZero: true, labelY: zeroLabelY, showsLabel: true),
-        ]
-        if axis.maxValue > 0 {
-            var topLabelY = min(max(plotMinY - labelHeight / 2, minTopLabelY), bounds.height - labelHeight)
-            var showsTopLabel = true
-            if zeroLabelY - topLabelY < labelHeight {
-                let nudged = zeroLabelY - labelHeight
-                if nudged >= minTopLabelY {
-                    topLabelY = nudged
-                } else {
-                    showsTopLabel = false
-                }
-            }
+        let hasPositive = axis.maxValue > 0
+        let hasNegative = axis.minValue < 0
+        let bottomLabelY = min(plotMaxY - labelHeight / 2, bounds.height - labelHeight)
+        let zeroLabelY = min(
+            max(zeroY - labelHeight / 2, hasPositive ? labelHeight : 0),
+            bottomLabelY - (hasNegative ? labelHeight : 0),
+        )
+        var ticks = [TickItem(y: zeroY, text: "0.00", isZero: true, labelY: zeroLabelY)]
+        if hasPositive {
             ticks.append(
                 TickItem(
                     y: plotMinY,
-                    text: ratioTick(axis.maxValue),
+                    text: tickText(axis.maxValue),
                     isZero: false,
-                    labelY: topLabelY,
-                    showsLabel: showsTopLabel,
+                    labelY: min(plotMinY - labelHeight / 2, zeroLabelY - labelHeight),
                 )
             )
-            let topSpace = zeroY - plotMinY
-            if topSpace >= Self.minMidpointSpace {
-                let midY = (plotMinY + zeroY) / 2
-                let midLabelY = min(max(midY - labelHeight / 2, 0), bounds.height - labelHeight)
-                ticks.append(
-                    TickItem(
-                        y: midY,
-                        text: ratioTick(axis.maxValue / 2),
-                        isZero: false,
-                        labelY: midLabelY,
-                        showsLabel: true,
-                    )
-                )
-            }
         }
-        if axis.minValue < 0 {
-            var bottomLabelY = min(max(plotMaxY - labelHeight / 2, 0), bounds.height - labelHeight)
-            var showsBottomLabel = true
-            if bottomLabelY - zeroLabelY < labelHeight {
-                let nudged = zeroLabelY + labelHeight
-                if nudged + labelHeight <= bounds.height {
-                    bottomLabelY = nudged
-                } else {
-                    showsBottomLabel = false
-                }
-            }
+        if hasNegative {
             ticks.append(
                 TickItem(
                     y: plotMaxY,
-                    text: ratioTick(axis.minValue),
+                    text: tickText(axis.minValue),
                     isZero: false,
-                    labelY: bottomLabelY,
-                    showsLabel: showsBottomLabel,
+                    labelY: max(bottomLabelY, zeroLabelY + labelHeight),
                 )
             )
-            let bottomSpace = plotMaxY - zeroY
-            if bottomSpace >= Self.minMidpointSpace {
-                let midY = (zeroY + plotMaxY) / 2
-                let midLabelY = min(max(midY - labelHeight / 2, 0), bounds.height - labelHeight)
-                ticks.append(
-                    TickItem(
-                        y: midY,
-                        text: ratioTick(axis.minValue / 2),
-                        isZero: false,
-                        labelY: midLabelY,
-                        showsLabel: true,
-                    )
-                )
-            }
         }
         
         var maxLabelWidth: CGFloat = 0
         for (index, label) in yAxisLabels.enumerated() {
             label.textAlignment = isRTL ? .left : .right
-            if index < ticks.count, ticks[index].showsLabel {
+            if index < ticks.count {
                 let tick = ticks[index]
                 label.text = tick.text
                 label.textColor = tick.isZero ? R.color.text() : R.color.text_tertiary()
@@ -906,7 +821,7 @@ final class WalletPnLBarChartView: UIView {
         
         var gridLayerIndex = 0
         for (index, tick) in ticks.enumerated() {
-            if tick.showsLabel, index < yAxisLabels.count {
+            if index < yAxisLabels.count {
                 yAxisLabels[index].frame = CGRect(
                     x: labelX,
                     y: tick.labelY,

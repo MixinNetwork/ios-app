@@ -208,17 +208,12 @@ public struct WaterfallChartYAxis: Equatable {
             }
         }
         guard rawMin < rawMax else {
-            return WaterfallChartYAxis(minValue: -0.1, maxValue: 0.1, zeroFractionFromTop: 0.5)
+            return WaterfallChartYAxis(minValue: 0, maxValue: 0, zeroFractionFromTop: 0.5)
         }
-        let paddingRatio = 0.08
-        let minValue = rawMin < 0 ? rawMin * (1 + paddingRatio) : 0
-        let maxValue = rawMax > 0 ? rawMax * (1 + paddingRatio) : 0
-        let span = maxValue - minValue
-        let zeroFractionFromTop = span > 0 ? maxValue / span : 0.5
         return WaterfallChartYAxis(
-            minValue: minValue,
-            maxValue: maxValue,
-            zeroFractionFromTop: zeroFractionFromTop,
+            minValue: rawMin,
+            maxValue: rawMax,
+            zeroFractionFromTop: rawMax / (rawMax - rawMin),
         )
     }
     

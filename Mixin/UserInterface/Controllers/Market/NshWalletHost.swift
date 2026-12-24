@@ -9,10 +9,9 @@ final class NshWalletHost {
     static let evmChainIDs = Web3Chain.Kind.evm.chains.map(\.chainID)
 
     private let userID = myUserId
-    private var wallet: Web3Wallet
-    private var reference = UUID().uuidString
+    private let wallet: Web3Wallet
+    private let reference = UUID().uuidString
     private weak var presenter: UIViewController?
-    private weak var page: NshAppView?
 
     init(wallet: Web3Wallet) {
         self.wallet = wallet
@@ -29,7 +28,6 @@ final class NshWalletHost {
     }
 
     func install(on page: NshAppView, presenter: UIViewController) {
-        self.page = page
         self.presenter = presenter
         page.handle("wallet.bootstrap") { [weak self] _, reply in
             guard let self, self.userID == myUserId else { return reply.reject("STALE_SESSION") }
@@ -39,7 +37,7 @@ final class NshWalletHost {
                 "wallet": ["name": self.wallet.name],
             ])
         }
-        for method in ["wallet.select", "wallet.signTypedData", "wallet.signTypedDataBatch", "secureStorage.get", "secureStorage.set", "secureStorage.remove"] {
+        for method in ["wallet.signTypedData", "wallet.signTypedDataBatch", "secureStorage.get", "secureStorage.set", "secureStorage.remove"] {
             page.handle(method) { [weak self] data, reply in
                 guard let self, self.userID == myUserId, !self.userID.isEmpty,
                       let request = data as? [String: Any], request["walletRef"] as? String == self.reference,
@@ -54,28 +52,6 @@ final class NshWalletHost {
     private func handle(_ method: String, _ params: [String: Any], address: Web3Address,
                         presenter: UIViewController, reply: NshHostReply) {
         switch method {
-        case "wallet.select":
-            let walletIDs = Set(Web3AddressDAO.shared.addresses()
-                .filter { Self.evmChainIDs.contains($0.chainID) }
-                .map(\.walletID))
-            let choices = Web3WalletDAO.shared.wallets().filter { walletIDs.contains($0.walletID) && $0.hasSecret() }
-            let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-            for choice in choices {
-                sheet.addAction(UIAlertAction(title: choice.name, style: .default) { [weak self] _ in
-                    guard let self, self.userID == myUserId else { return reply.reject("STALE_SESSION") }
-                    let changed = choice.walletID != self.wallet.walletID
-                    reply.resolve(["changed": changed])
-                    if changed {
-                        self.wallet = choice
-                        self.reference = UUID().uuidString
-                        self.page?.send("wallet.changed", [:])
-                    }
-                })
-            }
-            sheet.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel) { _ in
-                reply.resolve(["changed": false])
-            })
-            presenter.present(sheet, animated: true)
         case "wallet.signTypedDataBatch":
             signApprovals(params, address: address, presenter: presenter, reply: reply)
         case "wallet.signTypedData":

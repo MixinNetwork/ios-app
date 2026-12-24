@@ -95,6 +95,13 @@ extension DeleteWalletViewController: AuthenticationIntent {
                         case .classic, .watchAddress, .none:
                             break
                         }
+                        if AppGroupUserDefaults.Wallet.dappConnectionWalletID == walletID {
+                            AppGroupUserDefaults.Wallet.dappConnectionWalletID = nil
+                            DispatchQueue.main.async {
+                                UIApplication.shared.homeContainerViewController?.clipSwitcher.reloadWebViews()
+                                WalletConnectService.shared.disconnectAllSessions()
+                            }
+                        }
                         completion(.success)
                         controller.presentingViewController?.dismiss(animated: true) {
                             onDeleted()

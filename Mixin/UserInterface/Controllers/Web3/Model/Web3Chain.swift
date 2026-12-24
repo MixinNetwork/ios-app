@@ -55,8 +55,13 @@ final class Web3Chain {
     let name: String
     let failsafeRPCServerURL: URL?
     let caip2: Blockchain
+    let caip2Aliases: [Blockchain]
     
     private(set) var dapps: [Web3Dapp] = []
+    
+    var allCAIP2: [Blockchain] {
+        [caip2] + caip2Aliases
+    }
     
     var rpcServerURL: URL? {
         if let string = AppGroupUserDefaults.web3RPCURL[chainID],
@@ -69,9 +74,13 @@ final class Web3Chain {
     }
     
     private init(
-        specification: KindSpecification, mixinChainID: String,
-        feeTokenAssetID: String, name: String,
-        failsafeRPCServerURL: URL?, caip2: Blockchain
+        specification: KindSpecification,
+        mixinChainID: String,
+        feeTokenAssetID: String,
+        name: String,
+        failsafeRPCServerURL: URL?,
+        caip2: Blockchain,
+        caip2Aliases: [Blockchain],
     ) {
         let kind: Kind = switch specification {
         case .bitcoin:
@@ -91,11 +100,15 @@ final class Web3Chain {
         self.name = name
         self.failsafeRPCServerURL = failsafeRPCServerURL
         self.caip2 = caip2
+        self.caip2Aliases = caip2Aliases
     }
     
     static func evm(
-        chainID: Int, mixinChainID: String, feeTokenAssetID: String,
-        name: String, failsafeRPCServerURL: URL
+        chainID: Int,
+        mixinChainID: String,
+        feeTokenAssetID: String,
+        name: String,
+        failsafeRPCServerURL: URL,
     ) -> Web3Chain {
         Web3Chain(
             specification: .evm(chainID: chainID),
@@ -103,13 +116,18 @@ final class Web3Chain {
             feeTokenAssetID: feeTokenAssetID,
             name: name,
             failsafeRPCServerURL: failsafeRPCServerURL,
-            caip2: Blockchain("eip155:\(chainID)")!
+            caip2: Blockchain("eip155:\(chainID)")!,
+            caip2Aliases: [],
         )
     }
     
     static func solana(
-        reference: String, mixinChainID: String, feeTokenAssetID: String,
-        name: String, failsafeRPCServerURL: URL
+        reference: String,
+        aliasReferences: [String],
+        mixinChainID: String,
+        feeTokenAssetID: String,
+        name: String,
+        failsafeRPCServerURL: URL,
     ) -> Web3Chain {
         Web3Chain(
             specification: .solana,
@@ -117,7 +135,8 @@ final class Web3Chain {
             feeTokenAssetID: feeTokenAssetID,
             name: name,
             failsafeRPCServerURL: failsafeRPCServerURL,
-            caip2: Blockchain("solana:\(reference)")!
+            caip2: Blockchain("solana:\(reference)")!,
+            caip2Aliases: aliasReferences.map { Blockchain("solana:\($0)")! },
         )
     }
     
@@ -146,7 +165,9 @@ extension Web3Chain {
     
     private static let caip2Map: OrderedDictionary<Blockchain, Web3Chain> = {
         all.reduce(into: [:]) { result, chain in
-            result[chain.caip2] = chain
+            for caip2 in chain.allCAIP2 {
+                result[caip2] = chain
+            }
         }
     }()
     
@@ -205,7 +226,8 @@ extension Web3Chain {
         feeTokenAssetID: AssetID.btc,
         name: "Bitcoin",
         failsafeRPCServerURL: URL(string: "https://bitcoin-rpc.publicnode.com")!,
-        caip2: Blockchain("bip122:000000000019d6689c085ae165831e93")!
+        caip2: Blockchain("bip122:000000000019d6689c085ae165831e93")!,
+        caip2Aliases: [],
     )
     
     static let pearl = Web3Chain(
@@ -214,7 +236,8 @@ extension Web3Chain {
         feeTokenAssetID: AssetID.pearl,
         name: "Pearl",
         failsafeRPCServerURL: nil,
-        caip2: Blockchain("bip122:a18d3093b7ff618f0cdd073fa3d10374")!
+        caip2: Blockchain("bip122:a18d3093b7ff618f0cdd073fa3d10374")!,
+        caip2Aliases: [],
     )
     
     static let ethereum = Web3Chain.evm(
@@ -306,20 +329,22 @@ extension Web3Chain {
     )
     
     static let solana = Web3Chain.solana(
-        reference: "4sGjMW1sUnHzSxGspuhpqLDx6wiyjNtZ",
+        reference: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+        aliasReferences: ["4sGjMW1sUnHzSxGspuhpqLDx6wiyjNtZ"],
         mixinChainID: ChainID.solana,
         feeTokenAssetID: AssetID.sol,
         name: "Solana",
-        failsafeRPCServerURL: URL(string: "https://api.mainnet-beta.solana.com")!
+        failsafeRPCServerURL: URL(string: "https://api.mainnet-beta.solana.com")!,
     )
     
 #if DEBUG
     static let solanaDevnet = Web3Chain.solana(
         reference: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+        aliasReferences: [],
         mixinChainID: ChainID.solana,
         feeTokenAssetID: AssetID.sol,
         name: "Solana",
-        failsafeRPCServerURL: URL(string: "https://api.devnet.solana.com")!
+        failsafeRPCServerURL: URL(string: "https://api.devnet.solana.com")!,
     )
 #endif
     

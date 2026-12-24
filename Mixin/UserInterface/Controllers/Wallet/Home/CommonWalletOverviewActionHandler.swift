@@ -44,9 +44,8 @@ extension CommonWalletOverviewActionHandler: WalletActionHandler {
               !supportedChainIDs.isDisjoint(with: NshWalletHost.evmChainIDs) else { return nil }
         return UIAction(title: R.string.localizable.perpetual(), image: R.image.token_action_perp()) { [weak self] _ in
             guard let self else { return }
-            self.withAccountRecoveryChecked { [weak self] in
-                guard let self else { return }
-                NshViewController(wallet: self.wallet).present(from: self.responder)
+            self.withAccountRecoveryChecked { [wallet, weak responder] in
+                NshViewController(wallet: wallet).present(from: responder)
             }
         }
     }

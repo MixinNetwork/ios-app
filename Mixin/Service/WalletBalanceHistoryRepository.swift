@@ -33,14 +33,24 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         let bucketMilliseconds: Int64
         let maxBuckets: Int
         let pruneWindow: Bool
+        var calendarUnit: Calendar.Component?
         
+        // Calendar windows move every day, so their last bucket is today even when samples are weekly.
         func lastBucket(now: Int64) -> Int64 {
-            WalletBalanceCalculator.floorToBucket(now, bucketMilliseconds: bucketMilliseconds)
+            WalletBalanceCalculator.floorToBucket(
+                now,
+                bucketMilliseconds: calendarUnit == nil ? bucketMilliseconds : WalletBalanceCalculator.dayMilliseconds,
+            )
         }
         
-        // Fixed windows include one lead-in bucket used only as the change baseline.
+        // The first drawn sample is exactly one day, week, month or year before the last bucket.
+        // Fixed windows include one more lead-in bucket used only as the change baseline.
         func windowStart(lastBucket: Int64) -> Int64 {
-            lastBucket - Int64(pruneWindow ? maxBuckets : maxBuckets - 1) * bucketMilliseconds
+            if let calendarUnit {
+                return WalletBalanceCalculator.calendarBucket(before: lastBucket, unit: calendarUnit)
+                    - WalletBalanceCalculator.dayMilliseconds
+            }
+            return lastBucket - Int64(pruneWindow ? maxBuckets + 1 : maxBuckets - 1) * bucketMilliseconds
         }
         
     }
@@ -77,12 +87,14 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         bucketMilliseconds: WalletBalanceCalculator.dayMilliseconds,
         maxBuckets: dailyMaxBuckets,
         pruneWindow: true,
+        calendarUnit: .month,
     )
     private static let weeklySpec = GranularitySpec(
         granularity: AssetPriceHistory.Granularity.weekly.rawValue,
         bucketMilliseconds: WalletBalanceCalculator.weekMilliseconds,
         maxBuckets: weeklyMaxBuckets,
         pruneWindow: true,
+        calendarUnit: .year,
     )
     private static let allSpec = GranularitySpec(
         granularity: AssetPriceHistory.Granularity.all.rawValue,
@@ -327,7 +339,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                         return false
                     }
                     
-                    let grid = Self.buildBuckets(from: windowStart, to: lastBucket, step: spec.bucketMilliseconds)
+                    let grid = Self.buildGrid(spec: spec, windowStart: windowStart, lastBucket: lastBucket)
                     let buckets = spec.pruneWindow ? grid : Self.sampledIndices(count: grid.count, limit: spec.maxBuckets).map { grid[$0] }
                     let cached = forceRefresh ? [:] : AssetPriceHistoryDAO.shared.cachedPrices(
                         assetIDs: pending.map(\.assetID),
@@ -355,7 +367,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                             {
                                 true
                             } else {
-                                bucket > range.previous
+                                bucket > range.previous || (spec.calendarUnit == .year && buckets.prefix(2).contains(bucket))
                             }
                             return needed ? range.assetID : nil
                         }
@@ -451,8 +463,12 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                         var prices = fetched[assetID] ?? [:]
                         if complete {
                             prices.merge(cached[assetID] ?? [:]) { current, _ in current }
-                            if prices[lastBucket] == nil, asset.livePriceUSD > 0, !prices.isEmpty || existingIDs.contains(assetID) {
-                                prices[lastBucket] = WalletBalanceCalculator.plainDecimalString(asset.livePriceUSD)
+                            if let latestBucket = buckets.last,
+                               prices[latestBucket] == nil,
+                               asset.livePriceUSD > 0,
+                               !prices.isEmpty || existingIDs.contains(assetID)
+                            {
+                                prices[latestBucket] = WalletBalanceCalculator.plainDecimalString(asset.livePriceUSD)
                             }
                         } else if prices.isEmpty {
                             continue
@@ -584,6 +600,14 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         return (0..<limit).map { $0 * (count - 1) / (limit - 1) }
     }
 
+    private static func buildGrid(spec: GranularitySpec, windowStart: Int64, lastBucket: Int64) -> [Int64] {
+        if spec.calendarUnit == .year {
+            WalletBalanceCalculator.lastYearBuckets(dayBucket: lastBucket)
+        } else {
+            buildBuckets(from: windowStart, to: lastBucket, step: spec.bucketMilliseconds)
+        }
+    }
+    
     private static func buildBuckets(from startBucket: Int64, to endBucket: Int64, step: Int64) -> [Int64] {
         guard startBucket <= endBucket, step > 0 else {
             return []
@@ -740,7 +764,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             AssetPriceHistoryDAO.shared
                 .pricesSince(assetIDs: priceQueryAssetIDs, granularity: granularity, fromBucket: windowStart)
         }
-        let grid = Self.buildBuckets(from: windowStart, to: lastBucket, step: spec.bucketMilliseconds)
+        let grid = Self.buildGrid(spec: spec, windowStart: windowStart, lastBucket: lastBucket)
         // Price sync fetches exactly these buckets, so PnL never depends on prices left over from earlier syncs.
         let gridBuckets = spec.pruneWindow ? grid : Self.sampledIndices(count: grid.count, limit: spec.maxBuckets).map { grid[$0] }
         if spec.pruneWindow {

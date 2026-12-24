@@ -31,7 +31,7 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
     
     private static let sqliteBindChunkSize = 500
     private static let cacheVersionKey = "asset_price_cache_version"
-    private static let cacheVersion = "3"
+    private static let cacheVersion = "5"
     private static let syncStateKeyPrefix = "asset_price_sync_state:"
     
     private let cacheVersionLock = NSLock()

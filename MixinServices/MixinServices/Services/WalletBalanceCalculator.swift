@@ -301,6 +301,24 @@ public enum WalletBalanceCalculator {
         return floored * bucketMilliseconds
     }
     
+    // The same UTC date one month or one year before `dayBucket`, clamped to the end of shorter months.
+    public static func calendarBucket(before dayBucket: Int64, unit: Calendar.Component) -> Int64 {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day = Date(timeIntervalSince1970: TimeInterval(dayBucket) / Double(MSEC_PER_SEC))
+        let start = calendar.date(byAdding: unit, value: -1, to: day)!
+        return Int64(start.timeIntervalSince1970) * Int64(MSEC_PER_SEC)
+    }
+    
+    // Samples for the last calendar year, `dayBucket` being today at 00:00 UTC: the baseline one day before the window,
+    // the same date one year ago, then every regular weekly bucket up to today. Weekly buckets don't move from day to day,
+    // so only the first two samples need new prices each day.
+    public static func lastYearBuckets(dayBucket: Int64) -> [Int64] {
+        let start = calendarBucket(before: dayBucket, unit: .year)
+        let firstWeek = floorToBucket(start, bucketMilliseconds: weekMilliseconds) + weekMilliseconds
+        return [start - dayMilliseconds, start] + stride(from: firstWeek, through: dayBucket, by: Int(weekMilliseconds))
+    }
+    
     public static func parseValidTimestampMilliseconds(_ raw: String?) -> Int64? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil

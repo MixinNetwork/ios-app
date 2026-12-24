@@ -473,8 +473,10 @@ public enum WalletBalanceCalculator {
     
     // Computes historical portfolio values (including transfers) and waterfall PnL (excluding net inflows):
     //   value(t_k) = sum_a amount_a(t_k) * price_a(t_k)
-    //   netInflow(t_{k-1} -> t_k) = sum_a (amount_a(t_k) - amount_a(t_{k-1})) * price_a(t_k)
+    //   netInflow(t_{k-1} -> t_k) = sum_a sum_{transfers j in the interval} amountChange_a(j) * price_a(j)
     //   intervalPnL(t_{k-1} -> t_k) = (value(t_k) - value(t_{k-1})) - netInflow(t_{k-1} -> t_k)
+    // Transfers are priced at their own time, so an asset stops accruing PnL once it leaves the wallet. That price is
+    // interpolated between the nearest known prices, using `finerPricesByAsset` for prices between two samples.
     //   cumPnL(t_i) = (value(t_i) - value(t_0)) - sum_{k=1..i} netInflow(t_{k-1} -> t_k)
     // An hourly delta covers transfers within [hour, hour + 1h), so a sample on the hour excludes that hour's delta.
     // When `hasLeadIn` is true (1D/1W/1M/1Y), timestamps[0] is the t_{-1} baseline and bar 0 runs from 0 to intervalPnL[0].
@@ -482,6 +484,7 @@ public enum WalletBalanceCalculator {
     public static func computeValueAndPnLSeries(
         assets: [AssetBalanceSeries],
         storedPricesByAsset: [String: [AssetPriceHistory]],
+        finerPricesByAsset: [String: [AssetPriceHistory]],
         timestamps: [Int64],
         endTime: Int64,
         trackedAssetIDs: Set<String>,
@@ -504,14 +507,7 @@ public enum WalletBalanceCalculator {
         var intervalPnLs = Array(repeating: Decimal.zero, count: timestamps.count)
         
         for asset in assets {
-            let history: [(bucketAt: Int64, priceUSD: Decimal)] = (storedPricesByAsset[asset.assetID] ?? [])
-                .compactMap { row in
-                    guard let price = Decimal(string: row.priceUSD, locale: .enUSPOSIX), price > 0 else {
-                        return nil
-                    }
-                    return (row.bucketAt, price)
-                }
-                .sorted { $0.bucketAt < $1.bucketAt }
+            let history = sortedValidPrices(storedPricesByAsset[asset.assetID] ?? [])
             let livePrice: Decimal? = asset.livePriceUSD > 0 ? asset.livePriceUSD : nil
             if history.isEmpty && livePrice == nil {
                 continue
@@ -519,13 +515,17 @@ public enum WalletBalanceCalculator {
             
             let isTracked = trackedAssetIDs.contains(asset.assetID)
             let deltas = asset.sortedDeltas
+            let finerHistory = deltas.isEmpty ? [] : sortedValidPrices(finerPricesByAsset[asset.assetID] ?? [])
             var deltaIndex = 0
             var runningAmount: Decimal = 0
             var priceIndex = 0
+            var finerPriceIndex = 0
             var previousAmount: Decimal = 0
             var previousPrice: Decimal?
             
             for (index, time) in timestamps.enumerated() {
+                let intervalStartAmount = runningAmount
+                let intervalDeltaStart = deltaIndex
                 while deltaIndex < deltas.count, deltas[deltaIndex].bucketHour < time {
                     runningAmount += deltas[deltaIndex].deltaAmount
                     deltaIndex += 1
@@ -564,10 +564,40 @@ public enum WalletBalanceCalculator {
                         0
                     }
                     if let prevPrice = previousPrice, let currentPrice = priceAtTime {
-                        let netInflow = (amountAtTime - previousAmount) * currentPrice
-                        let pnl = previousAmount * (currentPrice - prevPrice)
-                        intervalNetInflows[index] += netInflow
-                        intervalPnLs[index] += pnl
+                        let previousTime = timestamps[index - 1]
+                        var heldAmount = previousAmount
+                        var accumulatedAmount = intervalStartAmount
+                        var segmentPrice = prevPrice
+                        for delta in deltas[intervalDeltaStart..<deltaIndex] {
+                            // The exact minute is unknown, so a transfer is placed in the middle of its hour.
+                            let transferTime = min(max(delta.bucketHour + hourMilliseconds / 2, previousTime), time)
+                            var lower = (bucketAt: previousTime, priceUSD: prevPrice)
+                            var upper = (bucketAt: time, priceUSD: currentPrice)
+                            while finerPriceIndex < finerHistory.count, finerHistory[finerPriceIndex].bucketAt <= transferTime {
+                                finerPriceIndex += 1
+                            }
+                            if finerPriceIndex > 0, finerHistory[finerPriceIndex - 1].bucketAt > previousTime {
+                                lower = finerHistory[finerPriceIndex - 1]
+                            }
+                            if finerPriceIndex < finerHistory.count, finerHistory[finerPriceIndex].bucketAt < time {
+                                upper = finerHistory[finerPriceIndex]
+                            }
+                            let transferPrice = if upper.bucketAt > lower.bucketAt {
+                                lower.priceUSD + (upper.priceUSD - lower.priceUSD)
+                                    * Decimal(transferTime - lower.bucketAt) / Decimal(upper.bucketAt - lower.bucketAt)
+                            } else {
+                                upper.priceUSD
+                            }
+                            accumulatedAmount += delta.deltaAmount
+                            let nextAmount = max(accumulatedAmount, 0)
+                            intervalPnLs[index] += heldAmount * (transferPrice - segmentPrice)
+                            intervalNetInflows[index] += (nextAmount - heldAmount) * transferPrice
+                            heldAmount = nextAmount
+                            segmentPrice = transferPrice
+                        }
+                        // The live balance can differ from the recorded transfers; the remainder is a flow at the sample price.
+                        intervalPnLs[index] += heldAmount * (currentPrice - segmentPrice)
+                        intervalNetInflows[index] += (amountAtTime - heldAmount) * currentPrice
                     } else {
                         // Asset entered or exited price coverage; treat valuation jump as flow rather than PnL.
                         intervalNetInflows[index] += currentValue - previousValue
@@ -659,46 +689,14 @@ public enum WalletBalanceCalculator {
         )
     }
     
-    public static func resampleSeries(
-        _ series: BalanceHistorySeries,
-        maxHistoricalBuckets: Int,
-    ) -> BalanceHistorySeries {
-        let effectiveHistoricalCount = series.valuePoints.count - 1
-        guard effectiveHistoricalCount > maxHistoricalBuckets,
-              maxHistoricalBuckets >= 2,
-              series.valuePoints.count == series.pnlPoints.count
-        else {
-            return series
-        }
-        var sampledIndices = (0..<maxHistoricalBuckets).map {
-            $0 * (effectiveHistoricalCount - 1) / (maxHistoricalBuckets - 1)
-        }
-        sampledIndices.append(series.valuePoints.count - 1)
-        let sampledValues = sampledIndices.map { series.valuePoints[$0] }
-        var sampledPnL: [BalancePnLPoint] = []
-        sampledPnL.reserveCapacity(sampledIndices.count)
-        for (position, sourceIndex) in sampledIndices.enumerated() {
-            let source = series.pnlPoints[sourceIndex]
-            let prevCum: Decimal = if position == 0 {
-                series.leadInValueUSD == nil ? source.cumulativePnLUSD : 0
-            } else {
-                series.pnlPoints[sampledIndices[position - 1]].cumulativePnLUSD
+    private static func sortedValidPrices(_ rows: [AssetPriceHistory]) -> [(bucketAt: Int64, priceUSD: Decimal)] {
+        rows.compactMap { row in
+            guard let price = Decimal(string: row.priceUSD, locale: .enUSPOSIX), price > 0 else {
+                return nil
             }
-            sampledPnL.append(
-                BalancePnLPoint(
-                    timestampMilliseconds: source.timestampMilliseconds,
-                    startCumulativePnLUSD: prevCum,
-                    cumulativePnLUSD: source.cumulativePnLUSD,
-                    intervalPnLUSD: source.cumulativePnLUSD - prevCum,
-                    cumulativeCostBasisUSD: source.cumulativeCostBasisUSD,
-                )
-            )
+            return (row.bucketAt, price)
         }
-        return BalanceHistorySeries(
-            valuePoints: sampledValues,
-            pnlPoints: sampledPnL,
-            leadInValueUSD: series.leadInValueUSD,
-        )
+        .sorted { $0.bucketAt < $1.bucketAt }
     }
     
     public static func accumulateOutputDeltas(

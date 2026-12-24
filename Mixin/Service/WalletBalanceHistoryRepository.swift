@@ -736,7 +736,13 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                 .pricesSince(assetIDs: priceQueryAssetIDs, granularity: spec.granularity, fromBucket: windowStart)
                 .filter { $0.bucketAt <= lastBucket && $0.bucketAt <= now }
         }
-        let gridBuckets = Self.buildBuckets(from: windowStart, to: lastBucket, step: spec.bucketMilliseconds)
+        let finerPrices = (AssetPriceHistory.Granularity.hourly.rawValue..<spec.granularity).flatMap { granularity in
+            AssetPriceHistoryDAO.shared
+                .pricesSince(assetIDs: priceQueryAssetIDs, granularity: granularity, fromBucket: windowStart)
+        }
+        let grid = Self.buildBuckets(from: windowStart, to: lastBucket, step: spec.bucketMilliseconds)
+        // Price sync fetches exactly these buckets, so PnL never depends on prices left over from earlier syncs.
+        let gridBuckets = spec.pruneWindow ? grid : Self.sampledIndices(count: grid.count, limit: spec.maxBuckets).map { grid[$0] }
         if spec.pruneWindow {
             if prices.isEmpty && !trackedAssetIDs.isEmpty {
                 let syncedIDs = Set(
@@ -756,9 +762,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                     .map { ($0.assetID, $0) },
                 uniquingKeysWith: { _, latest in latest }
             )
-            let requiredBuckets = Set(
-                Self.sampledIndices(count: gridBuckets.count, limit: spec.maxBuckets).map { gridBuckets[$0] }
-            )
+            let requiredBuckets = Set(gridBuckets)
             let positiveBucketsByAssetID: [String: Set<Int64>] = prices.reduce(into: [:]) { result, row in
                 guard let price = Decimal(string: row.priceUSD, locale: .enUSPOSIX), price > 0 else {
                     return
@@ -782,18 +786,15 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
         }
         
         let fullTimestamps = gridBuckets.filter { $0 < now } + [now]
-        let series = WalletBalanceCalculator.computeValueAndPnLSeries(
+        return WalletBalanceCalculator.computeValueAndPnLSeries(
             assets: assets,
             storedPricesByAsset: Dictionary(grouping: prices, by: \.assetID),
+            finerPricesByAsset: Dictionary(grouping: finerPrices, by: \.assetID),
             timestamps: fullTimestamps,
             endTime: now,
             trackedAssetIDs: Set(trackedAssetIDs),
             hasLeadIn: spec.pruneWindow,
         )
-        if spec.pruneWindow {
-            return series
-        }
-        return WalletBalanceCalculator.resampleSeries(series, maxHistoricalBuckets: spec.maxBuckets)
     }
     
     private func trackedPeakValueUSD(asset: AssetBalanceSeries, windowStart: Int64) -> Decimal? {

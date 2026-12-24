@@ -61,6 +61,10 @@ final class NshWalletHost {
         }
     }
 
+    private static func shortened(_ address: String) -> String {
+        address.prefix(6) + "…" + address.suffix(4)
+    }
+
     fileprivate static func signatureParts(_ signature: String) -> [String: Any]? {
         let hex = signature.dropFirst(2)
         guard hex.count == 130, let v = Int(hex.suffix(2), radix: 16) else { return nil }
@@ -78,12 +82,14 @@ final class NshWalletHost {
         var approvals: [EVMTypedData] = []
         var types = Set<String>()
         var network: String?
+        var subtitle = "Hyperliquid · " + Self.shortened(address.destination)
         for item in items {
             guard let domain = item["domain"] as? [String: Any],
                   domain["name"] as? String == "HyperliquidSignTransaction",
                   domain["chainId"] as? Int == 421614,
                   let type = item["primaryType"] as? String,
-                  ["HyperliquidTransaction:ApproveAgent", "HyperliquidTransaction:ApproveBuilderFee"].contains(type),
+                  ["HyperliquidTransaction:ApproveAgent", "HyperliquidTransaction:ApproveBuilderFee"].contains(type)
+                    || (type == "HyperliquidTransaction:SendAsset" && items.count == 1),
                   types.insert(type).inserted,
                   let message = item["message"] as? [String: Any],
                   let chain = message["hyperliquidChain"] as? String, ["Mainnet", "Testnet"].contains(chain),
@@ -92,10 +98,18 @@ final class NshWalletHost {
                   let typed = try? EVMTypedData(json: json, chainID: 421614) else {
                 return reply.reject("INVALID_REQUEST")
             }
+            if type == "HyperliquidTransaction:SendAsset" {
+                // The amount and the receiver as signed.
+                guard let amount = message["amount"] as? String, let receiver = message["destination"] as? String,
+                      let token = (message["token"] as? String)?.split(separator: ":").first else {
+                    return reply.reject("INVALID_REQUEST")
+                }
+                subtitle = "\(amount) \(token) → \(Self.shortened(receiver))"
+            }
             network = chain
             approvals.append(typed)
         }
-        let intent = NshApprovalIntent(wallet: wallet, address: address, approvals: approvals, reply: reply) { [weak self, reference] in
+        let intent = NshApprovalIntent(wallet: wallet, address: address, subtitle: subtitle, approvals: approvals, reply: reply) { [weak self, reference] in
             guard let self else { return false }
             // The app is still inactive right after Face ID, so only reject when it is in the background.
             return self.reference == reference && self.userID == myUserId &&
@@ -185,14 +199,14 @@ private final class NshApprovalIntent: @MainActor AuthenticationIntent {
     private var reply: NshHostReply?
     private let current: @MainActor () -> Bool
 
-    init(wallet: Web3Wallet, address: Web3Address, approvals: [EVMTypedData], reply: NshHostReply,
+    init(wallet: Web3Wallet, address: Web3Address, subtitle: String, approvals: [EVMTypedData], reply: NshHostReply,
          current: @escaping @MainActor () -> Bool) {
         self.wallet = wallet
         self.address = address
         self.approvals = approvals
         self.reply = reply
         self.current = current
-        intentSubtitle = "Hyperliquid · " + address.destination.prefix(6) + "…" + address.destination.suffix(4)
+        intentSubtitle = subtitle
     }
 
     func authenticationViewController(_ controller: AuthenticationViewController, didInput pin: String,

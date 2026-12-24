@@ -42,7 +42,7 @@ extension CommonWalletOverviewActionHandler: WalletActionHandler {
     var perpsAction: UIAction? {
         guard NshViewController.isAvailable, case .always = availability,
               !supportedChainIDs.isDisjoint(with: NshWalletHost.evmChainIDs) else { return nil }
-        return UIAction(title: R.string.localizable.perp(), image: R.image.token_action_perp()) { [weak self] _ in
+        return UIAction(title: R.string.localizable.perpetual(), image: R.image.token_action_perp()) { [weak self] _ in
             guard let self else { return }
             self.withAccountRecoveryChecked { [weak self] in
                 guard let self else { return }

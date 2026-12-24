@@ -714,15 +714,16 @@ final class WalletPnLBarChartView: UIView {
         let plotMaxY = plotMinY + plotHeight
         let zeroY = plotMinY + CGFloat(axis.zeroFractionFromTop) * plotHeight
         
-        let span = axis.maxValue - axis.minValue
+        // One denominator for every tick, so bar heights stay proportional. Ticks are ratios: 1.00 means 100%.
+        let fiatCostBasis = ((points.last?.cumulativeCostBasisUSD ?? 0) as NSDecimalNumber).doubleValue * fiatRate
+        let ratioScale = fiatCostBasis > 0 ? 1 / fiatCostBasis : 0
+        let span = (axis.maxValue - axis.minValue) * ratioScale
         let fractionDigits: Int = if span >= 200 {
             0
-        } else if span >= 0.05 {
-            2
-        } else if span >= 0.005 {
-            3
+        } else if span > 0 {
+            min(max(1 - Int(floor(log10(span))), 2), 6)
         } else {
-            4
+            2
         }
         let posixLocale = Locale(identifier: "en_US_POSIX")
         let zeroText = fractionDigits == 0 ? "0" : "0." + String(repeating: "0", count: fractionDigits)
@@ -763,6 +764,10 @@ final class WalletPnLBarChartView: UIView {
                 : sign + String(format: "%.\(fractionDigits)f", locale: posixLocale, rounded)
         }
         
+        func ratioTick(_ value: Double) -> String {
+            formatTick(value * ratioScale)
+        }
+        
         struct TickItem {
             
             let y: CGFloat
@@ -793,7 +798,7 @@ final class WalletPnLBarChartView: UIView {
             ticks.append(
                 TickItem(
                     y: plotMinY,
-                    text: formatTick(axis.maxValue),
+                    text: ratioTick(axis.maxValue),
                     isZero: false,
                     labelY: topLabelY,
                     showsLabel: showsTopLabel,
@@ -806,7 +811,7 @@ final class WalletPnLBarChartView: UIView {
                 ticks.append(
                     TickItem(
                         y: midY,
-                        text: formatTick(axis.maxValue / 2),
+                        text: ratioTick(axis.maxValue / 2),
                         isZero: false,
                         labelY: midLabelY,
                         showsLabel: true,
@@ -828,7 +833,7 @@ final class WalletPnLBarChartView: UIView {
             ticks.append(
                 TickItem(
                     y: plotMaxY,
-                    text: formatTick(axis.minValue),
+                    text: ratioTick(axis.minValue),
                     isZero: false,
                     labelY: bottomLabelY,
                     showsLabel: showsBottomLabel,
@@ -841,7 +846,7 @@ final class WalletPnLBarChartView: UIView {
                 ticks.append(
                     TickItem(
                         y: midY,
-                        text: formatTick(axis.minValue / 2),
+                        text: ratioTick(axis.minValue / 2),
                         isZero: false,
                         labelY: midLabelY,
                         showsLabel: true,
@@ -1148,6 +1153,13 @@ final class WalletBalanceChangeView: UIView {
         }
     }
     
+    private static func percentageText(_ percentage: Decimal, change: Decimal) -> String? {
+        guard let text = NumberFormatter.percentage.string(decimal: abs(percentage) / 100) else {
+            return nil
+        }
+        return change < 0 && percentage < 0 ? "-" + text : text
+    }
+    
     static func applyPillStyle(
         to label: InsetLabel,
         amountUSD: Decimal,
@@ -1164,7 +1176,7 @@ final class WalletBalanceChangeView: UIView {
         )
         let text: String
         if let percentage,
-           let percentText = NumberFormatter.percentage.string(decimal: abs(percentage) / 100)
+           let percentText = percentageText(percentage, change: displayChange)
         {
             text = "\(formattedFiat) (\(percentText))"
         } else {
@@ -1215,7 +1227,7 @@ final class WalletBalanceChangeView: UIView {
             pillMarketColor = marketColor
             updatePillColors()
             changeAmountLabel?.setText(formattedFiat, animated: animated)
-            if let percentText = NumberFormatter.percentage.string(decimal: abs(change.percentage) / 100) {
+            if let percentText = Self.percentageText(change.percentage, change: displayChange) {
                 percentagePrefixLabel?.isHidden = false
                 changePercentageLabel?.isHidden = false
                 percentageSuffixLabel?.isHidden = false

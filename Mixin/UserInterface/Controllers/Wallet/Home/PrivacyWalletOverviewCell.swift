@@ -773,6 +773,19 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         }
     }
     
+    private func periodTitle(for range: BalanceHistoryRange) -> String {
+        switch range {
+        case .week:
+            R.string.localizable.last_1w()
+        case .month:
+            R.string.localizable.last_1m()
+        case .year:
+            R.string.localizable.last_1y()
+        case .day, .all:
+            rangeTitle(for: range)
+        }
+    }
+    
     private func updateRangeButtons(selectedRange: BalanceHistoryRange) {
         if lastRenderedRange == selectedRange {
             return
@@ -926,7 +939,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         if currentState.isExpanded && currentState.chartMode == .pnl {
             balanceChangeView?.update(
                 change: pnlPoints.last?.cumulativeChange,
-                periodTitle: rangeTitle(for: currentState.selectedRange),
+                periodTitle: periodTitle(for: currentState.selectedRange),
                 showsTodayInfo: false,
                 reserveSpaceWhenEmpty: true,
                 animated: animated,

@@ -1,0 +1,8 @@
+"CFBundleDisplayName" = "Mixin";
+"NSContactsUsageDescription" = "Mixin synchronise votre carnet d’adresses avec les serveurs Mixin pour vous aider à entrer en contact avec d’autres utilisateurs de Mixin.";
+"NSCameraUsageDescription" = "Mixin utilise l’appareil photo pour définir votre photo de profil et envoyer des photos à vos contacts dans les discussions.";
+"NSPhotoLibraryAddUsageDescription" = "Mixin enregistre les images de discussion, vidéos, codes QR et images d’inscription dans votre photothèque uniquement lorsque vous le demandez.";
+"NSMicrophoneUsageDescription" = "Mixin utilise votre microphone pour enregistrer des messages vocaux à partager avec vos contacts.";
+"NSFaceIDUsageDescription" = "Mixin utilise Face ID pour autoriser les paiements.";
+"NSLocationWhenInUseUsageDescription" = "Activez le service de localisation pour envoyer votre position actuelle ou des lieux à proximité dans une conversation.";
+"NSLocalNetworkUsageDescription" = "Mixin utilise le réseau local pour transférer ou restaurer votre historique de discussion.";

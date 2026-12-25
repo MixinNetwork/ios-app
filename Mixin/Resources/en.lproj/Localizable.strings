@@ -2051,7 +2051,7 @@
 "use_another_address" = "Use Another Address";
 "use_biometry" = "Use %@";
 "use_system_text_size" = "Use System Text Size";
-"user_delete_hint" = "This user has deleted his own account.";
+"user_delete_hint" = "This user has deleted their account.";
 "user_is_reported" = "User has been reported";
 "user_not_found" = "User not found";
 "username_description" = "This is the name your friends will see when you chat or send them tokens";

@@ -2944,6 +2944,9 @@
 		94227D6D2BEF242200430CAE /* SearchCollectibleView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = SearchCollectibleView.xib; sourceTree = "<group>"; };
 		9423B6B22A6932D50092DE65 /* AccountDeactivatedHintView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = AccountDeactivatedHintView.xib; sourceTree = "<group>"; };
 		9424C64A259246B600FFDAE0 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		9424EB3830DBCB4C000F8AA7 /* fr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = fr; path = fr.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		9424EB3930DBCB4C000F8AA7 /* fr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = fr; path = fr.lproj/Localizable.strings; sourceTree = "<group>"; };
+		9424EB3A30DBCB4D000F8AA7 /* fr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = fr; path = fr.lproj/Localizable.strings; sourceTree = "<group>"; };
 		9424F6072FD1831E00D43106 /* WalletOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletOverview.swift; sourceTree = "<group>"; };
 		9424F62A2FD1AD3000D43106 /* AdvertisementBannerCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvertisementBannerCell.swift; sourceTree = "<group>"; };
 		9424F62B2FD1AD3000D43106 /* AdvertisementBannerCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = AdvertisementBannerCell.xib; sourceTree = "<group>"; };
@@ -7504,6 +7507,7 @@
 				"zh-Hant",
 				es,
 				ko,
+				fr,
 			);
 			mainGroup = 277FF6F61F909A1200DBB2EB;
 			packageReferences = (
@@ -9703,6 +9707,7 @@
 				7CFD7472288FC88A00D7A0EE /* zh-Hant */,
 				7C0CC2D629B81649003F411F /* es */,
 				9410C99A301099010062E8F3 /* ko */,
+				9424EB3930DBCB4C000F8AA7 /* fr */,
 			);
 			name = Localizable.strings;
 			sourceTree = "<group>";
@@ -9717,6 +9722,7 @@
 				7CFD7471288FC88900D7A0EE /* zh-Hant */,
 				7C0CC2D529B81649003F411F /* es */,
 				9410C999301099010062E8F3 /* ko */,
+				9424EB3830DBCB4C000F8AA7 /* fr */,
 			);
 			name = InfoPlist.strings;
 			sourceTree = "<group>";
@@ -9739,6 +9745,7 @@
 				7CFD7473288FC88A00D7A0EE /* zh-Hant */,
 				7C0CC2D729B81649003F411F /* es */,
 				9410C99B301099010062E8F3 /* ko */,
+				9424EB3A30DBCB4D000F8AA7 /* fr */,
 			);
 			name = Localizable.strings;
 			sourceTree = "<group>";

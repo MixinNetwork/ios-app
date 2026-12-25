@@ -814,7 +814,7 @@ final class PrivacyWalletViewController: WalletViewController {
             )
             let updateLayout = {
                 self.collectionView.performBatchUpdates(nil)
-                cell.contentView.layoutIfNeeded()
+                cell.layoutIfNeeded()
             }
             if animated {
                 UIView.animate(withDuration: 0.25, animations: updateLayout)
@@ -1092,7 +1092,7 @@ extension PrivacyWalletViewController: PrivacyWalletOverviewCell.Delegate {
                     animations: {
                         overviewCell.applyExpandedLayout(isExpanded: false)
                         self.collectionView.performBatchUpdates(nil)
-                        overviewCell.contentView.layoutIfNeeded()
+                        overviewCell.layoutIfNeeded()
                     },
                     completion: { _ in
                         overviewCell.finishExpandedTransition(isExpanded: self.balanceChartState.isExpanded)
@@ -1142,7 +1142,7 @@ extension PrivacyWalletViewController: PrivacyWalletOverviewCell.Delegate {
                         animations: {
                             overviewCell.applyExpandedLayout(isExpanded: true)
                             self.collectionView.performBatchUpdates(nil)
-                            overviewCell.contentView.layoutIfNeeded()
+                            overviewCell.layoutIfNeeded()
                         },
                         completion: { _ in
                             overviewCell.finishExpandedTransition(isExpanded: self.balanceChartState.isExpanded)

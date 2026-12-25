@@ -134,6 +134,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = R.color.text_secondary()
         titleLabel.setContentHuggingPriority(.required, for: .vertical)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         
         let valueLabel = RollingNumberLabel()
         valueLabel.textColor = R.color.text()!
@@ -150,6 +151,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         currencyLabel.setContentHuggingPriority(.required, for: .horizontal)
         currencyLabel.setContentHuggingPriority(.required, for: .vertical)
         currencyLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        currencyLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         
         let valueRowView = UIView()
         valueRowView.backgroundColor = .clear
@@ -181,7 +183,15 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         leftHeaderStack.axis = .vertical
         leftHeaderStack.alignment = .leading
         leftHeaderStack.spacing = 6
-        leftHeaderStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        
+        let leftHeaderContainer = UIView()
+        leftHeaderContainer.backgroundColor = .clear
+        leftHeaderContainer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        leftHeaderContainer.addSubview(leftHeaderStack)
+        leftHeaderStack.snp.makeConstraints { make in
+            make.top.leading.trailing.equalToSuperview()
+            make.bottom.lessThanOrEqualToSuperview()
+        }
         
         let sparklineView = WalletBalanceSparklineView()
         let modeToggleView = WalletBalanceChartModeToggleView()
@@ -212,9 +222,9 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             make.top.greaterThanOrEqualToSuperview()
         }
         
-        let headerRowStack = UIStackView(arrangedSubviews: [leftHeaderStack, rightAccessoryView])
+        let headerRowStack = UIStackView(arrangedSubviews: [leftHeaderContainer, rightAccessoryView])
         headerRowStack.axis = .horizontal
-        headerRowStack.alignment = .bottom
+        headerRowStack.alignment = .fill
         headerRowStack.spacing = 12
         
         let headerTapView = UIView()
@@ -230,6 +240,9 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         contentView.addSubview(headerTapView)
         headerTapView.snp.makeConstraints { make in
             make.top.leading.trailing.equalToSuperview().inset(20)
+            // Keep the header tightly wrapped below every child's vertical compression resistance (750+)
+            // but above the clip view and action stack bottom so intermediate collapse layouts never stretch it.
+            make.height.equalTo(0).priority(UILayoutPriority.defaultHigh - 1)
         }
         
         let lineChartView = WalletBalanceLineChartView()
@@ -368,13 +381,13 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
             expandedTopConstraint = make.top.equalTo(headerTapView.snp.bottom).offset(0).constraint.layoutConstraints.first
             make.leading.trailing.equalToSuperview().inset(20)
             make.height.greaterThanOrEqualTo(0).priority(.almostRequired)
-            // Lower than every view's vertical hugging (defaultLow = 250), so while the cell shrinks
+            // Lower than header/action compact-height (749) and action bottom (748), so while the cell shrinks
             // during collapse the clip view absorbs intermediate slack instead of stretching header or actions,
             // while still beating fittingSizeLevel (50) during collapsed self-sizing.
             collapsedHeightConstraint = make.height.equalTo(0).priority(UILayoutPriority(200)).constraint.layoutConstraints.first
-            // Below the action stack's bottom, so while the cell is still short during expand the clip view
+            // Below the action stack's bottom (748), so while the cell is still short during expand the clip view
             // shrinks and reveals the chart progressively instead of squeezing the header or pushing actions out.
-            expandedBottomConstraint = make.bottom.equalTo(expandedContentStack.snp.bottom).priority(UILayoutPriority.defaultHigh - 2).constraint.layoutConstraints.first
+            expandedBottomConstraint = make.bottom.equalTo(expandedContentStack.snp.bottom).priority(UILayoutPriority.defaultHigh - 3).constraint.layoutConstraints.first
         }
         expandedBottomConstraint?.isActive = false
         
@@ -393,9 +406,10 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         actionStackView.snp.makeConstraints { make in
             actionTopConstraint = make.top.equalTo(expandedClipView.snp.bottom).offset(20).constraint.layoutConstraints.first
             make.leading.trailing.equalToSuperview()
-            // Below the header labels' compression resistance, so when the expanded content is laid out
-            // before the cell grows, the overflow is clipped at the bottom instead of squeezing the header.
-            make.bottom.equalToSuperview().inset(20).priority(UILayoutPriority.defaultHigh - 1)
+            make.height.equalTo(0).priority(UILayoutPriority.defaultHigh - 1)
+            // Below header/action compact-height (749) and compression resistance (750+), so when the expanded
+            // content is laid out before the cell grows, overflow is clipped instead of squeezing header/actions.
+            make.bottom.equalToSuperview().inset(20).priority(UILayoutPriority.defaultHigh - 2)
         }
         
         self.headerTapView = headerTapView

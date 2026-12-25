@@ -280,7 +280,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                 valuePoints: [],
                 pnlPoints: [],
                 leadInValueUSD: nil,
-                incompletePriceTimestamps: [],
+                missingPricesByTimestamp: [:],
             )
             d1Series = series
         }
@@ -811,7 +811,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
             valuePoints: [],
             pnlPoints: [],
             leadInValueUSD: nil,
-            incompletePriceTimestamps: [],
+            missingPricesByTimestamp: [:],
         )
         let spec = spec(for: range)
         let now = Int64(floor(Date().timeIntervalSince1970 * Double(MSEC_PER_SEC)))

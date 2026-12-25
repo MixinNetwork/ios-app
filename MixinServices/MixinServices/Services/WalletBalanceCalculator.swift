@@ -170,21 +170,36 @@ public struct BalancePnLPoint: Equatable {
 
 public struct BalanceHistorySeries: Equatable {
     
+    public struct MissingPriceSummary: Equatable {
+        
+        public let missingAtTimestampUSD: Decimal
+        public let excludedEndValueUSD: Decimal
+        
+        public init(
+            missingAtTimestampUSD: Decimal,
+            excludedEndValueUSD: Decimal,
+        ) {
+            self.missingAtTimestampUSD = missingAtTimestampUSD
+            self.excludedEndValueUSD = excludedEndValueUSD
+        }
+        
+    }
+    
     public let valuePoints: [BalanceHistoryPoint]
     public let pnlPoints: [BalancePnLPoint]
     public let leadInValueUSD: Decimal?
-    public let incompletePriceTimestamps: Set<Int64>
+    public let missingPricesByTimestamp: [Int64: MissingPriceSummary]
     
     public init(
         valuePoints: [BalanceHistoryPoint],
         pnlPoints: [BalancePnLPoint],
         leadInValueUSD: Decimal?,
-        incompletePriceTimestamps: Set<Int64>,
+        missingPricesByTimestamp: [Int64: MissingPriceSummary],
     ) {
         self.valuePoints = valuePoints
         self.pnlPoints = pnlPoints
         self.leadInValueUSD = leadInValueUSD
-        self.incompletePriceTimestamps = incompletePriceTimestamps
+        self.missingPricesByTimestamp = missingPricesByTimestamp
     }
     
 }
@@ -369,11 +384,6 @@ public enum WalletBalanceCalculator {
             Int64(localDayStart.timeIntervalSince1970 * Double(MSEC_PER_SEC)),
             bucketMilliseconds: hourMilliseconds,
         )
-        guard !series.incompletePriceTimestamps.contains(startBucket),
-              !series.incompletePriceTimestamps.contains(end.timestampMilliseconds)
-        else {
-            return nil
-        }
         let startValue: Decimal?
         // Local midnight in fractional-hour time zones can fall in the bucket just before the 1D window.
         if startBucket == first.timestampMilliseconds - hourMilliseconds {
@@ -381,11 +391,22 @@ public enum WalletBalanceCalculator {
         } else {
             startValue = valuePoints.first(where: { $0.timestampMilliseconds == startBucket })?.valueUSD
         }
-        guard let start = startValue else {
+        guard let start = startValue, start > 0 else {
             return nil
         }
+        var adjustedEnd = end.valueUSD
+        if let missing = series.missingPricesByTimestamp[startBucket] {
+            let denominator = max(end.valueUSD, start + missing.missingAtTimestampUSD)
+            let missingImpact = max(missing.missingAtTimestampUSD, missing.excludedEndValueUSD)
+            // Hide Today's PnL only when unpriced midnight holdings represent >= 5% of portfolio value;
+            // otherwise exclude those unquoted long-tail assets from the today delta.
+            guard denominator > 0, missingImpact * 20 < denominator else {
+                return nil
+            }
+            adjustedEnd = max(end.valueUSD - missing.excludedEndValueUSD, 0)
+        }
         return balanceChangeWithPercentage(
-            change: end.valueUSD - start,
+            change: adjustedEnd - start,
             openingValue: start,
         )
     }
@@ -583,7 +604,7 @@ public enum WalletBalanceCalculator {
             valuePoints: [],
             pnlPoints: [],
             leadInValueUSD: nil,
-            incompletePriceTimestamps: [],
+            missingPricesByTimestamp: [:],
         )
         guard !assets.isEmpty, timestamps.count >= 2 else {
             return empty
@@ -598,7 +619,7 @@ public enum WalletBalanceCalculator {
         var values = Array(repeating: Decimal.zero, count: timestamps.count)
         var intervalNetInflows = Array(repeating: Decimal.zero, count: timestamps.count)
         var intervalPnLs = Array(repeating: Decimal.zero, count: timestamps.count)
-        var incompletePriceTimestamps: Set<Int64> = []
+        var missingPricesByTimestamp: [Int64: BalanceHistorySeries.MissingPriceSummary] = [:]
         
         for asset in assets {
             let history = sortedValidPrices(storedPricesByAsset[asset.assetID] ?? [])
@@ -608,6 +629,11 @@ public enum WalletBalanceCalculator {
             }
             
             let isTracked = trackedAssetIDs.contains(asset.assetID)
+            let liveEndValueUSD: Decimal = if let livePrice {
+                max(asset.liveAmount, 0) * livePrice
+            } else {
+                0
+            }
             let deltas = asset.sortedDeltas
             let finerHistory = deltas.isEmpty ? [] : sortedValidPrices(finerPricesByAsset[asset.assetID] ?? [])
             var deltaIndex = 0
@@ -635,8 +661,12 @@ public enum WalletBalanceCalculator {
                     }
                     priceAtTime = priceIndex > 0 ? history[priceIndex - 1].priceUSD : nil
                 }
-                if isTracked, amountAtTime > 0, priceAtTime == nil {
-                    incompletePriceTimestamps.insert(time)
+                if isTracked, amountAtTime > 0, priceAtTime == nil, let livePrice {
+                    let existing = missingPricesByTimestamp[time]
+                    missingPricesByTimestamp[time] = BalanceHistorySeries.MissingPriceSummary(
+                        missingAtTimestampUSD: (existing?.missingAtTimestampUSD ?? 0) + amountAtTime * livePrice,
+                        excludedEndValueUSD: (existing?.excludedEndValueUSD ?? 0) + liveEndValueUSD,
+                    )
                 }
                 
                 let currentValue: Decimal = if let currentPrice = priceAtTime, amountAtTime > 0 {
@@ -728,7 +758,7 @@ public enum WalletBalanceCalculator {
                 valuePoints: valuePoints,
                 pnlPoints: pnlPoints,
                 leadInValueUSD: leadInValueUSD,
-                incompletePriceTimestamps: incompletePriceTimestamps,
+                missingPricesByTimestamp: missingPricesByTimestamp,
             )
         }
         
@@ -776,7 +806,7 @@ public enum WalletBalanceCalculator {
             valuePoints: valuePoints,
             pnlPoints: pnlPoints,
             leadInValueUSD: nil,
-            incompletePriceTimestamps: incompletePriceTimestamps,
+            missingPricesByTimestamp: missingPricesByTimestamp,
         )
     }
     

@@ -2097,7 +2097,6 @@
 "wallet" = "ウォレット";
 "wallet_already_added" = "このウォレットはすでに追加されています";
 "wallet_already_imported" = "このウォレットはすでにインポートされています";
-"wallet_balance_1y" = "1Y";
 "wallet_balance_no_data" = "残高履歴がありません";
 "wallet_buy_option_apple_pay_or_card" = "Apple Pay またはカード";
 "wallet_buy_option_apple_pay_or_card_desc" = "Apple Pay、クレジット カード、またはデビット カードを使用して仮想通貨をすぐに購入できます。";

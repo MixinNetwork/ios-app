@@ -9,6 +9,7 @@ final class TransferPreviewViewController: WalletIdentifyingAuthenticationPrevie
     }
     
     var navigationStackManipulationOnFinished: NavigationStackManipulation? = .automatically
+    var linkPayment: LinkPayment?
     
     private let operation: TransferPaymentOperation
     private let amountDisplay: AmountIntent
@@ -168,6 +169,7 @@ final class TransferPreviewViewController: WalletIdentifyingAuthenticationPrevie
                 try await operation.start(pin: pin)
                 UIDevice.current.playPaymentSuccess()
                 await MainActor.run {
+                    linkPayment?.isPaid = true
                     canDismissInteractively = true
                     tableHeaderView.setIcon(progress: .success)
                     if let context = inscriptionContext {
@@ -271,6 +273,11 @@ final class TransferPreviewViewController: WalletIdentifyingAuthenticationPrevie
             return
         }
         var viewControllers = navigation.viewControllers
+        if viewControllers.first is NshViewController {
+            // Paid from a link opened by the module: go back to it instead of the recipient's conversation.
+            navigation.popToRootViewController(animated: false)
+            return
+        }
         switch manipulation {
         case .popToWebViewController:
             let webIndex = viewControllers.lastIndex { viewController in

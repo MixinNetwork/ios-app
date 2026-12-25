@@ -1035,6 +1035,9 @@
 		944B5A822CFCB947000BB893 /* NavigationTitleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944B5A812CFCB940000BB893 /* NavigationTitleView.swift */; };
 		944BC2D32C7C71B4008700A8 /* OutlineSegmentedControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944BC2D22C7C71B4008700A8 /* OutlineSegmentedControl.swift */; };
 		944BC2D82C7DAFEA008700A8 /* MarketDashboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944BC2D72C7DAFEA008700A8 /* MarketDashboardViewController.swift */; };
+		B20400000000000000000000 /* NshViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20400000000000000000001 /* NshViewController.swift */; };
+		B20400000000000000000002 /* NshWalletHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20400000000000000000003 /* NshWalletHost.swift */; };
+		B20400000000000000000004 /* NshImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20400000000000000000005 /* NshImage.swift */; };
 		944BC2E02C7DB9E9008700A8 /* MarketIndicatorCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 944BC2DF2C7DB9E9008700A8 /* MarketIndicatorCell.xib */; };
 		944BC2E12C7DB9E9008700A8 /* MarketIndicatorCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944BC2DE2C7DB9E9008700A8 /* MarketIndicatorCell.swift */; };
 		944BC2ED2C7E17BA008700A8 /* FavorableMarketCell.xib in Resources */ = {isa = PBXBuildFile; fileRef = 944BC2EC2C7E17BA008700A8 /* FavorableMarketCell.xib */; };
@@ -1717,6 +1720,7 @@
 		94E9C0CD2BC6CF7A00D6157C /* Web3Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E9C0CC2BC6CF7A00D6157C /* Web3Worker.swift */; };
 		94EB73C52FCED28B003F9269 /* WalletViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94EB73C42FCED285003F9269 /* WalletViewController.swift */; };
 		94EC81FC2BC5A61F00770DCE /* mixin-min.js in Resources */ = {isa = PBXBuildFile; fileRef = 94EC81FB2BC5A61F00770DCE /* mixin-min.js */; };
+		B20400000000000000000007 /* nsh-perps in Resources */ = {isa = PBXBuildFile; fileRef = B20400000000000000000008 /* nsh-perps */; };
 		94EC9B7E2F2B8E5F00B3CD82 /* PhotoLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94EC9B7D2F2B8E5B00B3CD82 /* PhotoLibrary.swift */; };
 		94EC9BB32F2B9EBF00B3CD82 /* StickerAddView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94EC9BB22F2B9EBF00B3CD82 /* StickerAddView.xib */; };
 		94EC9C512F2BBD2500B3CD82 /* QRCodeScannerView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94EC9C502F2BBD2500B3CD82 /* QRCodeScannerView.xib */; };
@@ -3133,6 +3137,9 @@
 		944B5A812CFCB940000BB893 /* NavigationTitleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationTitleView.swift; sourceTree = "<group>"; };
 		944BC2D22C7C71B4008700A8 /* OutlineSegmentedControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutlineSegmentedControl.swift; sourceTree = "<group>"; };
 		944BC2D72C7DAFEA008700A8 /* MarketDashboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketDashboardViewController.swift; sourceTree = "<group>"; };
+		B20400000000000000000001 /* NshViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NshViewController.swift; sourceTree = "<group>"; };
+		B20400000000000000000003 /* NshWalletHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NshWalletHost.swift; sourceTree = "<group>"; };
+		B20400000000000000000005 /* NshImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NshImage.swift; sourceTree = "<group>"; };
 		944BC2DE2C7DB9E9008700A8 /* MarketIndicatorCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketIndicatorCell.swift; sourceTree = "<group>"; };
 		944BC2DF2C7DB9E9008700A8 /* MarketIndicatorCell.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = MarketIndicatorCell.xib; sourceTree = "<group>"; };
 		944BC2EB2C7E17BA008700A8 /* FavorableMarketCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavorableMarketCell.swift; sourceTree = "<group>"; };
@@ -3828,6 +3835,7 @@
 		94E9C0CC2BC6CF7A00D6157C /* Web3Worker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Web3Worker.swift; sourceTree = "<group>"; };
 		94EB73C42FCED285003F9269 /* WalletViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletViewController.swift; sourceTree = "<group>"; };
 		94EC81FB2BC5A61F00770DCE /* mixin-min.js */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.javascript; path = "mixin-min.js"; sourceTree = "<group>"; };
+		B20400000000000000000008 /* nsh-perps */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "nsh-perps"; sourceTree = "<group>"; };
 		94EC9B7D2F2B8E5B00B3CD82 /* PhotoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibrary.swift; sourceTree = "<group>"; };
 		94EC9BB22F2B9EBF00B3CD82 /* StickerAddView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = StickerAddView.xib; sourceTree = "<group>"; };
 		94EC9C502F2BBD2500B3CD82 /* QRCodeScannerView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = QRCodeScannerView.xib; sourceTree = "<group>"; };
@@ -5322,6 +5330,9 @@
 				942816A2301B8EB3009C8CA1 /* WatchlistRecommendationFooterView.xib */,
 				942816A1301B8EB3009C8CA1 /* WatchlistRecommendationFooterView.swift */,
 				944BC2D72C7DAFEA008700A8 /* MarketDashboardViewController.swift */,
+				B20400000000000000000001 /* NshViewController.swift */,
+				B20400000000000000000003 /* NshWalletHost.swift */,
+				B20400000000000000000005 /* NshImage.swift */,
 				942816D4301BA29F009C8CA1 /* MarketDisplaySettingCell.xib */,
 				942816D3301BA29F009C8CA1 /* MarketDisplaySettingCell.swift */,
 				942816CB301BA13C009C8CA1 /* MarketDisplaySettingsViewController.swift */,
@@ -6589,6 +6600,7 @@
 				946BBCF330248B710080D43D /* favorite_medium.png */,
 				949A3685261D9C5C004251B2 /* post.css */,
 				94EC81FB2BC5A61F00770DCE /* mixin-min.js */,
+				B20400000000000000000008 /* nsh-perps */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -7308,6 +7320,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 277FF7131F909A1200DBB2EB /* Build configuration list for PBXNativeTarget "Mixin" */;
 			buildPhases = (
+				B20400000000000000000006 /* Prepare NativeShell */,
 				277FF6FB1F909A1200DBB2EB /* Sources */,
 				277FF6FC1F909A1200DBB2EB /* Frameworks */,
 				277FF6FD1F909A1200DBB2EB /* Resources */,
@@ -7831,6 +7844,7 @@
 				940FC5222F5031D7000C4260 /* PerpetualMarketPriceCell.xib in Resources */,
 				7C2DEFF32824FF0600758208 /* ic_time_animation@3x.gif in Resources */,
 				94EC81FC2BC5A61F00770DCE /* mixin-min.js in Resources */,
+				B20400000000000000000007 /* nsh-perps in Resources */,
 				94DC18A92D018D46006501B3 /* LoginLoadingView.xib in Resources */,
 				9451E1F42E6B6AC300A5CA45 /* ReceiveMoneyView.xib in Resources */,
 				E0BC7BB7238FADE000E3EF2C /* MyFavoriteAppProfileMenuItemView.xib in Resources */,
@@ -8013,6 +8027,17 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		B20400000000000000000006 /* Prepare NativeShell */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/ci_scripts/prepare_nsh.sh",);
+			name = "Prepare NativeShell";
+			outputPaths = ("$(DERIVED_FILE_DIR)/nsh/NativeShell.framework", "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/NativeShell.framework",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SCRIPT_INPUT_FILE_0\"";
+		};
 		DF21616C24ECD0FE0087D7B0 /* Check Bundle */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -8813,6 +8838,9 @@
 				7C359DD026A6C173001D3AE4 /* StickerStoreBannerView.swift in Sources */,
 				7B015F51241FA4EC0004A563 /* SearchResultAnnotationView.swift in Sources */,
 				944BC2D82C7DAFEA008700A8 /* MarketDashboardViewController.swift in Sources */,
+				B20400000000000000000000 /* NshViewController.swift in Sources */,
+				B20400000000000000000002 /* NshWalletHost.swift in Sources */,
+				B20400000000000000000004 /* NshImage.swift in Sources */,
 				948AB7722DE5DC40005E76A0 /* MembershipOrderStatusCell.swift in Sources */,
 				E090B9EB23B0BF940012C7E9 /* MessageDAO+Gallery.swift in Sources */,
 				946CB9DC2E9F73320099FFCB /* UserNavigationTitleView.swift in Sources */,
@@ -9866,6 +9894,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
+				FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/nsh",);
 				PRODUCT_BUNDLE_IDENTIFIER = one.mixin.messenger;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE = "";
@@ -9902,6 +9931,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
+				FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/nsh",);
 				PRODUCT_BUNDLE_IDENTIFIER = one.mixin.messenger;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";

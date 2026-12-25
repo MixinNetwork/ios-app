@@ -248,9 +248,16 @@ extension AppDelegate {
            gallery.currentItemViewController is GalleryVideoItemViewController
         {
             return .all
-        } else {
-            return .portrait
         }
+        var controller = window?.rootViewController
+        while let current = controller {
+            if let navigationController = current as? HomeNavigationController,
+               navigationController.viewControllers.first is NshViewController {
+                return .allButUpsideDown
+            }
+            controller = current.presentedViewController
+        }
+        return .portrait
     }
     
 }

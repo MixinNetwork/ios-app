@@ -6,6 +6,7 @@ final class TransferInputAmountViewController: TokenConsumingInputAmountViewCont
     
     var reference: String?
     var redirection: URL?
+    var linkPayment: LinkPayment?
     var popToWebViewControllerOnTransferFinished = false
     
     private let traceID: String
@@ -145,7 +146,7 @@ final class TransferInputAmountViewController: TokenConsumingInputAmountViewCont
             reference: reference,
             on: self,
             onFailure: onPreconditonFailure
-        ) { [redirection, popToWebViewControllerOnTransferFinished] (operation, issues) in
+        ) { [redirection, linkPayment, popToWebViewControllerOnTransferFinished] (operation, issues) in
             self.reviewButton.isBusy = false
             let preview = TransferPreviewViewController(
                 issues: issues,
@@ -153,6 +154,7 @@ final class TransferInputAmountViewController: TokenConsumingInputAmountViewCont
                 amountDisplay: amountIntent,
                 redirection: redirection
             )
+            preview.linkPayment = linkPayment
             if popToWebViewControllerOnTransferFinished {
                 preview.navigationStackManipulationOnFinished = .popToWebViewController
             } else {

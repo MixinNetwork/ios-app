@@ -7,7 +7,16 @@ final class HomeContainerViewController: UIViewController {
     
     let homeTabBarController: HomeTabBarController
     var homeNavigationController: HomeNavigationController {
-        homeTabBarController.selectedNavigationController
+        moduleNavigationController ?? homeTabBarController.selectedNavigationController
+    }
+    
+    // An open NSH module covers the tabs, so pages pushed or presented from here go on top of it.
+    private var moduleNavigationController: HomeNavigationController? {
+        guard let navigationController = presentedViewController as? HomeNavigationController,
+              !navigationController.isBeingDismissed else {
+            return nil
+        }
+        return navigationController
     }
     
     let clipSwitcher = ClipSwitcher()
@@ -66,6 +75,14 @@ final class HomeContainerViewController: UIViewController {
     
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+    
+    override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
+        if let moduleNavigationController {
+            moduleNavigationController.present(viewControllerToPresent, animated: flag, completion: completion)
+        } else {
+            super.present(viewControllerToPresent, animated: flag, completion: completion)
+        }
     }
     
     override func viewDidLoad() {

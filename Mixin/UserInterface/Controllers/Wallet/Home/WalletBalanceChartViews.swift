@@ -636,7 +636,8 @@ final class WalletPnLBarChartView: UIView {
         for _ in 0..<Self.maxTickCount {
             let gridLayer = CAShapeLayer()
             gridLayer.fillColor = UIColor.clear.cgColor
-            gridLayer.lineWidth = 0.6
+            gridLayer.lineWidth = 1
+            gridLayer.lineDashPattern = [4, 4]
             gridContainerLayer.insertSublayer(gridLayer, below: zeroLineLayer)
             gridLineLayers.append(gridLayer)
             
@@ -717,7 +718,7 @@ final class WalletPnLBarChartView: UIView {
         
         let risingColor = MarketColor.rising.uiColor.resolvedColor(with: traitCollection)
         let fallingColor = MarketColor.falling.uiColor.resolvedColor(with: traitCollection)
-        let gridLineColor = UIColor(displayP3RgbValue: 0xB3B3B3, alpha: 0.6)
+        let gridLineColor = (R.color.text_tertiary() ?? .secondaryLabel).resolvedColor(with: traitCollection).withAlphaComponent(0.3)
         let zeroLineColor = UIColor(displayP3RgbValue: 0x999999)
         let dimmedColor = (R.color.text_tertiary() ?? .secondaryLabel).resolvedColor(with: traitCollection).withAlphaComponent(0.25)
         

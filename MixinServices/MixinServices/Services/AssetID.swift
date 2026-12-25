@@ -40,13 +40,14 @@ public enum AssetID {
     public static let bep20USDC = "3d3d69f1-6742-34cf-95fe-3f8964e6d307"
     public static let optimismUSDC = "2adae45c-5077-3b96-b810-0da15bcc3097"
     public static let arbitrumUSDC = "d2d80f2c-0ac5-3d8c-82c2-e0a1aa25f928"
+    public static let hyperEVMUSDC = "1e01fede-51fa-3791-9b06-5c18801b272c"
+    public static let arcUSDC = "3f42cb95-274e-366b-9ab7-e1528d929a06"
     
     public static let avalancheXAVAX = "cbc77539-0a20-4666-8c8a-4ded62b36f0a"
     public static let avalancheCAVAX = "1f67ac58-87ba-3571-9781-e9413c046f34"
     public static let hyperEVMHYPE = "36d23d9e-bf4e-3ede-a12d-26f1f1f9fd2f"
     public static let xLayerOKB = "37f5a4d1-905f-3b34-8291-c37438c7dcfc"
     public static let robinhoodETH = "b304e03d-d004-3102-875b-8266f8407a1a"
-    public static let arcUSDC = "3f42cb95-274e-366b-9ab7-e1528d929a06"
     
     public static let stablecoins: Set<String> = [
         AssetID.erc20USDT, AssetID.tronUSDT, AssetID.polygonUSDT,

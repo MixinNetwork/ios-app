@@ -410,6 +410,18 @@ extension DepositViewModel {
                     assetID: AssetID.optimismUSDC,
                     symbol: "USDC"
                 ),
+                SwitchableToken(
+                    chainID: ChainID.hyperEVM,
+                    chainName: "HyperEVM",
+                    assetID: AssetID.hyperEVMUSDC,
+                    symbol: "USDC"
+                ),
+                SwitchableToken(
+                    chainID: ChainID.arc,
+                    chainName: "Arc",
+                    assetID: AssetID.arcUSDC,
+                    symbol: "USDC"
+                ),
             ],
             [
                 SwitchableToken(

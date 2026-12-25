@@ -113,45 +113,21 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
     )
     
     private let priceSyncLock = NSLock()
-    private let selectionLock = NSLock()
     
     private var inFlightPriceSyncs: [PriceSyncKey: InFlightPriceSync] = [:]
-    private var selectedRangeByUser: (userID: String, range: BalanceHistoryRange)?
     
     private init() {
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(resetSelectedRange),
+            selector: #selector(resetSessionState),
             name: LoginManager.didLogoutNotification,
             object: nil,
         )
     }
     
-    func selectedRange(for userID: String) -> BalanceHistoryRange {
-        guard !userID.isEmpty else {
-            return .week
-        }
-        return selectionLock.withLock {
-            if let entry = selectedRangeByUser, entry.userID == userID {
-                return entry.range
-            }
-            return .week
-        }
-    }
-    
-    func setSelectedRange(_ range: BalanceHistoryRange, for userID: String) {
-        guard !userID.isEmpty else {
-            return
-        }
-        selectionLock.withLock {
-            selectedRangeByUser = (userID, range)
-        }
-    }
-    
-    @objc func resetSelectedRange() {
-        selectionLock.withLock {
-            selectedRangeByUser = nil
-        }
+    @objc func resetSessionState() {
+        AppGroupUserDefaults.Wallet.balanceChartRange = .week
+        AppGroupUserDefaults.Wallet.isBalanceChartExpanded = false
         SyncPrivacyBalanceHistoryJob.clearReconcileCooldown()
     }
     

@@ -23,9 +23,7 @@ final class PrivacyWalletViewController: WalletViewController {
     private var balanceChartState = PrivacyWalletOverviewCell.BalanceChartState(
         canExpand: false,
         isExpanded: AppGroupUserDefaults.Wallet.isBalanceChartExpanded,
-        selectedRange: WalletBalanceHistoryRepository.shared.selectedRange(
-            for: LoginManager.shared.account?.userID ?? ""
-        ),
+        selectedRange: AppGroupUserDefaults.Wallet.balanceChartRange,
         chartMode: AppGroupUserDefaults.Wallet.balanceChartMode,
         isChartLoading: false,
         todayChange: nil,
@@ -832,8 +830,7 @@ final class PrivacyWalletViewController: WalletViewController {
     }
     
     private func syncSharedBalanceChartSelection() -> Bool {
-        let userID = LoginManager.shared.account?.userID ?? ""
-        let sharedRange = WalletBalanceHistoryRepository.shared.selectedRange(for: userID)
+        let sharedRange = AppGroupUserDefaults.Wallet.balanceChartRange
         let sharedMode = AppGroupUserDefaults.Wallet.balanceChartMode
         let sharedExpanded = AppGroupUserDefaults.Wallet.isBalanceChartExpanded
         let targetExpanded = balanceChartState.canExpand ? sharedExpanded : balanceChartState.isExpanded
@@ -1161,10 +1158,7 @@ extension PrivacyWalletViewController: PrivacyWalletOverviewCell.Delegate {
             return
         }
         balanceChartState.selectedRange = range
-        WalletBalanceHistoryRepository.shared.setSelectedRange(
-            range,
-            for: LoginManager.shared.account?.userID ?? ""
-        )
+        AppGroupUserDefaults.Wallet.balanceChartRange = range
         let isExpanded = balanceChartState.isExpanded
         dataLoadingQueue.async { [weak self] in
             guard let self else {

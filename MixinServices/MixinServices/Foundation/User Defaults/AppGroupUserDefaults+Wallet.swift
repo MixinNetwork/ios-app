@@ -47,6 +47,7 @@ extension AppGroupUserDefaults {
             case closedBannerIDs = "closed_banner_ids"
             
             case balanceChartMode = "balance_chart_mode"
+            case balanceChartRange = "balance_chart_range"
             case isBalanceChartExpanded = "is_balance_chart_expanded"
         }
         
@@ -148,6 +149,9 @@ extension AppGroupUserDefaults {
         
         @RawRepresentableDefault(namespace: .wallet, key: Key.balanceChartMode, defaultValue: .value)
         public static var balanceChartMode: BalanceChartMode
+        
+        @RawRepresentableDefault(namespace: .wallet, key: Key.balanceChartRange, defaultValue: .week)
+        public static var balanceChartRange: BalanceHistoryRange
         
         @Default(namespace: .wallet, key: Key.isBalanceChartExpanded, defaultValue: false)
         public static var isBalanceChartExpanded: Bool

@@ -255,6 +255,67 @@ public final class TokenDAO: UserDatabaseDAO {
         )
     }
     
+    public func visibleAssetBalances() -> [PrivacyAssetBalance] {
+        let sql = """
+        SELECT t.asset_id, ifnull(te.balance, '0') AS balance, t.price_usd, t.change_usd
+        FROM tokens t
+            LEFT JOIN tokens_extra te ON t.asset_id = te.asset_id
+        WHERE \(SQL.displayable) AND NOT ifnull(te.hidden, FALSE)
+        """
+        return db.select(with: sql)
+    }
+    
+    public func privacyAssetMetas(kernelAssetIDs: [String]) -> [PrivacyAssetMeta] {
+        guard !kernelAssetIDs.isEmpty else {
+            return []
+        }
+        let chunkSize = 500
+        var results: [PrivacyAssetMeta] = []
+        for start in stride(from: 0, to: kernelAssetIDs.count, by: chunkSize) {
+            let chunk = Array(kernelAssetIDs[start..<min(start + chunkSize, kernelAssetIDs.count)])
+            let query: GRDB.SQL = """
+                SELECT t.asset_id, t.kernel_asset_id, ifnull(te.balance, '0') AS balance, t.price_usd, t.change_usd, te.hidden
+                FROM tokens t
+                    LEFT JOIN tokens_extra te ON t.asset_id = te.asset_id
+                WHERE t.kernel_asset_id IN \(chunk) AND ifnull(t.primitive_asset_id, '') = ''
+                """
+            results.append(contentsOf: db.select(with: query))
+        }
+        return results
+    }
+    
+    public func existingKernelAssetIDs(in kernelAssetIDs: [String], database: Database) -> Set<String> {
+        guard !kernelAssetIDs.isEmpty else {
+            return []
+        }
+        let chunkSize = 500
+        var existing: Set<String> = []
+        for start in stride(from: 0, to: kernelAssetIDs.count, by: chunkSize) {
+            let chunk = Array(kernelAssetIDs[start..<min(start + chunkSize, kernelAssetIDs.count)])
+            let query: GRDB.SQL = "SELECT kernel_asset_id FROM tokens WHERE kernel_asset_id IN \(chunk)"
+            let ids: [String] = database.select(with: query)
+            existing.formUnion(ids)
+        }
+        return existing
+    }
+    
+    public func insertOrIgnore(
+        assets: [MixinToken],
+        database: Database,
+        shouldCommit: () -> Bool,
+    ) throws -> Bool {
+        guard !assets.isEmpty else {
+            return true
+        }
+        return try database.writeAndReturnError { db in
+            guard shouldCommit() else {
+                return false
+            }
+            try assets.insert(db, onConflict: .ignore)
+            return true
+        }
+    }
+    
     public func save(assets: [MixinToken], completion: (() -> Void)? = nil) {
         guard !assets.isEmpty else {
             return

@@ -1145,6 +1145,34 @@ public final class UserDatabase: Database {
             }
         }
         
+        migrator.registerMigration("privacy_balance_history") { db in
+            try db.execute(sql: """
+            CREATE TABLE IF NOT EXISTS `asset_price_histories` (
+                `asset_id` TEXT NOT NULL,
+                `granularity` INTEGER NOT NULL,
+                `bucket_at` INTEGER NOT NULL,
+                `price_usd` TEXT NOT NULL,
+                PRIMARY KEY(`asset_id`, `granularity`, `bucket_at`)
+            )
+            """)
+            try db.execute(sql: """
+            CREATE TABLE IF NOT EXISTS `privacy_balance_hourly_deltas` (
+                `kernel_asset_id` TEXT NOT NULL,
+                `bucket_hour` INTEGER NOT NULL,
+                `delta_amount` TEXT NOT NULL,
+                PRIMARY KEY(`kernel_asset_id`, `bucket_hour`)
+            )
+            """)
+            try db.execute(sql: """
+            DELETE FROM properties
+            WHERE key GLOB 'asset_prices:*'
+               OR key GLOB 'asset_price_sync_state:*'
+               OR key GLOB 'privacy_balance_delta:*'
+               OR key GLOB 'privacy_balance_sync_state:*'
+               OR key = 'asset_price_cache_version'
+            """)
+        }
+        
         return migrator
     }
     

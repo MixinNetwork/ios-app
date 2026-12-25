@@ -45,6 +45,10 @@ extension AppGroupUserDefaults {
             case perpsChartTimeFrame = "perps_chart_time_frame"
             
             case closedBannerIDs = "closed_banner_ids"
+            
+            case balanceChartMode = "balance_chart_mode"
+            case balanceChartRange = "balance_chart_range"
+            case isBalanceChartExpanded = "is_balance_chart_expanded"
         }
         
         public static let didChangeWalletIntroductionNotification = Notification.Name(rawValue: "one.mixin.services.DidChangeWalletIntro")
@@ -142,6 +146,15 @@ extension AppGroupUserDefaults {
         
         @Default(namespace: .wallet, key: Key.closedBannerIDs, defaultValue: [])
         public static var closedBannerIDs: [String]
+        
+        @RawRepresentableDefault(namespace: .wallet, key: Key.balanceChartMode, defaultValue: .value)
+        public static var balanceChartMode: BalanceChartMode
+        
+        @RawRepresentableDefault(namespace: .wallet, key: Key.balanceChartRange, defaultValue: .week)
+        public static var balanceChartRange: BalanceHistoryRange
+        
+        @Default(namespace: .wallet, key: Key.isBalanceChartExpanded, defaultValue: false)
+        public static var isBalanceChartExpanded: Bool
         
         internal static func migrate() {
             lastPINVerifiedDate = Date(timeIntervalSince1970: WalletUserDefault.shared.lastInputPinTime)

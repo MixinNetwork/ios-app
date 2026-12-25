@@ -19,8 +19,24 @@ final class PrivacyWalletViewController: WalletViewController {
     private var pendingDepositObserver: PrivacyWalletPendingDepositObserver?
     private var perpsPositionLoader: PerpetualPositionLoader?
     private var perpsTopMoverLoader: PerpetualMarketLoader?
+    private var privacyOverviewActionHandler: PrivacyWalletOverviewActionHandler?
+    private var balanceChartState = PrivacyWalletOverviewCell.BalanceChartState(
+        canExpand: false,
+        isExpanded: AppGroupUserDefaults.Wallet.isBalanceChartExpanded,
+        selectedRange: AppGroupUserDefaults.Wallet.balanceChartRange,
+        chartMode: AppGroupUserDefaults.Wallet.balanceChartMode,
+        isChartLoading: false,
+        todayChange: nil,
+        sparklineValues: [],
+        detailData: nil,
+        showsCategoryBreakdown: true,
+    )
     
     private var reloadingPublisher: Set<AnyCancellable> = []
+    private var isScrubbingBalanceChart = false
+    private var needsReloadAfterScrub = false
+    private var needsOverviewRefreshAfterScrub = false
+    private var needsPerpsTopMoversReloadAfterScrub = false
     
     private weak var walletSwitchBadgeView: BadgeDotView?
     
@@ -42,13 +58,19 @@ final class PrivacyWalletViewController: WalletViewController {
         }
         
         overviewAction = .general
-        self.walletActionHandler = PrivacyWalletOverviewActionHandler(
+        let actionHandler = PrivacyWalletOverviewActionHandler(
             tradeSource: .walletHome,
             responder: self
         )
+        self.walletActionHandler = actionHandler
+        self.privacyOverviewActionHandler = actionHandler
         let pendingDepositObserver = PrivacyWalletPendingDepositObserver(delegationQueue: dataLoadingQueue)
         pendingDepositObserver.delegate = self
         self.pendingDepositObserver = pendingDepositObserver
+        collectionView.register(
+            PrivacyWalletOverviewCell.self,
+            forCellWithReuseIdentifier: PrivacyWalletOverviewCell.reuseIdentifier
+        )
         collectionView.delegate = self
         
         let reloadingPublishers = [
@@ -88,6 +110,36 @@ final class PrivacyWalletViewController: WalletViewController {
             name: RefreshEarnProductJob.earnProductsDidUpdateNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBalanceHistoryDidUpdate(_:)),
+            name: SyncPrivacyBalanceHistoryJob.didUpdateNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBalancePriceSyncDidFinish(_:)),
+            name: SyncPrivacyBalancePriceHistoryJob.didFinishNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(reloadData),
+            name: Currency.currentCurrencyDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMarketColorDidChange),
+            name: AppGroupUserDefaults.User.marketColorAppearanceDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleApplicationDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
         
         reloadData()
     }
@@ -102,6 +154,9 @@ final class PrivacyWalletViewController: WalletViewController {
         ]
         for job in jobs {
             ConcurrentJobQueue.shared.addJob(job: job)
+        }
+        if !syncSharedBalanceChartSelection() {
+            scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: true)
         }
         DispatchQueue.global().async {
             let hasAssetInLegacyNetwork = AssetDAO.shared.hasPositiveBalancedAssets()
@@ -120,6 +175,10 @@ final class PrivacyWalletViewController: WalletViewController {
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        isScrubbingBalanceChart = false
+        needsReloadAfterScrub = false
+        needsOverviewRefreshAfterScrub = false
+        needsPerpsTopMoversReloadAfterScrub = false
         perpsPositionLoader?.stop()
         perpsTopMoverLoader?.stop()
     }
@@ -157,6 +216,20 @@ final class PrivacyWalletViewController: WalletViewController {
         present(sheet, animated: true, completion: nil)
     }
     
+    override func dequeueOverviewCell(at indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(
+            withReuseIdentifier: PrivacyWalletOverviewCell.reuseIdentifier,
+            for: indexPath
+        ) as! PrivacyWalletOverviewCell
+        cell.load(
+            overview: overview,
+            tray: overviewTray,
+            balanceChartState: balanceChartState
+        )
+        cell.delegate = self
+        return cell
+    }
+    
     override func configure(tokenCell: TokenCell, withTokenOf assetID: String) {
         guard let token = tokens[assetID] else {
             return
@@ -187,6 +260,10 @@ final class PrivacyWalletViewController: WalletViewController {
         switch (old, new) {
         case let (_, .some(new)):
             overview?.update(cashValue: new.decimalBalance)
+            if isScrubbingBalanceChart {
+                needsReloadAfterScrub = true
+                return
+            }
             var snapshot = dataSource.snapshot()
             if snapshot.itemIdentifiers.contains(.overview) {
                 snapshot.reconfigureItems([.overview])
@@ -195,6 +272,10 @@ final class PrivacyWalletViewController: WalletViewController {
             dataSource.apply(snapshot, animatingDifferences: false)
         case (.some, .none):
             overview?.update(cashValue: 0)
+            if isScrubbingBalanceChart {
+                needsReloadAfterScrub = true
+                return
+            }
             var snapshot = dataSource.snapshot()
             if snapshot.itemIdentifiers.contains(.overview) {
                 snapshot.reconfigureItems([.overview])
@@ -216,6 +297,10 @@ final class PrivacyWalletViewController: WalletViewController {
         self.earnAccount = earnAccount
         self.earningAvailableAssetIDs = earnAccount.availableAssetIDs
         overview?.update(earnValue: earnAccount.usdBalance)
+        if isScrubbingBalanceChart {
+            needsReloadAfterScrub = true
+            return
+        }
         var snapshot = dataSource.snapshot()
         if snapshot.itemIdentifiers.contains(.overview) {
             snapshot.reconfigureItems([.overview])
@@ -273,10 +358,21 @@ final class PrivacyWalletViewController: WalletViewController {
     }
     
     @objc private func reloadData() {
+        if isScrubbingBalanceChart {
+            needsReloadAfterScrub = true
+            return
+        }
         let displayItemsCount = itemsCount
         let hasMoreDeterminatingItemsCount = itemsCount + 1
+        let isExpanded = AppGroupUserDefaults.Wallet.isBalanceChartExpanded
+        let selectedRange = balanceChartState.selectedRange
         dataLoadingQueue.async { [weak self, perpsTopMoversCount] in
             var snapshot = DataSourceSnapshot()
+            
+            let chartSnapshot = self?.fetchBalanceChartSnapshot(
+                isExpanded: isExpanded,
+                selectedRange: selectedRange
+            )
             
             let tokensValue = TokenDAO.shared.usdBalanceSum(includesHiddenTokens: false)
             let formattedTokensValue = CurrencyFormatter.localizedString(
@@ -423,7 +519,14 @@ final class PrivacyWalletViewController: WalletViewController {
                 guard let self = self else {
                     return
                 }
+                if self.isScrubbingBalanceChart {
+                    self.needsReloadAfterScrub = true
+                    return
+                }
                 self.overview = overview
+                if let chartSnapshot {
+                    self.applyChartSnapshot(chartSnapshot, forRange: selectedRange)
+                }
                 
                 self.tokens = displayTokens
                 self.tokensValue = formattedTokensValue
@@ -497,6 +600,10 @@ final class PrivacyWalletViewController: WalletViewController {
     }
     
     @objc private func reloadPerpsPositions() {
+        if isScrubbingBalanceChart {
+            needsReloadAfterScrub = true
+            return
+        }
         let snapshot = dataSource.snapshot()
         guard snapshot.sectionIdentifiers.contains(.perpsPositions) else {
             // New position incoming
@@ -524,6 +631,10 @@ final class PrivacyWalletViewController: WalletViewController {
                 }
             DispatchQueue.main.async {
                 guard let self else {
+                    return
+                }
+                if self.isScrubbingBalanceChart {
+                    self.needsReloadAfterScrub = true
                     return
                 }
                 var snapshot = self.dataSource.snapshot()
@@ -554,6 +665,10 @@ final class PrivacyWalletViewController: WalletViewController {
     }
     
     @objc private func reloadPerpsTopMovers() {
+        if isScrubbingBalanceChart {
+            needsPerpsTopMoversReloadAfterScrub = true
+            return
+        }
         let snapshot = dataSource.snapshot()
         guard snapshot.sectionIdentifiers.contains(.perpsTopMovers) else {
             return
@@ -566,6 +681,10 @@ final class PrivacyWalletViewController: WalletViewController {
             }
             DispatchQueue.main.async {
                 guard let self else {
+                    return
+                }
+                if self.isScrubbingBalanceChart {
+                    self.needsPerpsTopMoversReloadAfterScrub = true
                     return
                 }
                 var snapshot = self.dataSource.snapshot()
@@ -582,6 +701,204 @@ final class PrivacyWalletViewController: WalletViewController {
                 snapshot.appendItems(newItems, toSection: .perpsTopMovers)
                 snapshot.reconfigureItems(newItems)
                 self.dataSource.apply(snapshot, animatingDifferences: false)
+            }
+        }
+    }
+    
+    @objc private func handleBalanceHistoryDidUpdate(_ notification: Notification) {
+        reloadData()
+        let didSchedulePreSync = (notification.userInfo?[SyncPrivacyBalanceHistoryJob.UserInfoKey.didSchedulePreSync] as? Bool) ?? false
+        if didSchedulePreSync && balanceChartState.selectedRange == SyncPrivacyBalancePriceHistoryJob.preSyncDefaultRange {
+            return
+        }
+        ConcurrentJobQueue.shared.addJob(
+            job: SyncPrivacyBalancePriceHistoryJob(
+                range: balanceChartState.selectedRange,
+                forceRefresh: false
+            )
+        )
+    }
+    
+    @objc private func handleBalancePriceSyncDidFinish(_ notification: Notification) {
+        let finishedRange = notification.userInfo?[SyncPrivacyBalancePriceHistoryJob.UserInfoKey.range] as? BalanceHistoryRange
+        let didUpdate = (notification.userInfo?[SyncPrivacyBalancePriceHistoryJob.UserInfoKey.didUpdate] as? Bool) ?? false
+        let wasLoading = balanceChartState.isChartLoading
+        if finishedRange == balanceChartState.selectedRange {
+            balanceChartState.isChartLoading = false
+        }
+        if didUpdate {
+            let isExpanded = AppGroupUserDefaults.Wallet.isBalanceChartExpanded
+            let selectedRange = balanceChartState.selectedRange
+            guard finishedRange == selectedRange || finishedRange == .day || !balanceChartState.canExpand else {
+                return
+            }
+            dataLoadingQueue.async { [weak self] in
+                guard let self else {
+                    return
+                }
+                let chartSnapshot = self.fetchBalanceChartSnapshot(
+                    isExpanded: isExpanded,
+                    selectedRange: selectedRange
+                )
+                DispatchQueue.main.async {
+                    self.applyChartSnapshot(chartSnapshot, forRange: selectedRange)
+                    self.refreshOverviewCell(animated: false)
+                }
+            }
+        } else if wasLoading && balanceChartState.isExpanded && finishedRange == balanceChartState.selectedRange {
+            refreshOverviewCell(animated: false)
+        }
+    }
+    
+    @objc private func handleMarketColorDidChange() {
+        refreshOverviewCell(animated: false)
+    }
+    
+    @objc private func handleApplicationDidBecomeActive() {
+        if !syncSharedBalanceChartSelection() {
+            scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: true)
+        }
+    }
+    
+    private func fetchBalanceChartSnapshot(
+        isExpanded: Bool,
+        selectedRange: BalanceHistoryRange,
+    ) -> WalletBalanceHistoryRepository.PrivacyBalanceChartSnapshot {
+        let userID = LoginManager.shared.account?.userID ?? ""
+        return WalletBalanceHistoryRepository.shared.loadLocalPrivacyChartSnapshot(
+            userID: userID,
+            isExpanded: isExpanded,
+            selectedRange: selectedRange,
+        )
+    }
+    
+    private func applyChartSnapshot(
+        _ chartSnapshot: WalletBalanceHistoryRepository.PrivacyBalanceChartSnapshot,
+        forRange selectedRange: BalanceHistoryRange,
+    ) {
+        balanceChartState.todayChange = chartSnapshot.todayChange
+        if balanceChartState.selectedRange == selectedRange {
+            balanceChartState.sparklineValues = chartSnapshot.sparklineValues
+        }
+        balanceChartState.canExpand = chartSnapshot.canExpand
+        if !chartSnapshot.canExpand {
+            balanceChartState.isExpanded = false
+            balanceChartState.isChartLoading = false
+            balanceChartState.sparklineValues = []
+            balanceChartState.detailData = nil
+        } else {
+            balanceChartState.isExpanded = AppGroupUserDefaults.Wallet.isBalanceChartExpanded
+            if !balanceChartState.isExpanded {
+                balanceChartState.isChartLoading = false
+            }
+            if balanceChartState.selectedRange == selectedRange, let detailData = chartSnapshot.detailData {
+                balanceChartState.detailData = detailData
+            }
+        }
+    }
+    
+    private func refreshOverviewCell(animated: Bool) {
+        if isScrubbingBalanceChart {
+            needsOverviewRefreshAfterScrub = true
+            return
+        }
+        if let indexPath = dataSource.indexPath(for: .overview),
+           let cell = collectionView.cellForItem(at: indexPath) as? PrivacyWalletOverviewCell
+        {
+            cell.load(
+                overview: overview,
+                tray: overviewTray,
+                balanceChartState: balanceChartState
+            )
+            let updateLayout = {
+                self.collectionView.performBatchUpdates(nil)
+                cell.layoutIfNeeded()
+            }
+            if animated {
+                UIView.animate(withDuration: 0.25, animations: updateLayout)
+            } else {
+                UIView.performWithoutAnimation(updateLayout)
+            }
+        } else {
+            var snapshot = dataSource.snapshot()
+            guard snapshot.itemIdentifiers.contains(.overview) else {
+                return
+            }
+            snapshot.reconfigureItems([.overview])
+            dataSource.apply(snapshot, animatingDifferences: animated)
+        }
+    }
+    
+    private func syncSharedBalanceChartSelection() -> Bool {
+        let sharedRange = AppGroupUserDefaults.Wallet.balanceChartRange
+        let sharedMode = AppGroupUserDefaults.Wallet.balanceChartMode
+        let sharedExpanded = AppGroupUserDefaults.Wallet.isBalanceChartExpanded
+        let targetExpanded = balanceChartState.canExpand ? sharedExpanded : balanceChartState.isExpanded
+        let rangeChanged = balanceChartState.selectedRange != sharedRange
+        let modeChanged = balanceChartState.chartMode != sharedMode
+        let expandedChanged = balanceChartState.isExpanded != targetExpanded
+        guard rangeChanged || modeChanged || expandedChanged else {
+            return false
+        }
+        balanceChartState.selectedRange = sharedRange
+        balanceChartState.chartMode = sharedMode
+        balanceChartState.isExpanded = targetExpanded
+        if !targetExpanded {
+            balanceChartState.isChartLoading = false
+        }
+        if rangeChanged || (expandedChanged && targetExpanded) {
+            balanceChartState.isChartLoading = false
+            if rangeChanged {
+                balanceChartState.detailData = nil
+            }
+            dataLoadingQueue.async { [weak self] in
+                guard let self else {
+                    return
+                }
+                let chartSnapshot = self.fetchBalanceChartSnapshot(
+                    isExpanded: targetExpanded,
+                    selectedRange: sharedRange
+                )
+                DispatchQueue.main.async {
+                    guard self.balanceChartState.selectedRange == sharedRange,
+                          AppGroupUserDefaults.Wallet.isBalanceChartExpanded == sharedExpanded
+                    else {
+                        return
+                    }
+                    self.applyChartSnapshot(chartSnapshot, forRange: sharedRange)
+                    self.scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: false)
+                    self.refreshOverviewCell(animated: false)
+                }
+            }
+            return true
+        }
+        refreshOverviewCell(animated: false)
+        return false
+    }
+    
+    private func scheduleBalanceHistoryRefresh(
+        forcePriceRefresh: Bool,
+        reconfigureOverview: Bool,
+    ) {
+        let targetRange = balanceChartState.selectedRange
+        let isExpanded = balanceChartState.isExpanded
+        SyncPrivacyBalanceHistoryJob.scheduleIfNeeded()
+        let priceJob: SyncPrivacyBalancePriceHistoryJob = if isExpanded {
+            SyncPrivacyBalancePriceHistoryJob(range: targetRange, forceRefresh: forcePriceRefresh)
+        } else {
+            SyncPrivacyBalancePriceHistoryJob.preSyncAll()
+        }
+        let added = ConcurrentJobQueue.shared.addJob(job: priceJob)
+        if isExpanded && balanceChartState.canExpand {
+            let jobID = SyncPrivacyBalancePriceHistoryJob.jobID(range: targetRange)
+            let exists = ConcurrentJobQueue.shared.isExistJob(jodId: jobID)
+            let previousLoading = balanceChartState.isChartLoading
+            let nextLoading = !balanceChartState.hasRenderableChart
+                && ReachabilityManger.shared.isReachable
+                && (added || exists)
+            balanceChartState.isChartLoading = nextLoading
+            if reconfigureOverview && previousLoading != nextLoading {
+                refreshOverviewCell(animated: false)
             }
         }
     }
@@ -716,8 +1033,12 @@ extension PrivacyWalletViewController: PrivacyWalletPendingDepositObserver.Deleg
             }
             var snapshot = self.dataSource.snapshot()
             if snapshot.itemIdentifiers.contains(.overview) {
-                snapshot.reconfigureItems([.overview])
-                self.dataSource.apply(snapshot, animatingDifferences: false)
+                if self.isScrubbingBalanceChart {
+                    self.needsOverviewRefreshAfterScrub = true
+                } else {
+                    snapshot.reconfigureItems([.overview])
+                    self.dataSource.apply(snapshot, animatingDifferences: false)
+                }
             } else {
                 self.reloadData()
             }
@@ -740,6 +1061,167 @@ extension PrivacyWalletViewController: TransactionCell.Delegate {
         }
         let profile = UserProfileViewController(user: user)
         present(profile, animated: true, completion: nil)
+    }
+    
+}
+
+extension PrivacyWalletViewController: PrivacyWalletOverviewCell.Delegate {
+    
+    func privacyWalletOverviewCellDidToggleExpanded(_ cell: PrivacyWalletOverviewCell) {
+        isScrubbingBalanceChart = false
+        if balanceChartState.isExpanded {
+            balanceChartState.isExpanded = false
+            balanceChartState.isChartLoading = false
+            AppGroupUserDefaults.Wallet.isBalanceChartExpanded = false
+            if let indexPath = dataSource.indexPath(for: .overview),
+               let overviewCell = collectionView.cellForItem(at: indexPath) as? PrivacyWalletOverviewCell
+            {
+                overviewCell.prepareAnimatedCollapse(
+                    overview: overview,
+                    balanceChartState: balanceChartState
+                )
+                UIView.animate(
+                    withDuration: 0.28,
+                    delay: 0,
+                    usingSpringWithDamping: 1.0,
+                    initialSpringVelocity: 0,
+                    options: [.beginFromCurrentState, .allowUserInteraction],
+                    animations: {
+                        overviewCell.applyExpandedLayout(isExpanded: false)
+                        self.collectionView.performBatchUpdates(nil)
+                        overviewCell.layoutIfNeeded()
+                    },
+                    completion: { _ in
+                        overviewCell.finishExpandedTransition(isExpanded: self.balanceChartState.isExpanded)
+                    }
+                )
+            } else {
+                refreshOverviewCell(animated: false)
+            }
+            return
+        }
+        
+        guard balanceChartState.canExpand else {
+            return
+        }
+        balanceChartState.isExpanded = true
+        AppGroupUserDefaults.Wallet.isBalanceChartExpanded = true
+        let targetRange = balanceChartState.selectedRange
+        dataLoadingQueue.async { [weak self] in
+            guard let self else {
+                return
+            }
+            let chartSnapshot = self.fetchBalanceChartSnapshot(
+                isExpanded: true,
+                selectedRange: targetRange
+            )
+            DispatchQueue.main.async {
+                self.applyChartSnapshot(chartSnapshot, forRange: targetRange)
+                guard self.balanceChartState.canExpand, self.balanceChartState.isExpanded else {
+                    self.refreshOverviewCell(animated: false)
+                    return
+                }
+                self.scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: false)
+                if let indexPath = self.dataSource.indexPath(for: .overview),
+                   let overviewCell = self.collectionView.cellForItem(at: indexPath) as? PrivacyWalletOverviewCell
+                {
+                    overviewCell.prepareAnimatedExpand(
+                        overview: self.overview,
+                        tray: self.overviewTray,
+                        balanceChartState: self.balanceChartState
+                    )
+                    UIView.animate(
+                        withDuration: 0.28,
+                        delay: 0,
+                        usingSpringWithDamping: 1.0,
+                        initialSpringVelocity: 0,
+                        options: [.beginFromCurrentState, .allowUserInteraction],
+                        animations: {
+                            overviewCell.applyExpandedLayout(isExpanded: true)
+                            self.collectionView.performBatchUpdates(nil)
+                            overviewCell.layoutIfNeeded()
+                        },
+                        completion: { _ in
+                            overviewCell.finishExpandedTransition(isExpanded: self.balanceChartState.isExpanded)
+                        }
+                    )
+                } else {
+                    self.refreshOverviewCell(animated: false)
+                }
+            }
+        }
+    }
+    
+    func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didSelectRange range: BalanceHistoryRange) {
+        isScrubbingBalanceChart = false
+        guard balanceChartState.selectedRange != range else {
+            return
+        }
+        balanceChartState.selectedRange = range
+        AppGroupUserDefaults.Wallet.balanceChartRange = range
+        let isExpanded = balanceChartState.isExpanded
+        dataLoadingQueue.async { [weak self] in
+            guard let self else {
+                return
+            }
+            let chartSnapshot = self.fetchBalanceChartSnapshot(
+                isExpanded: isExpanded,
+                selectedRange: range
+            )
+            DispatchQueue.main.async {
+                guard self.balanceChartState.selectedRange == range else {
+                    return
+                }
+                self.applyChartSnapshot(chartSnapshot, forRange: range)
+                self.scheduleBalanceHistoryRefresh(forcePriceRefresh: false, reconfigureOverview: false)
+                self.refreshOverviewCell(animated: false)
+            }
+        }
+    }
+    
+    func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didSelectChartMode mode: BalanceChartMode) {
+        isScrubbingBalanceChart = false
+        guard balanceChartState.chartMode != mode else {
+            return
+        }
+        balanceChartState.chartMode = mode
+        AppGroupUserDefaults.Wallet.balanceChartMode = mode
+        refreshOverviewCell(animated: false)
+    }
+    
+    func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didChangeScrubbing isScrubbing: Bool) {
+        isScrubbingBalanceChart = isScrubbing
+        guard !isScrubbing else {
+            return
+        }
+        if needsReloadAfterScrub {
+            needsReloadAfterScrub = false
+            needsOverviewRefreshAfterScrub = false
+            needsPerpsTopMoversReloadAfterScrub = false
+            reloadData()
+        } else {
+            if needsOverviewRefreshAfterScrub {
+                needsOverviewRefreshAfterScrub = false
+                refreshOverviewCell(animated: false)
+            }
+            if needsPerpsTopMoversReloadAfterScrub {
+                needsPerpsTopMoversReloadAfterScrub = false
+                reloadPerpsTopMovers()
+            }
+        }
+    }
+    
+    func privacyWalletOverviewCellDidTapTodayInfo(_ cell: PrivacyWalletOverviewCell) {
+        let alert = PopupAlertViewController.todayPnL()
+        present(alert, animated: true)
+    }
+    
+    func privacyWalletOverviewCell(_ cell: PrivacyWalletOverviewCell, didSelectTokenAction action: TokenAction) {
+        privacyOverviewActionHandler?.perform(action: action)
+    }
+    
+    func privacyWalletOverviewCellDidSelectPendingDeposits(_ cell: PrivacyWalletOverviewCell) {
+        privacyOverviewActionHandler?.showPendingDeposits()
     }
     
 }

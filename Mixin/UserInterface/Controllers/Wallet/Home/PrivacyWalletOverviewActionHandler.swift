@@ -48,9 +48,9 @@ extension PrivacyWalletOverviewActionHandler: WalletActionHandler {
     
 }
 
-extension PrivacyWalletOverviewActionHandler: WalletOverviewCell.Delegate {
+extension PrivacyWalletOverviewActionHandler {
     
-    func walletOverviewCell(_ cell: WalletOverviewCell, didSelectTokenAction action: TokenAction) {
+    func perform(action: TokenAction) {
         switch action {
         case .buy:
             buy()
@@ -85,14 +85,26 @@ extension PrivacyWalletOverviewActionHandler: WalletOverviewCell.Delegate {
         }
     }
     
+    func showPendingDeposits() {
+        let transactionHistory = MixinTransactionHistoryViewController(type: .pending)
+        responder?.navigationController?.pushViewController(transactionHistory, animated: true)
+        reporter.report(event: .allTransactions, tags: ["source": tradeSource.rawValue])
+    }
+    
+}
+
+extension PrivacyWalletOverviewActionHandler: WalletOverviewCell.Delegate {
+    
+    func walletOverviewCell(_ cell: WalletOverviewCell, didSelectTokenAction action: TokenAction) {
+        perform(action: action)
+    }
+    
     func walletOverviewCell(_ cell: WalletOverviewCell, didSelectImportAction action: WalletOverview.ImportSecretAction) {
         assertionFailure("No importing in privacy wallet")
     }
     
     func walletOverviewCellDidSelectPendingDeposits(_ cell: WalletOverviewCell) {
-        let transactionHistory = MixinTransactionHistoryViewController(type: .pending)
-        responder?.navigationController?.pushViewController(transactionHistory, animated: true)
-        reporter.report(event: .allTransactions, tags: ["source": tradeSource.rawValue])
+        showPendingDeposits()
     }
     
     func walletOverviewCellDidSelectPendingTransactions(_ cell: WalletOverviewCell) {

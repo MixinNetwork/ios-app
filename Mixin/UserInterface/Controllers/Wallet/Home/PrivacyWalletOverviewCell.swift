@@ -787,7 +787,7 @@ final class PrivacyWalletOverviewCell: UICollectionViewCell {
         case .month:
             R.string.localizable.months_count_short(1).uppercased()
         case .year:
-            R.string.localizable.years_count_short(1)
+            R.string.localizable.wallet_balance_1y()
         case .all:
             R.string.localizable.all().uppercased()
         }

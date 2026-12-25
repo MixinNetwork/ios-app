@@ -173,15 +173,18 @@ public struct BalanceHistorySeries: Equatable {
     public let valuePoints: [BalanceHistoryPoint]
     public let pnlPoints: [BalancePnLPoint]
     public let leadInValueUSD: Decimal?
+    public let incompletePriceTimestamps: Set<Int64>
     
     public init(
         valuePoints: [BalanceHistoryPoint],
         pnlPoints: [BalancePnLPoint],
         leadInValueUSD: Decimal?,
+        incompletePriceTimestamps: Set<Int64>,
     ) {
         self.valuePoints = valuePoints
         self.pnlPoints = pnlPoints
         self.leadInValueUSD = leadInValueUSD
+        self.incompletePriceTimestamps = incompletePriceTimestamps
     }
     
 }
@@ -312,6 +315,79 @@ public enum WalletBalanceCalculator {
         let start = calendarBucket(before: dayBucket, unit: .year)
         let firstWeek = floorToBucket(start, bucketMilliseconds: weekMilliseconds) + weekMilliseconds
         return [start - dayMilliseconds, start] + stride(from: firstWeek, through: dayBucket, by: Int(weekMilliseconds))
+    }
+    
+    // Samples for ALL starting at the first UTC hour boundary that includes `firstPositiveHour`.
+    // Adapts step size for short histories (<1D hourly, <=1W 6-hour, <=1M daily, >1M weekly)
+    // and downsamples uniformly to `maxBuckets` so price sync and display share one grid.
+    public static func allBuckets(
+        firstPositiveHour: Int64,
+        now: Int64,
+        maxBuckets: Int,
+    ) -> [Int64] {
+        let firstSample = firstPositiveHour + hourMilliseconds
+        guard firstSample < now, maxBuckets >= 2 else {
+            return []
+        }
+        let span = now - firstSample
+        let step: Int64 = if span <= dayMilliseconds {
+            hourMilliseconds
+        } else if span <= weekMilliseconds {
+            sixHourMilliseconds
+        } else if span <= monthMilliseconds {
+            dayMilliseconds
+        } else {
+            weekMilliseconds
+        }
+        let lastBucket = max(firstSample, floorToBucket(now, bucketMilliseconds: step))
+        let firstAligned = floorToBucket(firstSample, bucketMilliseconds: step) + step
+        var fullGrid = [firstSample]
+        if firstAligned <= lastBucket {
+            fullGrid.append(contentsOf: stride(from: firstAligned, through: lastBucket, by: Int(step)))
+        }
+        guard fullGrid.count > maxBuckets else {
+            return fullGrid
+        }
+        return (0..<maxBuckets).map { index in
+            fullGrid[index * (fullGrid.count - 1) / (maxBuckets - 1)]
+        }
+    }
+    
+    public static func localTodayChange(
+        from series: BalanceHistorySeries,
+        timeZone: TimeZone,
+    ) -> WalletBalanceChange? {
+        let valuePoints = series.valuePoints
+        guard valuePoints.count >= 2, let first = valuePoints.first, let end = valuePoints.last else {
+            return nil
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let endDate = Date(timeIntervalSince1970: TimeInterval(end.timestampMilliseconds) / Double(MSEC_PER_SEC))
+        let localDayStart = calendar.startOfDay(for: endDate)
+        let startBucket = floorToBucket(
+            Int64(localDayStart.timeIntervalSince1970 * Double(MSEC_PER_SEC)),
+            bucketMilliseconds: hourMilliseconds,
+        )
+        guard !series.incompletePriceTimestamps.contains(startBucket),
+              !series.incompletePriceTimestamps.contains(end.timestampMilliseconds)
+        else {
+            return nil
+        }
+        let startValue: Decimal?
+        // Local midnight in fractional-hour time zones can fall in the bucket just before the 1D window.
+        if startBucket == first.timestampMilliseconds - hourMilliseconds {
+            startValue = series.leadInValueUSD
+        } else {
+            startValue = valuePoints.first(where: { $0.timestampMilliseconds == startBucket })?.valueUSD
+        }
+        guard let start = startValue else {
+            return nil
+        }
+        return balanceChangeWithPercentage(
+            change: end.valueUSD - start,
+            openingValue: start,
+        )
     }
     
     public static func parseValidTimestampMilliseconds(_ raw: String?) -> Int64? {
@@ -503,7 +579,12 @@ public enum WalletBalanceCalculator {
         trackedAssetIDs: Set<String>,
         hasLeadIn: Bool,
     ) -> BalanceHistorySeries {
-        let empty = BalanceHistorySeries(valuePoints: [], pnlPoints: [], leadInValueUSD: nil)
+        let empty = BalanceHistorySeries(
+            valuePoints: [],
+            pnlPoints: [],
+            leadInValueUSD: nil,
+            incompletePriceTimestamps: [],
+        )
         guard !assets.isEmpty, timestamps.count >= 2 else {
             return empty
         }
@@ -514,10 +595,10 @@ public enum WalletBalanceCalculator {
             return empty
         }
         
-        let trimLeadingZeroValues = !hasLeadIn
         var values = Array(repeating: Decimal.zero, count: timestamps.count)
         var intervalNetInflows = Array(repeating: Decimal.zero, count: timestamps.count)
         var intervalPnLs = Array(repeating: Decimal.zero, count: timestamps.count)
+        var incompletePriceTimestamps: Set<Int64> = []
         
         for asset in assets {
             let history = sortedValidPrices(storedPricesByAsset[asset.assetID] ?? [])
@@ -548,19 +629,14 @@ public enum WalletBalanceCalculator {
                 let priceAtTime: Decimal?
                 if time == endTime, let livePrice {
                     priceAtTime = livePrice
-                } else if !history.isEmpty {
-                    if trimLeadingZeroValues, time < endTime, history[0].bucketAt > time {
-                        priceAtTime = nil
-                    } else {
-                        while priceIndex < history.count - 1, history[priceIndex + 1].bucketAt <= time {
-                            priceIndex += 1
-                        }
-                        priceAtTime = history[priceIndex].priceUSD
-                    }
-                } else if trimLeadingZeroValues, time < endTime, isTracked {
-                    priceAtTime = nil
                 } else {
-                    priceAtTime = livePrice
+                    while priceIndex < history.count, history[priceIndex].bucketAt <= time {
+                        priceIndex += 1
+                    }
+                    priceAtTime = priceIndex > 0 ? history[priceIndex - 1].priceUSD : nil
+                }
+                if isTracked, amountAtTime > 0, priceAtTime == nil {
+                    incompletePriceTimestamps.insert(time)
                 }
                 
                 let currentValue: Decimal = if let currentPrice = priceAtTime, amountAtTime > 0 {
@@ -652,6 +728,7 @@ public enum WalletBalanceCalculator {
                 valuePoints: valuePoints,
                 pnlPoints: pnlPoints,
                 leadInValueUSD: leadInValueUSD,
+                incompletePriceTimestamps: incompletePriceTimestamps,
             )
         }
         
@@ -699,6 +776,7 @@ public enum WalletBalanceCalculator {
             valuePoints: valuePoints,
             pnlPoints: pnlPoints,
             leadInValueUSD: nil,
+            incompletePriceTimestamps: incompletePriceTimestamps,
         )
     }
     
@@ -715,6 +793,7 @@ public enum WalletBalanceCalculator {
     public static func accumulateOutputDeltas(
         outputs: [Output],
         lastSequence: Int64,
+        maxSequence: Int64?,
     ) -> (deltas: [PrivacyBalanceHistoryDAO.DeltaKey: Decimal], touchedKernelAssetIDs: Set<String>) {
         var deltas: [PrivacyBalanceHistoryDAO.DeltaKey: Decimal] = [:]
         var touchedKernelAssetIDs: Set<String> = []
@@ -722,6 +801,9 @@ public enum WalletBalanceCalculator {
         for output in outputs {
             let sequence = Int64(output.sequence)
             guard sequence > lastSequence else {
+                continue
+            }
+            if let maxSequence, sequence > maxSequence {
                 continue
             }
             guard output.inscriptionHash?.isEmpty ?? true else {
@@ -739,6 +821,7 @@ public enum WalletBalanceCalculator {
             let isSpent = output.state.caseInsensitiveCompare("spent") == .orderedSame
                 || output.state.caseInsensitiveCompare(Output.State.signed.rawValue) == .orderedSame
                 || spentMilliseconds != nil
+                || signedMilliseconds != nil
             
             if isSpent {
                 let effectiveSpentMilliseconds = spentMilliseconds

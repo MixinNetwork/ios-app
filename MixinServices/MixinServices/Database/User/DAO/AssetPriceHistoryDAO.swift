@@ -35,17 +35,20 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
     private static let syncStateKeyPrefix = "asset_price_sync_state:"
     
     private let cacheVersionLock = NSLock()
-    private weak var checkedDatabase: UserDatabase?
+    private weak var checkedDatabase: Database?
     
-    public func ensureCacheVersion() throws {
+    public func ensureCacheVersion(
+        database: Database,
+        shouldCommit: () -> Bool,
+    ) throws {
         try cacheVersionLock.withLock {
-            guard let database = UserDatabase.current else {
-                throw CancellationError()
-            }
             guard checkedDatabase !== database else {
                 return
             }
             try database.writeAndReturnError { db in
+                guard shouldCommit() else {
+                    throw CancellationError()
+                }
                 guard try Property.fetchOne(db, key: Self.cacheVersionKey)?.value != Self.cacheVersion else {
                     return
                 }
@@ -64,13 +67,18 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
         }
     }
     
-    public func cachedPrices(assetIDs: [String], buckets: Set<Int64>) -> [String: [Int64: String]] {
+    public func cachedPrices(
+        assetIDs: [String],
+        buckets: Set<Int64>,
+        preferredGranularity: Int,
+        database: Database,
+    ) -> [String: [Int64: String]] {
         guard !assetIDs.isEmpty, !buckets.isEmpty else {
             return [:]
         }
         let sortedBuckets = buckets.sorted()
         let bucketChunkSize = max(1, Self.sqliteBindChunkSize / 2)
-        var cached: [String: [Int64: String]] = [:]
+        var cached: [String: [Int64: (granularity: Int, priceUSD: String)]] = [:]
         for bucketStart in stride(from: 0, to: sortedBuckets.count, by: bucketChunkSize) {
             let bucketChunk = Array(sortedBuckets[bucketStart..<min(bucketStart + bucketChunkSize, sortedBuckets.count)])
             let idChunkSize = max(1, Self.sqliteBindChunkSize - bucketChunk.count)
@@ -80,26 +88,33 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
                 SELECT * FROM asset_price_histories
                 WHERE asset_id IN \(idChunk) AND bucket_at IN \(bucketChunk)
                 """
-                let rows: [AssetPriceHistory] = db.select(with: query)
-                for row in rows where cached[row.assetID]?[row.bucketAt] == nil {
+                let rows: [AssetPriceHistory] = database.select(with: query)
+                for row in rows {
                     guard let value = Decimal(string: row.priceUSD, locale: .enUSPOSIX), value > 0 else {
                         continue
                     }
-                    cached[row.assetID, default: [:]][row.bucketAt] = row.priceUSD
+                    let existing = cached[row.assetID]?[row.bucketAt]
+                    if existing == nil
+                        || (row.granularity == preferredGranularity && existing?.granularity != preferredGranularity)
+                    {
+                        cached[row.assetID, default: [:]][row.bucketAt] = (row.granularity, row.priceUSD)
+                    }
                 }
             }
         }
-        return cached
+        return cached.mapValues { $0.mapValues(\.priceUSD) }
     }
     
-    public func syncStates(assetIDs: [String]) -> [AssetPriceSyncState] {
-        properties(keys: assetIDs.map(Self.syncStateKey(assetID:))).compactMap(Self.decodeSyncState(property:))
+    public func syncStates(assetIDs: [String], database: Database) -> [AssetPriceSyncState] {
+        properties(keys: assetIDs.map(Self.syncStateKey(assetID:)), database: database)
+            .compactMap(Self.decodeSyncState(property:))
     }
     
     public func pricesSince(
         assetIDs: [String],
         granularity: Int,
         fromBucket: Int64,
+        database: Database,
     ) -> [AssetPriceHistory] {
         guard !assetIDs.isEmpty else {
             return []
@@ -112,7 +127,7 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
             WHERE asset_id IN \(chunk) AND granularity = \(granularity) AND bucket_at >= \(fromBucket)
             ORDER BY bucket_at ASC
             """
-            let rows: [AssetPriceHistory] = db.select(with: query)
+            let rows: [AssetPriceHistory] = database.select(with: query)
             results.append(contentsOf: rows)
         }
         return results.sorted { $0.bucketAt < $1.bucketAt }
@@ -120,9 +135,14 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
     
     public func updateSyncResult(
         assetID: String,
+        database: Database,
+        shouldCommit: () -> Bool,
         mutate: (AssetPriceSyncState) -> AssetPriceSyncMutation?,
     ) throws -> Bool {
-        try db.writeAndReturnError { db in
+        try database.writeAndReturnError { db in
+            guard shouldCommit() else {
+                throw CancellationError()
+            }
             let key = Self.syncStateKey(assetID: assetID)
             let property = try Property.fetchOne(
                 db,
@@ -182,12 +202,12 @@ public final class AssetPriceHistoryDAO: UserDatabaseDAO {
         }
     }
     
-    private func properties(keys: [String]) -> [Property] {
+    private func properties(keys: [String], database: Database) -> [Property] {
         var results: [Property] = []
         for start in stride(from: 0, to: keys.count, by: Self.sqliteBindChunkSize) {
             let chunk = Array(keys[start..<min(start + Self.sqliteBindChunkSize, keys.count)])
             let query: GRDB.SQL = "SELECT * FROM properties WHERE key IN \(chunk)"
-            let properties: [Property] = db.select(with: query)
+            let properties: [Property] = database.select(with: query)
             results.append(contentsOf: properties)
         }
         return results

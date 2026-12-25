@@ -12,12 +12,34 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
     private static let jobID = "sync-privacy-balance-history"
     private static let schedulingQueue = DispatchQueue(label: "one.mixin.messenger.SyncPrivacyBalanceHistory.Scheduling")
     private static let executionLock = NSLock()
+    private static let reconcileCooldownLock = NSLock()
+    private static let noOpReconcileCooldownInterval: TimeInterval = 1 * .minute
     private static var isRunning = false
+    private static var noOpReconcileUntilByUser: (userID: String, until: Date)?
     
     private let pageLimit = 500
     private let maxRateLimitRetries = 5
     private let rateLimitBaseDelaySeconds: UInt64 = 1
     private let tokenFetchChunkSize = 100
+    
+    static func isInReconcileCooldown(userID: String) -> Bool {
+        reconcileCooldownLock.withLock {
+            guard let entry = noOpReconcileUntilByUser, entry.userID == userID else {
+                return false
+            }
+            if entry.until > Date() {
+                return true
+            }
+            noOpReconcileUntilByUser = nil
+            return false
+        }
+    }
+    
+    static func clearReconcileCooldown() {
+        reconcileCooldownLock.withLock {
+            noOpReconcileUntilByUser = nil
+        }
+    }
     
     static func scheduleIfNeeded() {
         schedulingQueue.async {
@@ -65,11 +87,19 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
             guard
                 let userID = LoginManager.shared.account?.userID,
                 !userID.isEmpty,
+                let database = UserDatabase.current,
                 let data = userID.data(using: .utf8),
                 let membersHash = SHA3_256.hash(data: data)
             else {
                 Logger.general.error(category: "SyncPrivacyBalanceHistory", message: "Invalid UID, give up")
                 return
+            }
+            let shouldCommit: () -> Bool = {
+                !self.isCancelled
+                    && !MixinService.isStopProcessMessages
+                    && LoginManager.shared.isLoggedIn
+                    && LoginManager.shared.account?.userID == userID
+                    && UserDatabase.current === database
             }
             let members = membersHash.hexEncodedString()
             let now = Int64(floor(Date().timeIntervalSince1970 * Double(MSEC_PER_SEC)))
@@ -79,14 +109,35 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
             )
             
             do {
-                try AssetPriceHistoryDAO.shared.ensureCacheVersion()
+                try AssetPriceHistoryDAO.shared.ensureCacheVersion(
+                    database: database,
+                    shouldCommit: shouldCommit,
+                )
+                guard try PrivacyBalanceHistoryDAO.shared.ensureHistoryVersion(
+                    database: database,
+                    shouldCommit: shouldCommit,
+                ) else {
+                    return
+                }
+            } catch is CancellationError {
+                return
             } catch {
                 Logger.general.error(category: "SyncPrivacyBalanceHistory", message: "Failed to prepare cache: \(error)")
                 return
             }
-            var existing = PrivacyBalanceHistoryDAO.shared.syncState(userID: userID)
+            var existing = PrivacyBalanceHistoryDAO.shared.syncState(userID: userID, database: database)
             if let existingState = existing, existingState.anchorHour > 0 {
-                PrivacyBalanceHistoryDAO.shared.clearAll()
+                do {
+                    guard try PrivacyBalanceHistoryDAO.shared.clearAll(
+                        database: database,
+                        shouldCommit: shouldCommit,
+                    ) else {
+                        return
+                    }
+                } catch {
+                    Logger.general.error(category: "SyncPrivacyBalanceHistory", message: "Failed to reset legacy state: \(error)")
+                    return
+                }
                 existing = nil
             }
             let wasAlreadyCompleted = existing?.completed == true
@@ -107,31 +158,14 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
             var totalRawOutputs = 0
             
             do {
-                while LoginManager.shared.isLoggedIn && !MixinService.isStopProcessMessages && !self.isCancelled {
+                while shouldCommit() {
                     let offset = state.lastSequence < 0 ? 0 : Int(state.lastSequence)
-                    let rawOutputs: [Output]
-                    var attempt = 0
-                    while true {
-                        do {
-                            rawOutputs = try await SafeAPI.outputs(
-                                members: members,
-                                threshold: 1,
-                                offset: offset,
-                                limit: self.pageLimit,
-                                state: nil,
-                                asset: nil,
-                            )
-                            break
-                        } catch MixinAPIError.response(MixinAPIResponseError.tooManyRequests) where attempt < self.maxRateLimitRetries {
-                            try await Task.sleep(nanoseconds: (self.rateLimitBaseDelaySeconds << attempt) * NSEC_PER_SEC)
-                            attempt += 1
-                        } catch let MixinAPIError.httpTransport(.responseValidationFailed(reason: .unacceptableStatusCode(code)))
-                            where code == 429 && attempt < self.maxRateLimitRetries
-                        {
-                            try await Task.sleep(nanoseconds: (self.rateLimitBaseDelaySeconds << attempt) * NSEC_PER_SEC)
-                            attempt += 1
-                        }
-                    }
+                    let rawOutputs = try await self.fetchOutputsPage(
+                        members: members,
+                        offset: offset,
+                        asset: nil,
+                        shouldCommit: shouldCommit,
+                    )
                     pages += 1
                     totalRawOutputs += rawOutputs.count
                     
@@ -150,9 +184,11 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                                 pageDeltas: [:],
                                 expectedLastSequence: expectedLastSequence,
                                 state: nextState,
+                                database: database,
+                                shouldCommit: shouldCommit,
                             )
                             guard applied else {
-                                Logger.general.warn(category: "SyncPrivacyBalanceHistory", message: "Cursor advanced concurrently, aborting")
+                                Logger.general.warn(category: "SyncPrivacyBalanceHistory", message: "Cursor or session changed concurrently, aborting")
                                 return
                             }
                             state = nextState
@@ -167,7 +203,8 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                     let pageMaxSequence = rawOutputs.map { Int64($0.sequence) }.max() ?? expectedLastSequence
                     let (pageDeltas, pageAssets) = WalletBalanceCalculator.accumulateOutputDeltas(
                         outputs: rawOutputs,
-                        lastSequence: expectedLastSequence
+                        lastSequence: expectedLastSequence,
+                        maxSequence: nil,
                     )
                     touchedKernelAssets.formUnion(pageAssets)
                     
@@ -186,9 +223,11 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                         pageDeltas: pageDeltas,
                         expectedLastSequence: expectedLastSequence,
                         state: nextState,
+                        database: database,
+                        shouldCommit: shouldCommit,
                     )
                     guard applied else {
-                        Logger.general.warn(category: "SyncPrivacyBalanceHistory", message: "Cursor advanced concurrently, aborting")
+                        Logger.general.warn(category: "SyncPrivacyBalanceHistory", message: "Cursor or session changed concurrently, aborting")
                         return
                     }
                     state = nextState
@@ -200,65 +239,143 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                     }
                 }
                 
-                guard LoginManager.shared.isLoggedIn && !MixinService.isStopProcessMessages && !self.isCancelled else {
+                guard shouldCommit() else {
                     return
                 }
                 
-                let allDeltas = state.completed ? PrivacyBalanceHistoryDAO.shared.allDeltas() : []
+                let allDeltas = state.completed ? PrivacyBalanceHistoryDAO.shared.allDeltas(database: database) : []
                 if state.completed {
                     for delta in allDeltas {
                         touchedKernelAssets.insert(delta.kernelAssetID)
                     }
                 }
                 if !touchedKernelAssets.isEmpty {
-                    let existingKernelIDs = TokenDAO.shared.existingKernelAssetIDs(in: Array(touchedKernelAssets))
+                    let existingKernelIDs = TokenDAO.shared.existingKernelAssetIDs(
+                        in: Array(touchedKernelAssets),
+                        database: database,
+                    )
                     let missingKernelIDs = touchedKernelAssets.filter { !existingKernelIDs.contains($0) }
                     if !missingKernelIDs.isEmpty {
                         var fetched: [MixinToken] = []
                         for chunk in Array(missingKernelIDs).slices(ofSize: self.tokenFetchChunkSize) {
-                            if !LoginManager.shared.isLoggedIn || MixinService.isStopProcessMessages || self.isCancelled {
-                                break
+                            guard shouldCommit() else {
+                                return
                             }
                             do {
                                 let tokens = try await SafeAPI.assets(ids: chunk)
+                                guard shouldCommit() else {
+                                    return
+                                }
                                 fetched.append(contentsOf: tokens)
                             } catch {
                                 Logger.general.warn(category: "SyncPrivacyBalanceHistory", message: "Failed to resolve \(chunk.count) tokens: \(error)")
                             }
                         }
-                        if !fetched.isEmpty && LoginManager.shared.isLoggedIn && !MixinService.isStopProcessMessages {
-                            TokenDAO.shared.insertOrIgnore(assets: fetched)
+                        if !fetched.isEmpty {
+                            let inserted = try TokenDAO.shared.insertOrIgnore(
+                                assets: fetched,
+                                database: database,
+                                shouldCommit: shouldCommit,
+                            )
+                            guard inserted else {
+                                return
+                            }
                         }
                     }
                 }
                 
                 var reconcileDiffCount = 0
+                var reconciledAssetCount = 0
+                var unresolvedDriftCount = 0
                 if wasAlreadyCompleted,
-                   let localLatestSequence = OutputDAO.shared.latestOutputSequence(),
+                   state.completed,
+                   let localLatestSequence = OutputDAO.shared.latestOutputSequence(database: database),
                    Int64(localLatestSequence) >= state.lastSequence
                 {
                     let liveBalances = WalletBalanceCalculator.sumOutputAmountsByKernel(
-                        outputs: OutputDAO.shared.unspentOutputAmounts()
+                        outputs: OutputDAO.shared.unspentOutputAmounts(
+                            upToSequence: state.lastSequence,
+                            database: database,
+                        )
                     )
                     let diffs = WalletBalanceCalculator.computeReconcileDiffs(
                         allDeltas: allDeltas,
-                        liveBalancesByKernel: liveBalances
+                        liveBalancesByKernel: liveBalances,
                     )
                     reconcileDiffCount = diffs.count
-                    let reconciled = try PrivacyBalanceHistoryDAO.shared.applyReconcileDeltas(
-                        diffs: diffs,
-                        bucketHour: currentHour,
-                        userID: userID,
-                        expectedLastSequence: state.lastSequence,
-                    )
-                    if reconciled && !diffs.isEmpty {
-                        changed = true
+                    for kernelAssetID in diffs.keys.sorted() {
+                        guard shouldCommit() else {
+                            return
+                        }
+                        var assetOffset = 0
+                        var assetLastSequence: Int64 = -1
+                        var rebuiltDeltas: [PrivacyBalanceHistoryDAO.DeltaKey: Decimal] = [:]
+                        while true {
+                            let page = try await self.fetchOutputsPage(
+                                members: members,
+                                offset: assetOffset,
+                                asset: kernelAssetID,
+                                shouldCommit: shouldCommit,
+                            )
+                            if page.isEmpty {
+                                break
+                            }
+                            let pageMaxSequence = page.map { Int64($0.sequence) }.max() ?? assetLastSequence
+                            let (pageDeltas, _) = WalletBalanceCalculator.accumulateOutputDeltas(
+                                outputs: page,
+                                lastSequence: assetLastSequence,
+                                maxSequence: state.lastSequence,
+                            )
+                            for (key, delta) in pageDeltas {
+                                rebuiltDeltas[key, default: 0] += delta
+                            }
+                            let reachedLimit = pageMaxSequence >= state.lastSequence
+                            let reachedEnd = page.count < self.pageLimit || pageMaxSequence <= assetLastSequence
+                            assetLastSequence = max(assetLastSequence, pageMaxSequence)
+                            if reachedLimit || reachedEnd {
+                                break
+                            }
+                            assetOffset = Int(assetLastSequence)
+                        }
+                        let result = try PrivacyBalanceHistoryDAO.shared.replaceAssetDeltas(
+                            kernelAssetID: kernelAssetID,
+                            deltas: rebuiltDeltas.filter { $0.value != 0 },
+                            syncedToHour: currentHour,
+                            userID: userID,
+                            expectedLastSequence: state.lastSequence,
+                            database: database,
+                            shouldCommit: shouldCommit,
+                        )
+                        switch result {
+                        case .aborted:
+                            Logger.general.warn(category: "SyncPrivacyBalanceHistory", message: "Cursor or session changed during asset rebuild, aborting")
+                            return
+                        case .updated:
+                            reconciledAssetCount += 1
+                            changed = true
+                        case .unchanged:
+                            unresolvedDriftCount += 1
+                        }
                     }
+                    Self.reconcileCooldownLock.withLock {
+                        if !diffs.isEmpty && reconciledAssetCount == 0 && unresolvedDriftCount > 0 {
+                            Self.noOpReconcileUntilByUser = (
+                                userID: userID,
+                                until: Date().addingTimeInterval(Self.noOpReconcileCooldownInterval),
+                            )
+                        } else if Self.noOpReconcileUntilByUser?.userID == userID {
+                            Self.noOpReconcileUntilByUser = nil
+                        }
+                    }
+                }
+                
+                guard shouldCommit() else {
+                    return
                 }
                 
                 Logger.general.info(
                     category: "SyncPrivacyBalanceHistory",
-                    message: "Done mode=\(mode), pages=\(pages), outputs=\(totalRawOutputs), deltas=\(allDeltas.count), reconcileDiffs=\(reconcileDiffCount), lastSequence=\(state.lastSequence)"
+                    message: "Done mode=\(mode), pages=\(pages), outputs=\(totalRawOutputs), deltas=\(allDeltas.count), reconcileDiffs=\(reconcileDiffCount), reconciledAssets=\(reconciledAssetCount), lastSequence=\(state.lastSequence)"
                 )
                 var didSchedulePreSync = false
                 if state.completed {
@@ -273,6 +390,8 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                         userInfo: [UserInfoKey.didSchedulePreSync: didSchedulePreSync],
                     )
                 }
+            } catch is CancellationError {
+                return
             } catch MixinAPIError.response(MixinAPIResponseError.unauthorized) {
                 Logger.general.error(category: "SyncPrivacyBalanceHistory", message: "Unauthorized, stop syncing")
             } catch let MixinAPIError.httpTransport(.responseValidationFailed(reason: .unacceptableStatusCode(code))) where code == 401 {
@@ -282,6 +401,48 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
             }
         }
         return true
+    }
+    
+    private func fetchOutputsPage(
+        members: String,
+        offset: Int,
+        asset: String?,
+        shouldCommit: () -> Bool,
+    ) async throws -> [Output] {
+        var attempt = 0
+        while true {
+            guard shouldCommit() else {
+                throw CancellationError()
+            }
+            do {
+                let rawOutputs = try await SafeAPI.outputs(
+                    members: members,
+                    threshold: 1,
+                    offset: offset,
+                    limit: self.pageLimit,
+                    state: nil,
+                    asset: asset,
+                )
+                guard shouldCommit() else {
+                    throw CancellationError()
+                }
+                return rawOutputs
+            } catch MixinAPIError.response(MixinAPIResponseError.tooManyRequests) where attempt < self.maxRateLimitRetries {
+                guard shouldCommit() else {
+                    throw CancellationError()
+                }
+                try await Task.sleep(nanoseconds: (self.rateLimitBaseDelaySeconds << attempt) * NSEC_PER_SEC)
+                attempt += 1
+            } catch let MixinAPIError.httpTransport(.responseValidationFailed(reason: .unacceptableStatusCode(code)))
+                where code == 429 && attempt < self.maxRateLimitRetries
+            {
+                guard shouldCommit() else {
+                    throw CancellationError()
+                }
+                try await Task.sleep(nanoseconds: (self.rateLimitBaseDelaySeconds << attempt) * NSEC_PER_SEC)
+                attempt += 1
+            }
+        }
     }
     
 }

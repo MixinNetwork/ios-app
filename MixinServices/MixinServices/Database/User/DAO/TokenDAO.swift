@@ -284,7 +284,7 @@ public final class TokenDAO: UserDatabaseDAO {
         return results
     }
     
-    public func existingKernelAssetIDs(in kernelAssetIDs: [String]) -> Set<String> {
+    public func existingKernelAssetIDs(in kernelAssetIDs: [String], database: Database) -> Set<String> {
         guard !kernelAssetIDs.isEmpty else {
             return []
         }
@@ -293,18 +293,26 @@ public final class TokenDAO: UserDatabaseDAO {
         for start in stride(from: 0, to: kernelAssetIDs.count, by: chunkSize) {
             let chunk = Array(kernelAssetIDs[start..<min(start + chunkSize, kernelAssetIDs.count)])
             let query: GRDB.SQL = "SELECT kernel_asset_id FROM tokens WHERE kernel_asset_id IN \(chunk)"
-            let ids: [String] = db.select(with: query)
+            let ids: [String] = database.select(with: query)
             existing.formUnion(ids)
         }
         return existing
     }
     
-    public func insertOrIgnore(assets: [MixinToken]) {
+    public func insertOrIgnore(
+        assets: [MixinToken],
+        database: Database,
+        shouldCommit: () -> Bool,
+    ) throws -> Bool {
         guard !assets.isEmpty else {
-            return
+            return true
         }
-        db.write { db in
+        return try database.writeAndReturnError { db in
+            guard shouldCommit() else {
+                return false
+            }
             try assets.insert(db, onConflict: .ignore)
+            return true
         }
     }
     

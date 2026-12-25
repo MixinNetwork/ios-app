@@ -2097,6 +2097,7 @@
 "wallet" = "Кошелек";
 "wallet_already_added" = "Этот кошелек уже добавлен";
 "wallet_already_imported" = "Этот кошелек уже импортирован";
+"wallet_balance_1y" = "1Y";
 "wallet_balance_no_data" = "История баланса недоступна";
 "wallet_buy_option_apple_pay_or_card" = "Apple Pay или Card";
 "wallet_buy_option_apple_pay_or_card_desc" = "Используйте Apple Pay, кредитную или дебетовую карту, чтобы мгновенно покупать криптовалюту.";

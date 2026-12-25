@@ -977,11 +977,11 @@
 "membership_advance" = "進階版";
 "membership_advance_description" = "在多裝置上使用多個金鑰，避免單點故障，並在金鑰丟失時獲得去中心化的恢復服務。";
 "membership_benefit_create_safe" = "可建立 %d 個金庫。";
-"membership_benefit_free_inheritance_service" = "免費使用財富傳承服務";
+"membership_benefit_free_inheritance_service" = "財富傳承服務免費使用。";
 "membership_benefit_free_recovery_service" = "資產恢復服務免費使用。";
 "membership_benefit_get_stars" = "得到 %d 個 Mixin Stars。";
-"membership_benefit_mixin_card_platinum" = "免費的 Visa Platinum 信用卡";
-"membership_benefit_mixin_card_signature" = "免費的 Visa Signature 信用卡";
+"membership_benefit_mixin_card_platinum" = "免費的 Visa Platinum 信用卡。";
+"membership_benefit_mixin_card_signature" = "免費的 Visa Signature 信用卡。";
 "membership_benefit_paid_recovery_service" = "支付 %d Mixin Stars 使用資產恢復服務。";
 "membership_benefit_safe_members" = "每個金庫最多 %1$d 個共管人，所有金庫最多 %2$d 個共管人。";
 "membership_elite" = "開拓版";

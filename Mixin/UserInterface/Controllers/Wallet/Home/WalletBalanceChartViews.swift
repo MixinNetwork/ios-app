@@ -717,8 +717,8 @@ final class WalletPnLBarChartView: UIView {
         
         let risingColor = MarketColor.rising.uiColor.resolvedColor(with: traitCollection)
         let fallingColor = MarketColor.falling.uiColor.resolvedColor(with: traitCollection)
-        let outlineColor = (R.color.outline_primary() ?? .separator).resolvedColor(with: traitCollection)
-        let zeroLineColor = (R.color.text() ?? .label).resolvedColor(with: traitCollection).withAlphaComponent(0.55)
+        let gridLineColor = UIColor(displayP3RgbValue: 0xB3B3B3, alpha: 0.6)
+        let zeroLineColor = UIColor(displayP3RgbValue: 0x999999)
         let dimmedColor = (R.color.text_tertiary() ?? .secondaryLabel).resolvedColor(with: traitCollection).withAlphaComponent(0.25)
         
         let plotHeight = max(bounds.height - Self.topScrubSpace - Self.bottomInset, 1)
@@ -858,7 +858,7 @@ final class WalletPnLBarChartView: UIView {
                 let gridLayer = gridLineLayers[gridLayerIndex]
                 gridLayer.frame = bounds
                 gridLayer.path = gridPath
-                gridLayer.strokeColor = outlineColor.withAlphaComponent(0.35).cgColor
+                gridLayer.strokeColor = gridLineColor.cgColor
                 gridLayerIndex += 1
             }
         }

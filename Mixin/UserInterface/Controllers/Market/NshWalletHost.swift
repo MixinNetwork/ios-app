@@ -27,6 +27,11 @@ final class NshWalletHost {
         return nil
     }
 
+    // The app is still inactive right after Face ID, so only reject when it is in the background.
+    private var isInForeground: Bool {
+        UIApplication.shared.applicationState != .background
+    }
+
     func install(on page: NshAppView, presenter: UIViewController) {
         self.presenter = presenter
         page.handle("wallet.bootstrap") { [weak self] _, reply in
@@ -43,7 +48,7 @@ final class NshWalletHost {
                       let request = data as? [String: Any], request["walletRef"] as? String == self.reference,
                       let params = request["params"] as? [String: Any], let address = self.address,
                       let presenter = self.presenter, presenter.viewIfLoaded?.window != nil,
-                      UIApplication.shared.applicationState == .active else { return reply.reject("STALE_SESSION") }
+                      self.isInForeground else { return reply.reject("STALE_SESSION") }
                 self.handle(method, params, address: address, presenter: presenter, reply: reply)
             }
         }
@@ -98,9 +103,8 @@ final class NshWalletHost {
         }
         let intent = NshApprovalIntent(wallet: wallet, address: address, approvals: approvals, reply: reply) { [weak self, reference] in
             guard let self else { return false }
-            // The app is still inactive right after Face ID, so only reject when it is in the background.
             return self.reference == reference && self.userID == myUserId &&
-                self.address?.destination == address.destination && UIApplication.shared.applicationState != .background
+                self.address?.destination == address.destination && self.isInForeground
         }
         top.present(AuthenticationViewController(intent: intent), animated: true)
     }

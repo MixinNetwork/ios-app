@@ -19,6 +19,12 @@ final class AuthenticationPreviewInfoCell: UITableViewCell {
     @IBOutlet weak var contentLeadingConstraint: NSLayoutConstraint!
     @IBOutlet weak var contentTrailingConstraint: NSLayoutConstraint!
     
+    var infoButtonAccessibilityLabel: String? {
+        didSet {
+            infoButton?.accessibilityLabel = infoButtonAccessibilityLabel
+        }
+    }
+    
     var onInfo: (() -> Void)? {
         didSet {
             if onInfo == nil {
@@ -34,6 +40,7 @@ final class AuthenticationPreviewInfoCell: UITableViewCell {
                 }
                 infoImageView = imageView
                 let button = UIButton(type: .system)
+                button.accessibilityLabel = infoButtonAccessibilityLabel
                 button.addTarget(self, action: #selector(showInfo(_:)), for: .touchUpInside)
                 contentView.addSubview(button)
                 button.snp.makeConstraints { make in
@@ -92,6 +99,7 @@ final class AuthenticationPreviewInfoCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         onInfo = nil
+        infoButtonAccessibilityLabel = nil
     }
     
     func setPrimaryLabel(usesBoldFont: Bool) {

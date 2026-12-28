@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-version=0.11.0
-checksum=3f0803d82c8cc8b9d795c52a884b7a3de4a7d8b7dfe9e7292c8c60e2edc9ecf2
+version=0.11.1
+checksum=3d01eb66dca7d8f3402506ca27c8c5fe0778e7606e972faf5f62d4787e1d6541
 archive="${PROJECT_TEMP_DIR}/nsh-embed-ios-$version.zip"
 if [ ! -f "$archive" ]; then
     curl -fsSL --retry 2 "https://github.com/longbridge/nsh/releases/download/v$version/nsh-embed-ios.zip" -o "$archive.tmp"

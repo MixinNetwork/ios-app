@@ -1941,6 +1941,7 @@
 		A4CA443696B22E66A5805F4D /* HTTPClient+Stickers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F3381CFC38E8A5C8AFA3138 /* HTTPClient+Stickers.swift */; };
 		A5D29ED8DFBE6005FCAF0812 /* AddressBookTokenLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0FB93922BC261FB993C356B /* AddressBookTokenLoader.swift */; };
 		A65448A42526BDCCD72ADEC8 /* NamedLargeNumberFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 008E93FDE49CE248A4468C98 /* NamedLargeNumberFormatter.swift */; };
+		A7D3C41E30E1F20000B4C601 /* RestoreJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D3C41F30E1F20000B4C601 /* RestoreJob.swift */; };
 		A88ADA14E79C590137899B8D /* TIPSecretUpdateRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = F78CE052E177AD25A08A3F68 /* TIPSecretUpdateRequest.swift */; };
 		A96D2DF95DF74A2BAE691D24 /* GalleryWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96D2DF95DF74A2BAE691D23 /* GalleryWindow.swift */; };
 		A96D2DF95DF74A2BAE691D26 /* GalleryTransitionOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A96D2DF95DF74A2BAE691D25 /* GalleryTransitionOverlayView.swift */; };
@@ -2059,7 +2060,6 @@
 		DF1A2C60219BCACC004EFD68 /* ClockSkewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF1A2C5F219BCACB004EFD68 /* ClockSkewViewController.swift */; };
 		DF1F277C21A53585009A74C6 /* BackupViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF1F277B21A53585009A74C6 /* BackupViewController.swift */; };
 		DF1F278421A5637B009A74C6 /* BackupJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF1F278321A5637B009A74C6 /* BackupJob.swift */; };
-		A7D3C41E30E1F20000B4C601 /* RestoreJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D3C41F30E1F20000B4C601 /* RestoreJob.swift */; };
 		DF1F278621A59A60009A74C6 /* BackupJobQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF1F278521A59A60009A74C6 /* BackupJobQueue.swift */; };
 		DF2819752014669E001EE5FA /* RefreshAccountTask.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF2819742014669E001EE5FA /* RefreshAccountTask.swift */; };
 		DF2A24481FC7CFA8003A8C1E /* LocalAuthentication.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DF2A24471FC7CF87003A8C1E /* LocalAuthentication.framework */; };
@@ -4225,6 +4225,7 @@
 		A330B2CBB2464F5178F727BA /* AssetPrecisionResponse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetPrecisionResponse.swift; sourceTree = "<group>"; };
 		A5485CE71DE643F99AFF800F /* RecoverRawTransactionTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoverRawTransactionTask.swift; sourceTree = "<group>"; };
 		A79552A3E007334B2C3FAA68 /* AddressViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressViewController.swift; sourceTree = "<group>"; };
+		A7D3C41F30E1F20000B4C601 /* RestoreJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestoreJob.swift; sourceTree = "<group>"; };
 		A824861B1E034357A3DD3C26 /* AddressBookInfoCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBookInfoCell.swift; sourceTree = "<group>"; };
 		A96D2DF95DF74A2BAE691D23 /* GalleryWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryWindow.swift; sourceTree = "<group>"; };
 		A96D2DF95DF74A2BAE691D25 /* GalleryTransitionOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryTransitionOverlayView.swift; sourceTree = "<group>"; };
@@ -4329,7 +4330,6 @@
 		DF1A2C5F219BCACB004EFD68 /* ClockSkewViewController.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ClockSkewViewController.swift; sourceTree = "<group>"; };
 		DF1F277B21A53585009A74C6 /* BackupViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupViewController.swift; sourceTree = "<group>"; };
 		DF1F278321A5637B009A74C6 /* BackupJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupJob.swift; sourceTree = "<group>"; };
-		A7D3C41F30E1F20000B4C601 /* RestoreJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestoreJob.swift; sourceTree = "<group>"; };
 		DF1F278521A59A60009A74C6 /* BackupJobQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupJobQueue.swift; sourceTree = "<group>"; };
 		DF2819742014669E001EE5FA /* RefreshAccountTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefreshAccountTask.swift; sourceTree = "<group>"; };
 		DF2A24471FC7CF87003A8C1E /* LocalAuthentication.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = LocalAuthentication.framework; path = System/Library/Frameworks/LocalAuthentication.framework; sourceTree = SDKROOT; };

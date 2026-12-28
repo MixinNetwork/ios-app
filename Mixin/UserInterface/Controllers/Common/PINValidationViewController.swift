@@ -84,7 +84,7 @@ class PINValidationViewController: UIViewController {
                 }
                 loadingIndicator.stopAnimating()
                 client.userDefaults.wallet.modify(.periodicPINVerificationInterval) { interval in
-                    interval = min(PeriodicPINVerificationInterval.max, interval * 2)
+                    interval = min(PeriodicPINVerificationInterval.max, max(PeriodicPINVerificationInterval.min, interval * 2))
                 }
                 client.userDefaults.wallet[.lastPINVerifiedDate] = Date()
                 self.onSuccess?(pin)

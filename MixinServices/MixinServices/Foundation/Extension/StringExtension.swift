@@ -97,7 +97,142 @@ public extension String {
     }
     
     func toUTCDate() -> Date {
-        return DateFormatter.iso8601Full.date(from: self) ?? Date()
+        if let date = DateFormatter.iso8601Full.date(from: self) {
+            return date
+        } else if let date = DateFormatter.iso8601.date(from: self) {
+            return date
+        } else {
+            return Date()
+        }
+    }
+    
+    // Parses an RFC3339 / RFC3339Nano timestamp into exact UTC epoch nanoseconds without Double precision loss.
+    func rfc3339NanoEpochNanoseconds() -> Int64? {
+        let bytes = Array(utf8)
+        guard bytes.count >= 20 else {
+            return nil
+        }
+        func parseDigits(from start: Int, count: Int) -> Int? {
+            guard start + count <= bytes.count else {
+                return nil
+            }
+            var value = 0
+            for index in start..<(start + count) {
+                let byte = bytes[index]
+                guard byte >= 48 && byte <= 57 else {
+                    return nil
+                }
+                value = value * 10 + Int(byte - 48)
+            }
+            return value
+        }
+        guard
+            bytes[4] == 45, // '-'
+            bytes[7] == 45, // '-'
+            bytes[10] == 84 || bytes[10] == 116, // 'T' or 't'
+            bytes[13] == 58, // ':'
+            bytes[16] == 58, // ':'
+            let year = parseDigits(from: 0, count: 4),
+            let month = parseDigits(from: 5, count: 2),
+            let day = parseDigits(from: 8, count: 2),
+            let hour = parseDigits(from: 11, count: 2),
+            let minute = parseDigits(from: 14, count: 2),
+            let second = parseDigits(from: 17, count: 2),
+            (1...12).contains(month),
+            (0...23).contains(hour),
+            (0...59).contains(minute),
+            (0...59).contains(second)
+        else {
+            return nil
+        }
+        let isLeapYear = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+        let maxDay: Int
+        switch month {
+        case 2:
+            maxDay = isLeapYear ? 29 : 28
+        case 4, 6, 9, 11:
+            maxDay = 30
+        default:
+            maxDay = 31
+        }
+        guard (1...maxDay).contains(day) else {
+            return nil
+        }
+        
+        var cursor = 19
+        var nanoseconds: Int64 = 0
+        if cursor < bytes.count && bytes[cursor] == 46 { // '.'
+            cursor += 1
+            var digits = 0
+            while cursor < bytes.count {
+                let byte = bytes[cursor]
+                guard byte >= 48 && byte <= 57 else {
+                    break
+                }
+                if digits < 9 {
+                    nanoseconds = nanoseconds * 10 + Int64(byte - 48)
+                }
+                digits += 1
+                cursor += 1
+            }
+            guard digits > 0 else {
+                return nil
+            }
+            if digits < 9 {
+                for _ in digits..<9 {
+                    nanoseconds *= 10
+                }
+            }
+        }
+        
+        guard cursor < bytes.count else {
+            return nil
+        }
+        let timezoneOffsetSeconds: Int64
+        let tzByte = bytes[cursor]
+        if tzByte == 90 || tzByte == 122 { // 'Z' or 'z'
+            guard cursor + 1 == bytes.count else {
+                return nil
+            }
+            timezoneOffsetSeconds = 0
+        } else if tzByte == 43 || tzByte == 45 { // '+' or '-'
+            guard
+                cursor + 6 == bytes.count,
+                bytes[cursor + 3] == 58, // ':'
+                let tzHour = parseDigits(from: cursor + 1, count: 2),
+                let tzMinute = parseDigits(from: cursor + 4, count: 2),
+                (0...23).contains(tzHour),
+                (0...59).contains(tzMinute)
+            else {
+                return nil
+            }
+            let sign: Int64 = tzByte == 43 ? 1 : -1
+            timezoneOffsetSeconds = sign * (Int64(tzHour) * 3600 + Int64(tzMinute) * 60)
+        } else {
+            return nil
+        }
+        
+        let adjustedYear = Int64(month <= 2 ? year - 1 : year)
+        let era = (adjustedYear >= 0 ? adjustedYear : adjustedYear - 399) / 400
+        let yearOfEra = adjustedYear - era * 400
+        let monthValue = Int64(month)
+        let dayOfYear = (153 * (monthValue + (monthValue > 2 ? -3 : 9)) + 2) / 5 + Int64(day) - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        let daysSinceEpoch = era * 146097 + dayOfEra - 719468
+        let epochSeconds = daysSinceEpoch * 86400
+            + Int64(hour) * 3600
+            + Int64(minute) * 60
+            + Int64(second)
+            - timezoneOffsetSeconds
+        let (secondsInNanoseconds, mulOverflow) = epochSeconds.multipliedReportingOverflow(by: Int64(NSEC_PER_SEC))
+        guard !mulOverflow else {
+            return nil
+        }
+        let (totalNanoseconds, addOverflow) = secondsInNanoseconds.addingReportingOverflow(nanoseconds)
+        guard !addOverflow else {
+            return nil
+        }
+        return totalNanoseconds
     }
     
     func positiveHashCode() -> Int {

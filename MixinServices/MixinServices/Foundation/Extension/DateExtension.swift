@@ -7,8 +7,10 @@ public extension Date {
     }
 
     func nanosecond() -> Int64 {
-        let nanosecond: Int64 = Int64(Calendar.current.dateComponents([.nanosecond], from: self).nanosecond ?? 0)
-        return Int64(self.timeIntervalSince1970 * 1000000000) + nanosecond
+        let interval = timeIntervalSince1970
+        let wholeSeconds = floor(interval)
+        let fractionalNanoseconds = Int64(((interval - wholeSeconds) * Double(NSEC_PER_SEC)).rounded())
+        return Int64(wholeSeconds) * Int64(NSEC_PER_SEC) + fractionalNanoseconds
     }
     
 }

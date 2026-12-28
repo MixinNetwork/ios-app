@@ -25,7 +25,12 @@ public struct BlazeMessageData: Codable {
         userId = try container.decode(String.self, forKey: .userId)
         messageId = try container.decode(String.self, forKey: .messageId)
         category = try container.decode(String.self, forKey: .category)
-        dataBase64 = try container.decode(String.self, forKey: .dataBase64)
+        if let base64 = try container.decodeIfPresent(String.self, forKey: .dataBase64) {
+            dataBase64 = base64
+        } else {
+            let legacyContainer = try decoder.container(keyedBy: LegacyCodingKeys.self)
+            dataBase64 = try legacyContainer.decodeIfPresent(String.self, forKey: .data) ?? ""
+        }
         status = try container.decode(String.self, forKey: .status)
         createdAt = try container.decode(String.self, forKey: .createdAt)
         updatedAt = try container.decode(String.self, forKey: .updatedAt)
@@ -37,6 +42,10 @@ public struct BlazeMessageData: Codable {
         // When adding new properties, use `decodeIfPresent` to prevent `DecodingError.keyNotFound` when decoding jobs saved by elder version
         silentNotification = try container.decodeIfPresent(Bool.self, forKey: .silentNotification) ?? false
         expireIn = try container.decodeIfPresent(Int64.self, forKey: .expireIn) ?? 0
+    }
+    
+    private enum LegacyCodingKeys: String, CodingKey {
+        case data
     }
     
     enum CodingKeys: String, CodingKey {

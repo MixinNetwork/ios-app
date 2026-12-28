@@ -96,7 +96,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         requestTimeout = 5
         BackgroundMessagingService.shared.end()
         MixinService.isStopProcessMessages = false
+        if canProcessMessages {
+            SendMessageService.shared.processHttpMessages()
+        }
         if WebSocketService.shared.isConnected {
+            if canProcessMessages {
+                if !ReceiveMessageService.shared.isStatusOffsetSynced {
+                    ConcurrentJobQueue.shared.addJob(job: RefreshOffsetJob())
+                }
+                SendMessageService.shared.processWebSocketMessages()
+            }
             DispatchQueue.global().async {
                 guard canProcessMessages else {
                     return

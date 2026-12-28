@@ -152,7 +152,11 @@ extension AppDelegate {
     }
 
     @objc func webSocketDidConnect() {
-        guard canProcessMessages, UIApplication.isApplicationActive else {
+        guard canProcessMessages else {
+            return
+        }
+        ConcurrentJobQueue.shared.addJob(job: RefreshOffsetJob())
+        guard UIApplication.isApplicationActive else {
             return
         }
 
@@ -170,7 +174,6 @@ extension AppDelegate {
             ConcurrentJobQueue.shared.addJob(job: RefreshOneTimePreKeysJob())
         }
         AppGroupUserDefaults.Crypto.oneTimePrekeyRefreshDate = Date()
-        ConcurrentJobQueue.shared.addJob(job: RefreshOffsetJob())
     }
     
     @objc func updateApplicationIconBadgeNumber() {

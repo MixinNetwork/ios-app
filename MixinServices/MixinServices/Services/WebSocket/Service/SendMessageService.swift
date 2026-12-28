@@ -17,7 +17,9 @@ public class SendMessageService: MixinService {
     
     private let dispatchQueue = DispatchQueue(label: "one.mixin.services.queue.send.messages")
     private let httpDispatchQueue = DispatchQueue(label: "one.mixin.services.queue.send.http.messages")
+    private let httpProcessingLock = NSLock()
     private var httpProcessing = false
+    private var needsAnotherHttpPass = false
     
     public func sendPinMessages(items: [MessageItem], conversationId: String, action: TransferPinAction) {
         DispatchQueue.global().async {
@@ -323,60 +325,133 @@ public class SendMessageService: MixinService {
     }
     
     public func processHttpMessages() {
-        guard !httpProcessing else {
+        httpProcessingLock.lock()
+        if httpProcessing {
+            needsAnotherHttpPass = true
+            httpProcessingLock.unlock()
             return
         }
         httpProcessing = true
+        needsAnotherHttpPass = false
+        httpProcessingLock.unlock()
         
         httpDispatchQueue.async {
-            defer {
-                SendMessageService.shared.httpProcessing = false
-            }
             repeat {
-                guard LoginManager.shared.isLoggedIn else {
+                let shouldContinue = self.drainHttpMessages()
+                self.httpProcessingLock.lock()
+                if shouldContinue && self.needsAnotherHttpPass {
+                    self.needsAnotherHttpPass = false
+                    self.httpProcessingLock.unlock()
+                } else {
+                    self.needsAnotherHttpPass = false
+                    self.httpProcessing = false
+                    self.httpProcessingLock.unlock()
                     return
-                }
-                guard !MixinService.isStopProcessMessages else {
-                    return
-                }
-                
-                let jobs = JobDAO.shared.nextBatchJobs(category: .Http, limit: 100)
-                var ackMessages = [AckMessage]()
-                jobs.forEach { (job) in
-                    switch job.action {
-                    case JobAction.SEND_ACK_MESSAGE.rawValue, JobAction.SEND_DELIVERED_ACK_MESSAGE.rawValue:
-                        if let params = job.toBlazeMessage().params, let messageId = params.messageId, let status = params.status {
-                            ackMessages.append(AckMessage(jobId: job.jobId, messageId: messageId, status: status))
-                        }
-                    case JobAction.SEND_ACK_MESSAGES.rawValue:
-                        if let messages = job.toBlazeMessage().params?.messages {
-                            ackMessages += messages.map { AckMessage(jobId: job.jobId, messageId: $0.messageId, status: $0.status!) }
-                        }
-                    default:
-                        break
-                    }
-                }
-                
-                guard ackMessages.count > 0 else {
-                    JobDAO.shared.removeJobs(jobIds: jobs.map{ $0.jobId })
-                    return
-                }
-                
-                for i in stride(from: 0, to: ackMessages.count, by: 100) {
-                    let by = i + 100 > ackMessages.count ? ackMessages.count : i + 100
-                    let messages = Array(ackMessages[i..<by])
-                    if SendMessageService.shared.sendAckMessages(ackMessages: messages) {
-                        JobDAO.shared.removeJobs(jobIds: messages.map{ $0.jobId })
-                    } else {
-                        return
-                    }
                 }
             } while true
         }
     }
     
+    private func drainHttpMessages() -> Bool {
+        repeat {
+            guard LoginManager.shared.isLoggedIn, !MixinService.isStopProcessMessages else {
+                return false
+            }
+            
+            let jobs = JobDAO.shared.nextBatchJobs(category: .Http, limit: 100)
+            guard !jobs.isEmpty else {
+                return true
+            }
+            
+            var emptyJobIds: [String] = []
+            var batches: [[AckMessage]] = []
+            var currentBatch: [AckMessage] = []
+            var remainingCountByJobId: [String: Int] = [:]
+            
+            func appendMessages(_ messages: [AckMessage], for jobId: String) {
+                guard !messages.isEmpty else {
+                    emptyJobIds.append(jobId)
+                    return
+                }
+                remainingCountByJobId[jobId, default: 0] += messages.count
+                // Keep a job's ACKs in a single HTTP request whenever they fit within 100 items.
+                if !currentBatch.isEmpty && messages.count <= 100 && currentBatch.count + messages.count > 100 {
+                    batches.append(currentBatch)
+                    currentBatch.removeAll(keepingCapacity: true)
+                }
+                var start = 0
+                while start < messages.count {
+                    let available = 100 - currentBatch.count
+                    let end = min(start + available, messages.count)
+                    currentBatch.append(contentsOf: messages[start..<end])
+                    start = end
+                    if currentBatch.count == 100 {
+                        batches.append(currentBatch)
+                        currentBatch.removeAll(keepingCapacity: true)
+                    }
+                }
+            }
+            
+            for job in jobs {
+                switch job.action {
+                case JobAction.SEND_ACK_MESSAGE.rawValue, JobAction.SEND_DELIVERED_ACK_MESSAGE.rawValue:
+                    if let params = job.toBlazeMessage().params, let messageId = params.messageId, let status = params.status {
+                        appendMessages([AckMessage(jobId: job.jobId, messageId: messageId, status: status)], for: job.jobId)
+                    } else {
+                        emptyJobIds.append(job.jobId)
+                    }
+                case JobAction.SEND_ACK_MESSAGES.rawValue:
+                    if let messages = job.toBlazeMessage().params?.messages {
+                        let ackMessages = messages.compactMap { message -> AckMessage? in
+                            guard let status = message.status else {
+                                return nil
+                            }
+                            return AckMessage(jobId: job.jobId, messageId: message.messageId, status: status)
+                        }
+                        appendMessages(ackMessages, for: job.jobId)
+                    } else {
+                        emptyJobIds.append(job.jobId)
+                    }
+                default:
+                    emptyJobIds.append(job.jobId)
+                }
+            }
+            if !currentBatch.isEmpty {
+                batches.append(currentBatch)
+            }
+            if !emptyJobIds.isEmpty {
+                JobDAO.shared.removeJobs(jobIds: emptyJobIds)
+            }
+            guard !batches.isEmpty else {
+                continue
+            }
+            
+            for messages in batches {
+                guard SendMessageService.shared.sendAckMessages(ackMessages: messages) else {
+                    return false
+                }
+                var completedJobIds: [String] = []
+                for message in messages {
+                    let remaining = (remainingCountByJobId[message.jobId] ?? 1) - 1
+                    if remaining <= 0 {
+                        remainingCountByJobId.removeValue(forKey: message.jobId)
+                        completedJobIds.append(message.jobId)
+                    } else {
+                        remainingCountByJobId[message.jobId] = remaining
+                    }
+                }
+                if !completedJobIds.isEmpty {
+                    JobDAO.shared.removeJobs(jobIds: completedJobIds)
+                }
+            }
+        } while true
+    }
+    
     private func sendAckMessages(ackMessages: [AckMessage]) -> Bool {
         repeat {
+            guard LoginManager.shared.isLoggedIn, !MixinService.isStopProcessMessages else {
+                return false
+            }
             switch MessageAPI.acknowledgements(ackMessages: ackMessages) {
             case .success:
                 return true

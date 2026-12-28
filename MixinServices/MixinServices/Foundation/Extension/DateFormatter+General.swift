@@ -17,4 +17,12 @@ public extension DateFormatter {
         return formatter
     }()
     
+    static let iso8601: DateFormatter = {
+        let formatter = DateFormatter(dateFormat: "yyyy-MM-dd'T'HH:mm:ssZZZZZ")
+        formatter.locale = .enUSPOSIX
+        formatter.calendar = Calendar(identifier: .iso8601)
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter
+    }()
+    
 }

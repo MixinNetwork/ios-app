@@ -1145,6 +1145,10 @@ public final class UserDatabase: Database {
             }
         }
         
+        migrator.registerMigration("pending_message_statuses") { db in
+            try db.execute(sql: "CREATE TABLE IF NOT EXISTS pending_message_statuses(message_id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        }
+        
         return migrator
     }
     

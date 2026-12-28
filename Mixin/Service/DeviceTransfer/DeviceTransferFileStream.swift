@@ -191,6 +191,8 @@ fileprivate final class DeviceTransferFileStreamImpl: DeviceTransferFileStream {
                 }
             }
             do {
+                // Attachment directories don't exist on a new install
+                try fileManager.createDirectoryIfNotExists(at: destinationURL.deletingLastPathComponent())
                 try fileManager.copyItem(at: tempURL, to: destinationURL)
             } catch {
                 logger.error(category: "DeviceTransferFileStream", message: "\(id) Not copied: \(error)")

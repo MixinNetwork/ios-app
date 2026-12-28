@@ -292,6 +292,7 @@ extension BackupViewController {
                 return
             }
             do {
+                try FileManager.default.createDirectoryIfNotExists(at: targetUrl.deletingLastPathComponent())
                 try FileManager.default.copyItem(at: url, to: targetUrl)
                 try FileManager.default.removeItem(at: url)
             } catch {

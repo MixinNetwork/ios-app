@@ -76,6 +76,12 @@ final class CommonWalletViewController: WalletViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         reloadTokensFromRemote()
+        switch availability {
+        case .always:
+            break
+        case .never, .afterImportingMnemonics, .afterImportingPrivateKey:
+            reloadData()
+        }
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -561,7 +567,7 @@ extension CommonWalletViewController {
             if AppGroupUserDefaults.Wallet.dappConnectionWalletID != wallet.walletID {
                 AppGroupUserDefaults.Wallet.dappConnectionWalletID = wallet.walletID
                 UIApplication.shared.homeContainerViewController?.clipSwitcher.reloadWebViews()
-                WalletConnectService.shared.updateSessions(with: wallet)
+                WalletConnectService.shared.disconnectAllSessions()
             }
         case .never, .afterImportingMnemonics, .afterImportingPrivateKey:
             break

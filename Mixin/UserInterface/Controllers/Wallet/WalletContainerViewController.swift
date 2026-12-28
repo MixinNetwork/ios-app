@@ -69,6 +69,11 @@ final class WalletContainerViewController: UIViewController {
         case .privacy, .safe:
             viewController = PrivacyWalletViewController()
         case .common(let wallet):
+            if wallet.hasSecret(), AppGroupUserDefaults.Wallet.dappConnectionWalletID != wallet.walletID {
+                AppGroupUserDefaults.Wallet.dappConnectionWalletID = wallet.walletID
+                UIApplication.shared.homeContainerViewController?.clipSwitcher.reloadWebViews()
+                WalletConnectService.shared.disconnectAllSessions()
+            }
             viewController = CommonWalletViewController(wallet: wallet)
         }
         summary.willMove(toParent: nil)

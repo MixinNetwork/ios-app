@@ -176,12 +176,12 @@ final class AppInfoViewController: UIViewController {
             ]
             result.append(accountItems)
             
-            let solanaAddress = Web3AddressDAO.shared
-                .currentSelectedWalletAddress(chainID: ChainID.solana)?.destination ?? ""
-            let evmAddress = Web3AddressDAO.shared
-                .currentSelectedWalletAddress(chainID: ChainID.ethereum)?.destination ?? ""
-            let btcAddress = Web3AddressDAO.shared
-                .currentSelectedWalletAddress(chainID: ChainID.bitcoin)?.destination ?? ""
+            let solanaAddress = Web3Wallet
+                .dappConnectionWalletAddress(chainID: ChainID.solana)?.destination ?? ""
+            let evmAddress = Web3Wallet
+                .dappConnectionWalletAddress(chainID: ChainID.ethereum)?.destination ?? ""
+            let btcAddress = Web3Wallet
+                .dappConnectionWalletAddress(chainID: ChainID.bitcoin)?.destination ?? ""
             let web3Items = [
                 Item(title: "Solana Address", value: solanaAddress),
                 Item(title: "EVM Address", value: evmAddress),

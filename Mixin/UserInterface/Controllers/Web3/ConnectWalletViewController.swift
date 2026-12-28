@@ -108,11 +108,13 @@ final class ConnectWalletViewController: WalletIdentifyingAuthenticationPreviewV
         replaceTrayView(with: nil, animation: .vertical)
         Task.detached { [addresses, proposal, events] in
             do {
-                let accounts = try addresses.map { (chain, address) in
-                    try WalletConnectUtils.Account(
-                        blockchain: chain.caip2,
-                        accountAddress: address.destination
-                    )
+                let accounts = try addresses.flatMap { (chain, address) in
+                    try chain.allCAIP2.map { caip2 in
+                        try WalletConnectUtils.Account(
+                            blockchain: caip2,
+                            accountAddress: address.destination
+                        )
+                    }
                 }
                 try await withCheckedThrowingContinuation { continuation in
                     AccountAPI.verify(pin: pin) { result in
@@ -124,10 +126,11 @@ final class ConnectWalletViewController: WalletIdentifyingAuthenticationPreviewV
                         }
                     }
                 }
+                let chains = addresses.keys.flatMap(\.allCAIP2)
                 let methods = WalletConnectSession.Method.allCases.map(\.rawValue)
                 let sessionNamespaces = try AutoNamespaces.build(
                     sessionProposal: proposal,
-                    chains: addresses.keys.map(\.caip2),
+                    chains: chains,
                     methods: methods,
                     events: Array(events),
                     accounts: accounts

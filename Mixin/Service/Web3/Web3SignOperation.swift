@@ -245,7 +245,7 @@ final class Web3SignWithBrowserWalletOperation: Web3SignOperation {
                     try await sendImpl?(data.hexEncodedString())
                 } else {
                     let output: [String: Any] = [
-                        "account": ["publicKey": address],
+                        "account": ["publicKey": address.destination],
                         "signedMessage": signedMessage.base58EncodedString(),
                         "signature": signature
                     ]

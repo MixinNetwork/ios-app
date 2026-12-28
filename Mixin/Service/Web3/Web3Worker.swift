@@ -68,7 +68,7 @@ final class Web3Worker {
                 send(error: "Unknown Chain", to: request)
                 return
             }
-            guard let address = Web3AddressDAO.shared.currentSelectedWalletAddress(chainID: ChainID.ethereum)?.destination else {
+            guard let address = Web3Wallet.dappConnectionWalletAddress(chainID: ChainID.ethereum)?.destination else {
                 showAutoHiddenHud(style: .error, text: "Account Locked")
                 send(error: "Account Locked", to: request)
                 return
@@ -102,9 +102,9 @@ final class Web3Worker {
     private func requestAccounts(json: [String: Any], to request: Request) {
         let address = switch request.network {
         case .ethereum:
-            Web3AddressDAO.shared.currentSelectedWalletAddress(chainID: ChainID.ethereum)
+            Web3Wallet.dappConnectionWalletAddress(chainID: ChainID.ethereum)
         case .solana:
-            Web3AddressDAO.shared.currentSelectedWalletAddress(chainID: ChainID.solana)
+            Web3Wallet.dappConnectionWalletAddress(chainID: ChainID.solana)
         }
         guard let address = address?.destination else {
             send(error: "Account Locked", to: request)
@@ -121,7 +121,7 @@ final class Web3Worker {
     }
     
     private func signMessage(data: Data, to request: Request, proposer: Web3DappProposer) {
-        guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+        guard let wallet = Web3Wallet.dappConnectionWallet() else {
             send(error: "No Wallet", to: request)
             return
         }
@@ -161,7 +161,7 @@ final class Web3Worker {
     }
     
     private func signTypedData(data: Data, to request: Request, proposer: Web3DappProposer) {
-        guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+        guard let wallet = Web3Wallet.dappConnectionWallet() else {
             send(error: "No Wallet", to: request)
             return
         }
@@ -205,7 +205,7 @@ final class Web3Worker {
             send(error: "Invalid Data", to: request)
             return
         }
-        guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+        guard let wallet = Web3Wallet.dappConnectionWallet() else {
             send(error: "No Wallet", to: request)
             return
         }
@@ -257,7 +257,7 @@ final class Web3Worker {
             send(error: "Invalid Data", to: request)
             return
         }
-        guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+        guard let wallet = Web3Wallet.dappConnectionWallet() else {
             send(error: "No Wallet", to: request)
             return
         }
@@ -283,7 +283,7 @@ final class Web3Worker {
         }
         
         var message = "\(proposer.host) wants you to sign in with your Solana account:\n"
-        message += "\(myAddress)"
+        message += myAddress.destination
         if let statement = input["statement"] as? String {
             message += "\n\n\(statement)"
         }
@@ -338,7 +338,7 @@ final class Web3Worker {
         if let exp = input["expirationTime"] as? String {
             guard
                 let expDate = DateFormatter.iso8601Full.date(from: exp),
-                expDate.timeIntervalSinceNow <= 0
+                expDate.timeIntervalSinceNow > 0
             else {
                 send(error: "Invalid expirationTime", to: request)
                 return
@@ -406,7 +406,7 @@ final class Web3Worker {
             send(error: "Invalid Data", to: request)
             return
         }
-        guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+        guard let wallet = Web3Wallet.dappConnectionWallet() else {
             send(error: "No Wallet", to: request)
             return
         }

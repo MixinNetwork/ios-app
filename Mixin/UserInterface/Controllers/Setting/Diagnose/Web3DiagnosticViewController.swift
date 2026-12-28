@@ -98,6 +98,14 @@ extension Web3DiagnosticViewController: UITableViewDelegate {
         case (3, 0):
             AppGroupKeychain.deleteAllImportedMnemonics()
             AppGroupKeychain.deleteAllImportedPrivateKey()
+            if let walletID = AppGroupUserDefaults.Wallet.dappConnectionWalletID,
+               let wallet = Web3WalletDAO.shared.wallet(id: walletID),
+               !wallet.hasSecret()
+            {
+                AppGroupUserDefaults.Wallet.dappConnectionWalletID = nil
+                UIApplication.shared.homeContainerViewController?.clipSwitcher.reloadWebViews()
+                WalletConnectService.shared.disconnectAllSessions()
+            }
             showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
         case (4, 0):
             Web3OrderDAO.shared.deleteAll()

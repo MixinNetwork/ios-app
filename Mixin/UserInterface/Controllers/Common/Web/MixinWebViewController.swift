@@ -65,19 +65,17 @@ final class MixinWebViewController: WebViewController {
         return view
     }()
     private lazy var clipSwitcher = UIApplication.shared.homeContainerViewController?.clipSwitcher
-    private lazy var web3Worker = Web3Worker(webView: webView,
-                                             evmChain: defaultEVMChain,
-                                             solanaChain: .solana)
     
     private weak var loadingFailureViewIfLoaded: UIView?
     
+    private var web3Worker: Web3Worker?
     private var isMessageHandlerAdded = true
     private var webViewTitleObserver: NSKeyValueObservation?
     private var hasSavedAsRecentSearch = false
     
     private var web3ProviderScripts: [WKUserScript]? {
         let evmConfig: Script.EVMConfig? = {
-            guard let address = Web3AddressDAO.shared.currentSelectedWalletAddress(chainID: ChainID.ethereum)?.destination else {
+            guard let address = Web3Wallet.dappConnectionWalletAddress(chainID: ChainID.ethereum)?.destination else {
                 return nil
             }
             let chain = defaultEVMChain
@@ -91,7 +89,7 @@ final class MixinWebViewController: WebViewController {
             return .init(address: address, chainID: chainID, rpcURL: rpcServerURL)
         }()
         let solanaConfig: Script.SolanaConfig? = {
-            if Web3AddressDAO.shared.currentSelectedWalletAddress(chainID: ChainID.solana) != nil,
+            if Web3Wallet.dappConnectionWalletAddress(chainID: ChainID.solana) != nil,
                let rpcURL = Web3Chain.solana.rpcServerURL
             {
                 Script.SolanaConfig(rpcURL: rpcURL)
@@ -128,12 +126,18 @@ final class MixinWebViewController: WebViewController {
         }
         loadingIndicator.startAnimating()
         showPageTitleConstraint.priority = context.isImmersive ? .defaultLow : .defaultHigh
+        loadWebView()
+    }
+    
+    override func reloadWebView() {
+        super.reloadWebView()
         webView.navigationDelegate = self
         webView.uiDelegate = self
         if #available(iOS 16.4, *) {
             webView.isInspectable = DiagnoseSwitches.isWebViewInspectable
         }
-        loadWebView()
+        web3Worker = nil
+        isMessageHandlerAdded = true
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -400,8 +404,19 @@ extension MixinWebViewController: WebViewMessageHandler.Delegate {
         case .getAssets(let assetIDs, let callback):
             reportAssetsIfVerified(ids: assetIDs, callback: callback)
         case .web3Bridge(let json, let host):
+            let worker: Web3Worker
+            if let existing = web3Worker {
+                worker = existing
+            } else {
+                worker = Web3Worker(
+                    webView: webView,
+                    evmChain: defaultEVMChain,
+                    solanaChain: .solana
+                )
+                web3Worker = worker
+            }
             let proposer = Web3DappProposer(name: webView.title ?? "(no title)", host: host)
-            web3Worker.handleRequest(json: json, proposer: proposer)
+            worker.handleRequest(json: json, proposer: proposer)
         case .signBotSignature(let callback):
             webView.evaluateJavaScript(callback)
         case .openInBrowser(let url):
@@ -839,21 +854,24 @@ extension MixinWebViewController {
             var configs = ""
             if let evm {
                 configs.append("""
-                    ethereum: {
-                        address: "\(evm.address)",
-                        chainId: "0x\(String(evm.chainID, radix: 16))",
-                        rpcUrl: "\(evm.rpcURL.absoluteString)",
-                        overwriteMetamask: true,
-                    },
+                ethereum: {
+                    address: "\(evm.address)",
+                    chainId: "0x\(String(evm.chainID, radix: 16))",
+                    rpcUrl: "\(evm.rpcURL.absoluteString)",
+                    overwriteMetamask: true,
+                },
                 """)
             }
             if let solana {
+                if !configs.isEmpty {
+                    configs.append("\n")
+                }
                 configs.append("""
-                    solana: {
-                        cluster: "\(solana.rpcURL.absoluteString)",
-                        supportsV1Transactions: true,
-                        nativeTransactionBroadcast: true,
-                    },
+                solana: {
+                    cluster: "\(solana.rpcURL.absoluteString)",
+                    supportsV1Transactions: true,
+                    nativeTransactionBroadcast: true,
+                },
                 """)
             }
             let source = """
@@ -862,14 +880,64 @@ extension MixinWebViewController {
                         \(configs)
                         isDebug: false
                     };
+                    let ethereum = null;
+                    let solana = null;
                     const core = mixinwallet.core('CALLBACK', (params) => {
+                        if (params.network === 'ethereum' && ethereum) {
+                            params.chainId = ethereum.getChainId();
+                        }
                         webkit.messageHandlers._mw_.postMessage(JSON.stringify(params));
                     });
                     const providers = [];
                     if (config.ethereum) {
-                        const ethereum = mixinwallet.ethereum(config.ethereum);
-                        ethereum.setAddress(config.ethereum.address);
+                        ethereum = mixinwallet.ethereum(config.ethereum);
                         providers.push(ethereum);
+                    }
+                    if (config.solana) {
+                        solana = mixinwallet.solana(config.solana);
+                        Object.defineProperty(solana, 'isConnected', {
+                            configurable: true,
+                            enumerable: true,
+                            get() {
+                                return Boolean(this.publicKey);
+                            },
+                        });
+                        const originalConnect = solana.connect.bind(solana);
+                        const originalEmit = solana.emit.bind(solana);
+                        let suppressPrematureConnectEmit = false;
+                        solana.emit = function(event, ...args) {
+                            if (event === 'connect' && suppressPrematureConnectEmit) {
+                                return false;
+                            }
+                            return originalEmit(event, ...args);
+                        };
+                        solana.connect = async function(options) {
+                            suppressPrematureConnectEmit = true;
+                            try {
+                                const result = await originalConnect(options);
+                                suppressPrematureConnectEmit = false;
+                                originalEmit('connect', this.publicKey);
+                                return result;
+                            } catch (error) {
+                                suppressPrematureConnectEmit = false;
+                                throw error;
+                            }
+                        };
+                        solana.request = async function(payload) {
+                            switch (payload?.method) {
+                            case 'connect':
+                                return await this.connect(payload.params);
+                            case 'disconnect':
+                                return await this.disconnect();
+                            default:
+                                throw new Error('Unsupported method');
+                            }
+                        };
+                        providers.push(solana);
+                    }
+                    core.registerProviders(providers);
+                    if (ethereum) {
+                        ethereum.setAddress(config.ethereum.address);
                         Object.defineProperty(mixinwallet, 'ethereum', {
                             configurable: false,
                             enumerable: true,
@@ -878,9 +946,7 @@ extension MixinWebViewController {
                         });
                         window.ethereum = ethereum;
                     }
-                    if (config.solana) {
-                        const solana = mixinwallet.solana(config.solana);
-                        providers.push(solana);
+                    if (solana) {
                         Object.defineProperty(mixinwallet, 'solana', {
                             configurable: false,
                             enumerable: true,
@@ -889,7 +955,6 @@ extension MixinWebViewController {
                         });
                         window.solana = solana;
                     }
-                    core.registerProviders(providers);
                     
                     const mixinLogoDataUrl = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgdmlld0JveD0iMCAwIDUxMiA1MTIiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxwYXRoIGQ9Ik0wIDExMkMwIDUwLjE0NDEgNTAuMTQ0MSAwIDExMiAwSDQwMEM0NjEuODU2IDAgNTEyIDUwLjE0NDEgNTEyIDExMlY0MDBDNTEyIDQ2MS44NTYgNDYxLjg1NiA1MTIgNDAwIDUxMkgxMTJDNTAuMTQ0MSA1MTIgMCA0NjEuODU2IDAgNDAwVjExMloiIGZpbGw9InVybCgjcGFpbnQwX2xpbmVhcl8yNzk1XzE3KSIvPgo8cGF0aCBmaWxsLXJ1bGU9ImV2ZW5vZGQiIGNsaXAtcnVsZT0iZXZlbm9kZCIgZD0iTTM4MS43NDkgMTU2QzM4My43NTggMTU2IDM4NS4zOTMgMTU3LjU5OCAzODUuNDU0IDE1OS41OTJMMzg1LjQ1NiAxNTkuNzA3VjM1MS4yOTJDMzg1LjQ1NiAzNTEuODQyIDM4NS4zMzMgMzUyLjM4NiAzODUuMDk3IDM1Mi44ODNDMzg0LjIzNiAzNTQuNjk2IDM4Mi4wOTQgMzU1LjQ4OCAzODAuMjY4IDM1NC42OUwzODAuMTU4IDM1NC42NEwzMzIuNjM0IDMzMi4wNTZDMzMwLjQyIDMzMS4wMDMgMzI4Ljk5MiAzMjguNzk1IDMyOC45MzMgMzI2LjM1M0wzMjguOTMxIDMyNi4xOTZWMTgxLjUzOEMzMjguOTMxIDE3OC45NDkgMzMwLjQ3IDE3Ni42MTMgMzMyLjgzNiAxNzUuNTg3TDMzMi45NzYgMTc1LjUyOEwzODAuMzU0IDE1Ni4yNzNDMzgwLjc5NyAxNTYuMDkzIDM4MS4yNzEgMTU2IDM4MS43NDkgMTU2Wk0xMjkuNzA3IDE1NkMxMzAuMTg1IDE1NiAxMzAuNjU5IDE1Ni4wOTMgMTMxLjEwMiAxNTYuMjczTDE3OC40OCAxNzUuNTI4QzE4MC45MjUgMTc2LjUyMiAxODIuNTI0IDE3OC44OTggMTgyLjUyNCAxODEuNTM4VjMyNi4xOTZDMTgyLjUyNCAzMjguNyAxODEuMDgzIDMzMC45ODEgMTc4LjgyMiAzMzIuMDU2TDEzMS4yOTcgMzU0LjY0QzEyOS40NDggMzU1LjUxOSAxMjcuMjM3IDM1NC43MzIgMTI2LjM1OSAzNTIuODgzQzEyNi4xMjMgMzUyLjM4NiAxMjYgMzUxLjg0MiAxMjYgMzUxLjI5MlYxNTkuNzA3QzEyNiAxNTcuNjYgMTI3LjY1OSAxNTYgMTI5LjcwNyAxNTZaTTI1OS44OTggMTk3Ljg0N0wzMDMuNzE5IDIyMy4xNTFDMzA2LjMgMjI0LjY0MSAzMDcuODg5IDIyNy4zOTUgMzA3Ljg4OSAyMzAuMzc1VjI4MC45ODJDMzA3Ljg4OSAyODMuOTYyIDMwNi4zIDI4Ni43MTYgMzAzLjcxOSAyODguMjA2TDI1OS44OTggMzEzLjUxQzI1Ny4zMTcgMzE0Ljk5OSAyNTQuMTM4IDMxNC45OTkgMjUxLjU1OCAzMTMuNTFMMjA3LjczNiAyODguMjA2QzIwNS4xNTYgMjg2LjcxNiAyMDMuNTY2IDI4My45NjIgMjAzLjU2NiAyODAuOTgyVjIzMC4zNzVDMjAzLjU2NiAyMjcuMzk1IDIwNS4xNTYgMjI0LjY0MSAyMDcuNzM2IDIyMy4xNTFMMjUxLjU1OCAxOTcuODQ3QzI1NC4xMzggMTk2LjM1NyAyNTcuMzE3IDE5Ni4zNTcgMjU5Ljg5OCAxOTcuODQ3WiIgZmlsbD0id2hpdGUiLz4KPGRlZnM+CjxsaW5lYXJHcmFkaWVudCBpZD0icGFpbnQwX2xpbmVhcl8yNzk1XzE3IiB4MT0iMTMuNSIgeTE9IjUxMiIgeDI9IjUxMiIgeTI9Ii0xLjYxODczZS0wNSIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgo8c3RvcCBzdG9wLWNvbG9yPSIjMkE1QkY2Ii8+CjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzUyOUZGOSIvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM+Cjwvc3ZnPgo=';
                     const info = {

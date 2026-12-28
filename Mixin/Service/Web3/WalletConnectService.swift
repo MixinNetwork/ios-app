@@ -54,25 +54,22 @@ final class WalletConnectService {
                 self?.handle(request: request)
             }
             .store(in: &subscribes)
+        Sign.instance.socketConnectionStatusPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                switch status {
+                case .connected:
+                    self?.disconnectMismatchedSessions()
+                case .disconnected:
+                    break
+                }
+            }
+            .store(in: &subscribes)
     }
     
     func reloadSessions() {
         let sessions = Sign.instance.getSessions()
         reloadSessions(sessions: sessions)
-    }
-    
-    func updateSessions(with wallet: Web3Wallet) {
-        Task.detached { [sessions] in
-            for session in sessions {
-                let addresses = Web3AddressDAO.shared.addresses(walletID: wallet.walletID)
-                let namespaces = try await session.updatedNamespaces(addresses: addresses)
-                do {
-                    try await Sign.instance.update(topic: session.topic, namespaces: namespaces)
-                } catch {
-                    logger.error(category: "Service", message: "Update: \(error)")
-                }
-            }
-        }
     }
     
     func connect(to uri: WalletConnectURI) {
@@ -105,9 +102,13 @@ final class WalletConnectService {
     }
     
     func disconnectAllSessions() {
-        Task { [sessions] in
-            for session in sessions {
-                try? await session.disconnect()
+        Task.detached {
+            for session in Sign.instance.getSessions() {
+                do {
+                    try await Sign.instance.disconnect(topic: session.topic)
+                } catch {
+                    logger.error(category: "Service", message: "Disconnect: \(error)")
+                }
             }
         }
     }
@@ -120,6 +121,33 @@ final class WalletConnectService {
                 try await Relay.instance.batchSubscribe(topics: topics)
             } catch {
                 logger.error(category: "Service", message: "Failed to subscribe: \(error)")
+            }
+        }
+        disconnectMismatchedSessions()
+    }
+    
+    private func disconnectMismatchedSessions() {
+        Task.detached {
+            let activeSessions = Sign.instance.getSessions()
+            guard !activeSessions.isEmpty else {
+                return
+            }
+            let addresses: [Web3Address]
+            if let wallet = Web3Wallet.dappConnectionWallet() {
+                addresses = Web3AddressDAO.shared.addresses(walletID: wallet.walletID)
+            } else {
+                addresses = []
+            }
+            for session in activeSessions {
+                let wrapper = WalletConnectSession(session: session)
+                guard !wrapper.matches(addresses: addresses) else {
+                    continue
+                }
+                do {
+                    try await Sign.instance.disconnect(topic: session.topic)
+                } catch {
+                    logger.error(category: "Service", message: "Disconnect mismatched session: \(error)")
+                }
             }
         }
     }
@@ -144,7 +172,7 @@ extension WalletConnectService {
         connectionHud?.hide()
         connectionHud = nil
         DispatchQueue.global().async {
-            guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+            guard let wallet = Web3Wallet.dappConnectionWallet() else {
                 Task {
                     try await Sign.instance.rejectSession(
                         proposalId: proposal.id,
@@ -159,13 +187,25 @@ extension WalletConnectService {
                     guard let chain = Web3Chain.chain(chainID: address.chainID) else {
                         return
                     }
-                    let isRequired = proposal.requiredNamespaces.values.contains { namespace in
-                        namespace.chains?.contains(chain.caip2) ?? false
+                    let isRequired = proposal.requiredNamespaces.contains { (key, namespace) in
+                        if let chains = namespace.chains {
+                            chain.allCAIP2.contains(where: chains.contains)
+                        } else if let blockchain = Blockchain(key) {
+                            chain.allCAIP2.contains(blockchain)
+                        } else {
+                            false
+                        }
                     }
                     let isOptional: Bool
                     if let namespaces = proposal.optionalNamespaces {
-                        isOptional = namespaces.values.contains { namespace in
-                            namespace.chains?.contains(chain.caip2) ?? false
+                        isOptional = namespaces.contains { (key, namespace) in
+                            if let chains = namespace.chains {
+                                chain.allCAIP2.contains(where: chains.contains)
+                            } else if let blockchain = Blockchain(key) {
+                                chain.allCAIP2.contains(blockchain)
+                            } else {
+                                false
+                            }
                         }
                     } else {
                         isOptional = false

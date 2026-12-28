@@ -99,29 +99,31 @@ final class WalletConnectSession {
         }
     }
     
-    func updatedNamespaces(addresses: [Web3Address]) async throws -> [String: SessionNamespace] {
-        let addresses: [Blockchain: String] = addresses.reduce(into: [:]) { result, address in
-            if let chain = Web3Chain.chain(chainID: address.chainID) {
-                result[chain.caip2] = address.destination
+    func matches(addresses: [Web3Address]) -> Bool {
+        guard !session.namespaces.isEmpty else {
+            return false
+        }
+        let destinationsByCAIP2: [Blockchain: String] = addresses.reduce(into: [:]) { result, address in
+            guard let chain = Web3Chain.chain(chainID: address.chainID) else {
+                return
+            }
+            for caip2 in chain.allCAIP2 {
+                result[caip2] = address.destination
             }
         }
-        return session.namespaces.reduce(into: [:]) { (result, pair) in
-            var namespace = pair.value
-            let newAccounts = namespace.accounts.compactMap { account in
-                if let address = addresses[account.blockchain]  {
-                    WalletConnectUtils.Account(
-                        blockchain: account.blockchain,
-                        address: address
-                    )
-                } else {
-                    nil
+        for namespace in session.namespaces.values {
+            guard !namespace.accounts.isEmpty else {
+                return false
+            }
+            for account in namespace.accounts {
+                guard let destination = destinationsByCAIP2[account.blockchain],
+                      destination.caseInsensitiveCompare(account.address) == .orderedSame
+                else {
+                    return false
                 }
             }
-            if !newAccounts.isEmpty {
-                namespace.accounts = newAccounts
-                result[pair.key] = namespace
-            }
         }
+        return true
     }
     
 }
@@ -169,7 +171,7 @@ extension WalletConnectSession {
                 guard let chain = Web3Chain.chain(caip2: request.chainId) else {
                     throw Error.noChain(request.chainId.absoluteString)
                 }
-                guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+                guard let wallet = Web3Wallet.dappConnectionWallet() else {
                     throw Error.noWallet
                 }
                 guard let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chain.chainID) else {
@@ -244,7 +246,7 @@ extension WalletConnectSession {
                 guard let chain = Web3Chain.chain(caip2: request.chainId) else {
                     throw Error.noChain(request.chainId.absoluteString)
                 }
-                guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+                guard let wallet = Web3Wallet.dappConnectionWallet() else {
                     throw Error.noWallet
                 }
                 guard let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.solana) else {
@@ -303,7 +305,7 @@ extension WalletConnectSession {
         assert(Thread.isMainThread)
         do {
             let decoded = try decode(request)
-            guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+            guard let wallet = Web3Wallet.dappConnectionWallet() else {
                 throw Error.noWallet
             }
             guard let chain = Web3Chain.chain(caip2: request.chainId) else {

@@ -7,23 +7,6 @@ public final class Web3AddressDAO: Web3DAO {
     
     public static let addressDidChangeNotification = Notification.Name("one.mixin.services.Web3AddressDAO.AddressDidChange")
     
-    public func currentSelectedWalletAddress(chainID: String) -> Web3Address? {
-        if let walletID = AppGroupUserDefaults.Wallet.dappConnectionWalletID {
-            db.select(with: """
-            SELECT a.* FROM addresses a
-                INNER JOIN wallets w ON w.wallet_id = a.wallet_id
-            WHERE w.wallet_id = ? AND chain_id = ?
-            """, arguments: [walletID, chainID])
-        } else {
-            db.select(with: """
-            SELECT a.* FROM addresses a
-                INNER JOIN wallets w ON w.wallet_id = a.wallet_id
-            WHERE w.category = '\(Web3Wallet.Category.classic.rawValue)'
-                AND chain_id = ?
-            """, arguments: [chainID])
-        }
-    }
-    
     public func addresses() -> [Web3Address] {
         db.select(with: "SELECT * FROM addresses")
     }

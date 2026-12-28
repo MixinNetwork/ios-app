@@ -87,6 +87,8 @@ extension DeleteWalletViewController: AuthenticationIntent {
             await queue.cancel(key: ReviewPendingWeb3RawTransactionTask(walletID: walletID).key)
             await queue.cancel(key: SyncWeb3TransactionTask(walletID: walletID).key)
             await queue.cancel(key: RefreshWeb3WalletTokenTask(walletID: walletID).key)
+            await queue.cancel(key: SyncWeb3OutputTask(walletID: walletID, assetID: AssetID.btc).key)
+            await queue.cancel(key: SyncWeb3OutputTask(walletID: walletID, assetID: AssetID.pearl).key)
             await queue.cancel(key: SyncWeb3OrdersTask(walletID: walletID, refreshOpen: true).key)
             do {
                 try await session.web3Store.wallets.deleteWallet(id: walletID)

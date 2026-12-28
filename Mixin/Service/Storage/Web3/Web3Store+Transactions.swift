@@ -386,8 +386,14 @@ extension Web3Store {
                 }
                 let transaction = try Web3Transaction.fetchOne(
                     db,
-                    sql: "SELECT * FROM transactions WHERE transaction_hash = ?",
-                    arguments: [broadcastTxHash],
+                    sql: """
+                    SELECT *
+                    FROM transactions
+                    WHERE transaction_hash = ?
+                        AND chain_id = ?
+                        AND address = ?
+                    """,
+                    arguments: [broadcastTxHash, chainID, address],
                 )
                 try change?(db)
                 return transaction

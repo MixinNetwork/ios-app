@@ -103,7 +103,7 @@ struct WithdrawPaymentOperation {
         let spendKey = try await tip.spendPriv(pin: pin).hexEncodedString()
         session.client.logs.general.info(category: "Withdraw", message: "SpendKey ready")
         
-        let trace = Trace(traceId: traceID, assetId: feeToken.assetID, amount: withdrawalAmountString, opponentId: nil, destination: address.destination, tag: address.tag, snapshotId: nil, createdAt: Date().toUTCString())
+        let trace = Trace(traceId: traceID, assetId: withdrawalToken.assetID, amount: withdrawalAmountString, opponentId: nil, destination: address.destination, tag: address.tag, snapshotId: nil, createdAt: Date().toUTCString())
         try await session.client.saveTrace(trace, removingBefore: Date().addingTimeInterval(-6 * .hour).toUTCString())
         
         let feeOutputs: UTXOService.OutputCollection?

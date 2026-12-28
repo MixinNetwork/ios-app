@@ -64,11 +64,18 @@ extension HTTPClient {
                             return nil
                         }
                         let accepted = try await transactions(ids: requestIDs)
-                        let ids = Set(accepted.map(\.requestID))
-                        return ids == Set(requestIDs) ? nil : ids
+                        let acceptedIDs = Set(accepted.map(\.requestID))
+                        if acceptedIDs == Set(requestIDs) {
+                            return nil
+                        } else if acceptedIDs.isEmpty {
+                            // Nothing accepted; retry with the exact same signed requests.
+                        } else {
+                            return acceptedIDs
+                        }
                     } catch {
-                        try await Task.sleep(for: .milliseconds(500))
+                        // Remote state is unknown; retry with the exact same signed requests.
                     }
+                    try await Task.sleep(for: .milliseconds(500))
                 default:
                     throw error
                 }

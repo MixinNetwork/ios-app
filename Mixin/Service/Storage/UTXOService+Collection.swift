@@ -50,6 +50,19 @@ extension UTXOService {
         
     }
     
+    enum CollectingError: Error, LocalizedError {
+        
+        case invalidAmount
+        
+        var errorDescription: String? {
+            switch self {
+            case .invalidAmount:
+                "Invalid Amount"
+            }
+        }
+        
+    }
+    
     enum CollectingResult: Sendable {
         case success(OutputCollection)
         case insufficientBalance
@@ -75,12 +88,12 @@ extension UTXOService {
         outputs.reserveCapacity(availableOutputs.count)
         while outputsAmount < amount, !availableOutputs.isEmpty {
             let spending = availableOutputs.removeFirst()
-            outputs.append(spending)
-            if let spendingAmount = spending.decimalAmount {
-                outputsAmount += spendingAmount
-            } else {
-                logger.error(category: "UTXOService", message: "Invalid amount: \(spending.amount)")
+            guard let spendingAmount = spending.decimalAmount else {
+                logger.error(category: "UTXOService", message: "Invalid amount: \(spending.amount), id: \(spending.id)")
+                throw CollectingError.invalidAmount
             }
+            outputs.append(spending)
+            outputsAmount += spendingAmount
         }
         if !outputs.isEmpty, outputsAmount >= amount {
             let collection = OutputCollection(outputs: outputs, amount: outputsAmount)

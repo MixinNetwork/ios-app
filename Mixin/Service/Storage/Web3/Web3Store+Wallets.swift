@@ -206,6 +206,7 @@ extension Web3Store {
                 if !destinations.isEmpty {
                     try db.execute(literal: "DELETE FROM raw_transactions WHERE account IN \(destinations)")
                     try db.execute(literal: "DELETE FROM transactions WHERE address IN \(destinations)")
+                    try db.execute(literal: "DELETE FROM outputs WHERE address IN \(destinations)")
                 }
                 try db.execute(sql: "DELETE FROM tokens WHERE wallet_id = ?", arguments: [id])
                 try db.execute(sql: "DELETE FROM tokens_extra WHERE wallet_id = ?", arguments: [id])

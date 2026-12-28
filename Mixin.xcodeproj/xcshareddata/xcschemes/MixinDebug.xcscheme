@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "94656C162795395D006C3F1D"
+               BlueprintIdentifier = "94254B0930D97C80003BEFA1"
                BuildableName = "MixinDebug.app"
                BlueprintName = "MixinDebug"
                ReferencedContainer = "container:Mixin.xcodeproj">
@@ -44,7 +44,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "94656C162795395D006C3F1D"
+            BlueprintIdentifier = "94254B0930D97C80003BEFA1"
             BuildableName = "MixinDebug.app"
             BlueprintName = "MixinDebug"
             ReferencedContainer = "container:Mixin.xcodeproj">
@@ -61,7 +61,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "94656C162795395D006C3F1D"
+            BlueprintIdentifier = "94254B0930D97C80003BEFA1"
             BuildableName = "MixinDebug.app"
             BlueprintName = "MixinDebug"
             ReferencedContainer = "container:Mixin.xcodeproj">

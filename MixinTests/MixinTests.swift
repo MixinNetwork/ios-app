@@ -257,4 +257,156 @@ struct MixinTests {
         #expect(seedTipAddress == derivation.address)
     }
     
+    @MainActor
+    @Test func testNetworkFeeAlertContentByKind() {
+        let standard = PopupAlertViewController.networkFee(chainName: "Bitcoin", kind: .standard)
+        standard.loadViewIfNeeded()
+        let standardScrollView = standard.view.subviews.compactMap { $0 as? UIScrollView }.first
+        let standardMessage = standardScrollView?.subviews.compactMap { $0 as? UILabel }.first?.text ?? ""
+        #expect(standardMessage.contains(R.string.localizable.network_fee_charged_by("Bitcoin")))
+        #expect(standardMessage.contains(R.string.localizable.network_fee_independent_of_amount()))
+        #expect(!standardMessage.contains(R.string.localizable.network_fee_sponsored_description()))
+        
+        let sponsored = PopupAlertViewController.networkFee(chainName: "Ethereum", kind: .sponsored)
+        sponsored.loadViewIfNeeded()
+        let sponsoredScrollView = sponsored.view.subviews.compactMap { $0 as? UIScrollView }.first
+        let sponsoredMessage = sponsoredScrollView?.subviews.compactMap { $0 as? UILabel }.first?.text ?? ""
+        #expect(sponsoredMessage.contains(R.string.localizable.network_fee_sponsored_description()))
+        #expect(!sponsoredMessage.contains(R.string.localizable.network_fee_charged_by("Ethereum")))
+        #expect(!sponsoredMessage.contains(R.string.localizable.network_fee_independent_of_amount()))
+    }
+    
+    @MainActor
+    @Test func testNetworkFeeAlertScrollingUnderMaxDynamicType() throws {
+        let compactWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 812))
+        let compactHost = UIViewController()
+        compactWindow.rootViewController = compactHost
+        compactWindow.makeKeyAndVisible()
+        let compactAlert = PopupAlertViewController.networkFee(chainName: "Bitcoin", kind: .standard)
+        compactHost.addChild(compactAlert)
+        compactHost.setOverrideTraitCollection(
+            UITraitCollection(preferredContentSizeCategory: .large),
+            forChild: compactAlert,
+        )
+        compactHost.view.addSubview(compactAlert.view)
+        compactAlert.didMove(toParent: compactHost)
+        compactAlert.view.frame = compactHost.view.bounds
+        compactAlert.viewWillAppear(false)
+        compactAlert.view.frame = CGRect(
+            x: 0,
+            y: compactHost.view.bounds.height - compactAlert.preferredContentSize.height,
+            width: compactHost.view.bounds.width,
+            height: compactAlert.preferredContentSize.height,
+        )
+        compactAlert.view.layoutIfNeeded()
+        compactAlert.viewDidLayoutSubviews()
+        
+        let compactScrollView = try #require(
+            compactAlert.view.subviews.compactMap { $0 as? UIScrollView }.first
+        )
+        #expect(compactAlert.preferredContentSize.height > 0)
+        #expect(compactAlert.preferredContentSize.height < compactHost.view.bounds.height)
+        #expect(compactScrollView.contentSize.height <= compactScrollView.bounds.height + 1)
+        
+        let largeWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 538))
+        let largeHost = UIViewController()
+        largeWindow.rootViewController = largeHost
+        largeWindow.makeKeyAndVisible()
+        let largeAlert = PopupAlertViewController.networkFee(chainName: "Bitcoin", kind: .standard)
+        largeHost.addChild(largeAlert)
+        largeHost.setOverrideTraitCollection(
+            UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge),
+            forChild: largeAlert,
+        )
+        largeHost.view.addSubview(largeAlert.view)
+        largeAlert.didMove(toParent: largeHost)
+        if #available(iOS 17.0, *) {
+            largeAlert.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+            largeAlert.updateTraitsIfNeeded()
+        }
+        largeAlert.view.frame = largeHost.view.bounds
+        largeAlert.viewWillAppear(false)
+        largeAlert.view.frame = CGRect(
+            x: 0,
+            y: largeHost.view.bounds.height - largeAlert.preferredContentSize.height,
+            width: largeHost.view.bounds.width,
+            height: largeAlert.preferredContentSize.height,
+        )
+        largeAlert.view.layoutIfNeeded()
+        largeAlert.viewDidLayoutSubviews()
+        largeAlert.view.frame = CGRect(
+            x: 0,
+            y: largeHost.view.bounds.height - largeAlert.preferredContentSize.height,
+            width: largeHost.view.bounds.width,
+            height: largeAlert.preferredContentSize.height,
+        )
+        largeAlert.view.layoutIfNeeded()
+        
+        let largeScrollView = try #require(
+            largeAlert.view.subviews.compactMap { $0 as? UIScrollView }.first
+        )
+        let closeButton = try #require(
+            largeAlert.view.subviews.compactMap { $0 as? UIButton }.first
+        )
+        #expect(largeAlert.preferredContentSize.height <= largeHost.view.bounds.height)
+        #expect(largeScrollView.contentSize.height > largeScrollView.bounds.height)
+        #expect(closeButton.frame.minY >= largeScrollView.frame.maxY + 9.5)
+        #expect(closeButton.frame.maxY <= largeAlert.view.bounds.maxY)
+    }
+    
+    @MainActor
+    @Test func testAuthenticationPreviewInfoCellAccessibilityLabel() throws {
+        let cell = try #require(R.nib.authenticationPreviewInfoCell(withOwner: nil))
+        cell.onInfo = {}
+        cell.infoButtonAccessibilityLabel = R.string.localizable.about_network_fees()
+        let firstButton = try #require(
+            cell.contentView.subviews.compactMap { $0 as? UIButton }.first
+        )
+        #expect(firstButton.accessibilityLabel == R.string.localizable.about_network_fees())
+        
+        cell.prepareForReuse()
+        #expect(cell.infoButtonAccessibilityLabel == nil)
+        #expect(cell.contentView.subviews.compactMap { $0 as? UIButton }.isEmpty)
+        
+        cell.infoButtonAccessibilityLabel = R.string.localizable.about_network_fees()
+        cell.onInfo = {}
+        let secondButton = try #require(
+            cell.contentView.subviews.compactMap { $0 as? UIButton }.first
+        )
+        #expect(secondButton.accessibilityLabel == R.string.localizable.about_network_fees())
+    }
+    
+    @MainActor
+    @Test func testFeeHelpButtonDisabledUntilFeeLoaded() throws {
+        struct StubToken: ValuableToken, OnChainToken {
+            let assetID = AssetID.btc
+            let name = "Bitcoin"
+            let symbol = "BTC"
+            let iconURL = ""
+            let decimalBalance: Decimal = 1
+            let decimalUSDPrice: Decimal = 60000
+            let decimalUSDBalance: Decimal = 60000
+            let localizedFiatMoneyPrice = "$60,000"
+            let localizedBalanceWithSymbol = "1 BTC"
+            let localizedFiatMoneyBalance = "$60,000"
+            let estimatedFiatMoneyBalance = "≈ $60,000"
+            let chainID = ChainID.bitcoin
+            let assetKey = ""
+            let precision: Int16 = 8
+            let isPrecisionReady = true
+            let chain: Chain? = nil
+            let chainTag: String? = nil
+        }
+        
+        let controller = FeeRequiredInputAmountViewController(token: StubToken(), precision: 8)
+        controller.loadViewIfNeeded()
+        controller.addFeeView(chainName: "Bitcoin")
+        
+        let button = try #require(controller.feeTitleButton)
+        #expect(!button.isEnabled)
+        
+        controller.updateFeeView(style: .normal)
+        #expect(button.isEnabled)
+    }
+    
 }

@@ -300,9 +300,21 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
         
         reloadData(with: rows)
         
-        if AssetID.stablecoins.contains(insufficientToken.assetID) {
+        let canSuggestStablecoinSwap: Bool = switch intent {
+        case .privacyWalletTransfer, .withdraw:
+            AssetID.stablecoins.contains(insufficientToken.assetID)
+        case .commonWalletTransfer, .commonWalletTrade, .externalWeb3Transaction:
+            AssetID.stablecoins.contains(insufficientToken.assetID)
+                && Web3Chain.isWeb3SwapSupported(chainID: insufficientToken.chainID)
+        }
+        if canSuggestStablecoinSwap {
             let currentToken = insufficientToken
-            let fromAssetIDs = swappableStablecoinAssetIDs.subtracting([currentToken.assetID])
+            let fromAssetIDs: Set<String> = switch intent {
+            case .privacyWalletTransfer, .withdraw:
+                swappableStablecoinAssetIDs.subtracting([currentToken.assetID])
+            case .commonWalletTransfer, .commonWalletTrade, .externalWeb3Transaction:
+                swappableStablecoinAssetIDs.subtracting([currentToken.assetID, AssetID.tronUSDT])
+            }
             DispatchQueue.global().async { [intent, weak self] in
                 let mostValuableStablecoin: (any ValuableToken)? = switch intent {
                 case .privacyWalletTransfer, .withdraw:
@@ -382,6 +394,21 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
     }
     
     @objc private func addToken(_ sender: Any) {
+        if let token = insufficientToken as? Web3TokenItem,
+           !Web3Chain.isWeb3SwapSupported(chainID: token.chainID),
+           let wallet = Web3WalletDAO.shared.wallet(id: token.walletID)
+        {
+            let deposit = DepositViewController(
+                wallet: wallet,
+                token: token,
+                switchingBetweenNetworks: false,
+            )
+            presentingViewController?.dismiss(animated: true) { [onDismiss] in
+                onDismiss?()
+                UIApplication.shared.homeNavigationController?.pushViewController(deposit, animated: true)
+            }
+            return
+        }
         let selector = AddTokenMethodSelectorViewController(token: insufficientToken)
         selector.delegate = self
         present(selector, animated: true, completion: onDismiss)
@@ -463,6 +490,9 @@ extension InsufficientBalanceViewController: AddTokenMethodSelectorViewControlle
             }
             switch method {
             case .trade:
+                guard Web3Chain.isWeb3SwapSupported(chainID: token.chainID) else {
+                    return
+                }
                 next = TradeViewController(
                     wallet: .common(wallet),
                     trading: .simpleSpot,

@@ -14,6 +14,7 @@ enum TokenProportionPlaceholder {
         case litecoin
         case polygon
         case solana
+        case tron
     }
     
     case privacyWalletChains
@@ -31,6 +32,8 @@ enum TokenProportionPlaceholder {
                 .evmChains
         case .solana:
                 .chain(.solana)
+        case .tron:
+                .chain(.tron)
         case .none:
                 .none
         }
@@ -82,6 +85,8 @@ extension TokenProportionRepresentableCell {
                     R.image.polygon_chain()
                 case .chain(.solana):
                     R.image.solana_chain()
+                case .chain(.tron):
+                    R.image.tron_chain()
                 }
                 let imageView = UIImageView(image: image)
                 proportionStackView.addArrangedSubview(imageView)

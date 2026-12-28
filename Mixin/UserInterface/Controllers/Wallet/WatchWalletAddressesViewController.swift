@@ -110,6 +110,8 @@ extension WatchWalletAddressesViewController: UICollectionViewDataSource {
                 R.image.evm_chains()
             case .solana:
                 R.image.solana_chain()
+            case .tron:
+                R.image.tron_chain()
             }
             cell.delegate = self
             return cell

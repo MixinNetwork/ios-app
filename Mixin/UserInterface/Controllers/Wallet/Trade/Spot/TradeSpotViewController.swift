@@ -1368,12 +1368,12 @@ extension TradeSpotViewController {
             let tokens = self?.balancedSwapTokens(from: swappableTokens) ?? [:]
             
             let sendToken: BalancedSwapToken?
-            if let id = arbitrarySendAssetID ?? lastTokenIDs?.send {
-                if let token = tokens[id] {
-                    sendToken = token
-                } else {
-                    sendToken = self?.balancedSwapToken(assetID: id)
-                }
+            if let id = arbitrarySendAssetID {
+                sendToken = tokens[id] ?? self?.balancedSwapToken(assetID: id)
+            } else if let id = lastTokenIDs?.send,
+                      let token = tokens[id] ?? self?.balancedSwapToken(assetID: id)
+            {
+                sendToken = token
             } else {
                 sendToken = tokens.values.first { token in
                     token.assetID != arbitraryReceiveAssetID
@@ -1381,14 +1381,17 @@ extension TradeSpotViewController {
             }
             
             let receiveToken: BalancedSwapToken?
-            if let id = arbitraryReceiveAssetID ?? lastTokenIDs?.receive {
+            if let id = arbitraryReceiveAssetID {
                 if id == sendToken?.assetID {
                     receiveToken = nil
-                } else if let token = tokens[id] {
-                    receiveToken = token
                 } else {
-                    receiveToken = self?.balancedSwapToken(assetID: id)
+                    receiveToken = tokens[id] ?? self?.balancedSwapToken(assetID: id)
                 }
+            } else if let id = lastTokenIDs?.receive,
+                      id != sendToken?.assetID,
+                      let token = tokens[id] ?? self?.balancedSwapToken(assetID: id)
+            {
+                receiveToken = token
             } else {
                 receiveToken = tokens.values.first { token in
                     token.assetID != sendToken?.assetID

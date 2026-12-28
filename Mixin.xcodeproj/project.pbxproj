@@ -985,6 +985,7 @@
 		943D18022EFDB163009A1139 /* bitcoin_rust_sdk.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 943D18012EFDB163009A1139 /* bitcoin_rust_sdk.xcframework */; };
 		943D180A2EFE5A4F009A1139 /* Bitcoin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 943D18092EFE5A4E009A1139 /* Bitcoin.swift */; };
 		943D180C2EFE5A4F009A1139 /* Pearl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 943D180B2EFE5A4E009A1139 /* Pearl.swift */; };
+		943D180E2EFE5A4F009A1139 /* Tron.swift in Sources */ = {isa = PBXBuildFile; fileRef = 943D180D2EFE5A4E009A1139 /* Tron.swift */; };
 		943EDC482C833B55007E160B /* MarketChangePeriod+Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 943EDC472C833B55007E160B /* MarketChangePeriod+Localization.swift */; };
 		943F032C301DE000001820A3 /* MarketDashboardOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 943F032B301DE000001820A3 /* MarketDashboardOrder.swift */; };
 		943FEB3E2C9D79A3001A0BD2 /* MarketAlertTokenCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 943FEB3C2C9D79A3001A0BD2 /* MarketAlertTokenCell.swift */; };
@@ -1028,6 +1029,7 @@
 		94480845309DF60800AC82FB /* CustomMessageExpirationDurationPickerView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 94480843309DF60800AC82FB /* CustomMessageExpirationDurationPickerView.xib */; };
 		9449775F2F0A8E0100472465 /* BitcoinTransferOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9449775E2F0A8DFC00472465 /* BitcoinTransferOperation.swift */; };
 		944977612F0A8E0100472465 /* PearlTransferOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944977602F0A8DFC00472465 /* PearlTransferOperation.swift */; };
+		944977632F0A8E0100472465 /* TronTransferOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944977622F0A8DFC00472465 /* TronTransferOperation.swift */; };
 		944A5A722C2604F70021460C /* CollectibleCollectionHeaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944A5A712C2604F70021460C /* CollectibleCollectionHeaderView.swift */; };
 		944A5A772C2605720021460C /* CollectibleCollectionHeaderView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 944A5A762C2605720021460C /* CollectibleCollectionHeaderView.xib */; };
 		944A5A7C2C260D220021460C /* CollectibleCollectionViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944A5A7B2C260D220021460C /* CollectibleCollectionViewController.swift */; };
@@ -3083,6 +3085,7 @@
 		943D18012EFDB163009A1139 /* bitcoin_rust_sdk.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = bitcoin_rust_sdk.xcframework; sourceTree = "<group>"; };
 		943D18092EFE5A4E009A1139 /* Bitcoin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bitcoin.swift; sourceTree = "<group>"; };
 		943D180B2EFE5A4E009A1139 /* Pearl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pearl.swift; sourceTree = "<group>"; };
+		943D180D2EFE5A4E009A1139 /* Tron.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tron.swift; sourceTree = "<group>"; };
 		943EDC472C833B55007E160B /* MarketChangePeriod+Localization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MarketChangePeriod+Localization.swift"; sourceTree = "<group>"; };
 		943F032B301DE000001820A3 /* MarketDashboardOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketDashboardOrder.swift; sourceTree = "<group>"; };
 		943FEB3C2C9D79A3001A0BD2 /* MarketAlertTokenCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketAlertTokenCell.swift; sourceTree = "<group>"; };
@@ -3126,6 +3129,7 @@
 		94480843309DF60800AC82FB /* CustomMessageExpirationDurationPickerView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = CustomMessageExpirationDurationPickerView.xib; sourceTree = "<group>"; };
 		9449775E2F0A8DFC00472465 /* BitcoinTransferOperation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BitcoinTransferOperation.swift; sourceTree = "<group>"; };
 		944977602F0A8DFC00472465 /* PearlTransferOperation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PearlTransferOperation.swift; sourceTree = "<group>"; };
+		944977622F0A8DFC00472465 /* TronTransferOperation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TronTransferOperation.swift; sourceTree = "<group>"; };
 		944A5A712C2604F70021460C /* CollectibleCollectionHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectibleCollectionHeaderView.swift; sourceTree = "<group>"; };
 		944A5A762C2605720021460C /* CollectibleCollectionHeaderView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = CollectibleCollectionHeaderView.xib; sourceTree = "<group>"; };
 		944A5A7B2C260D220021460C /* CollectibleCollectionViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectibleCollectionViewController.swift; sourceTree = "<group>"; };
@@ -5260,6 +5264,7 @@
 				942CF2542BC8257800ECCEFB /* Web3TransferOperation.swift */,
 				9449775E2F0A8DFC00472465 /* BitcoinTransferOperation.swift */,
 				944977602F0A8DFC00472465 /* PearlTransferOperation.swift */,
+				944977622F0A8DFC00472465 /* TronTransferOperation.swift */,
 				94F209D92C06C1CE00550060 /* EVMTransferOperation.swift */,
 				94F209D42C06C1A300550060 /* SolanaTransferOperation.swift */,
 			);
@@ -5755,6 +5760,7 @@
 				9414A7872BE78D8700FA35EB /* DecimalAccumulator.swift */,
 				943D18092EFE5A4E009A1139 /* Bitcoin.swift */,
 				943D180B2EFE5A4E009A1139 /* Pearl.swift */,
+				943D180D2EFE5A4E009A1139 /* Tron.swift */,
 				94838A432C02ADFB005B6A27 /* Solana.swift */,
 				94FE128A2DA80FF40026AB9A /* Web3Transaction+Localization.swift */,
 			);
@@ -8987,7 +8993,9 @@
 				9487233A2C9DF6380034BCB0 /* AddMarketAlertViewController.swift in Sources */,
 				943D180A2EFE5A4F009A1139 /* Bitcoin.swift in Sources */,
 				943D180C2EFE5A4F009A1139 /* Pearl.swift in Sources */,
+				943D180E2EFE5A4F009A1139 /* Tron.swift in Sources */,
 				944977612F0A8E0100472465 /* PearlTransferOperation.swift in Sources */,
+				944977632F0A8E0100472465 /* TronTransferOperation.swift in Sources */,
 				7B68F78B2191741300B79978 /* BiometryType.swift in Sources */,
 				942120782F32634C00768DC3 /* CreateAccountIntroductionViewController.swift in Sources */,
 				94E6831F2E6194CC003304DF /* DepositInfoCell.swift in Sources */,

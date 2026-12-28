@@ -130,6 +130,15 @@ final class AddWalletInputAddressViewController: AddWalletInputOnChainInfoViewCo
                 } else {
                     throw LoadAddressError.invalidAddress
                 }
+            case .tron:
+                if importedAddresses.contains(input) {
+                    throw LoadAddressError.alreadyImported
+                } else if Tron.isValidAddress(input) {
+                    address = .init(destination: input, chainID: ChainID.tron, path: nil)
+                    errorDescriptionLabel.text = nil
+                } else {
+                    throw LoadAddressError.invalidAddress
+                }
             }
         } catch {
             address = nil

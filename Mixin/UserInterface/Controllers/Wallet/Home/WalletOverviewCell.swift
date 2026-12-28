@@ -94,14 +94,25 @@ final class WalletOverviewCell: UICollectionViewCell {
             case .importMnemonics:
                 button.addTarget(self, action: #selector(importMnemonicPhrases(_:)), for: .touchUpInside)
             }
-        case .general:
+        case .general, .generalWithoutTrade:
             importSecretButton?.removeFromSuperview()
+            let actions: [TokenAction] = switch action {
+            case .general:
+                [.buy, .receive, .send, .trade]
+            case .generalWithoutTrade:
+                [.buy, .receive, .send]
+            default:
+                []
+            }
             let actionView: TokenActionView
             if let view = tokenActionView, view.superview != nil {
                 actionView = view
+                if actionView.actions != actions {
+                    actionView.actions = actions
+                }
             } else {
                 actionView = TokenActionView()
-                actionView.actions = [.buy, .receive, .send, .trade]
+                actionView.actions = actions
                 actionView.delegate = self
                 actionStackView.insertArrangedSubview(actionView, at: 0)
                 actionView.snp.makeConstraints { make in
@@ -110,14 +121,14 @@ final class WalletOverviewCell: UICollectionViewCell {
                 self.tokenActionView = actionView
             }
             actionView.badgeActions = {
-                var actions: Set<TokenAction> = []
-                if !BadgeManager.shared.hasViewed(identifier: .buy) {
-                    actions.insert(.buy)
+                var badges: Set<TokenAction> = []
+                if actions.contains(.buy), !BadgeManager.shared.hasViewed(identifier: .buy) {
+                    badges.insert(.buy)
                 }
-                if !BadgeManager.shared.hasViewed(identifier: .trade) {
-                    actions.insert(.trade)
+                if actions.contains(.trade), !BadgeManager.shared.hasViewed(identifier: .trade) {
+                    badges.insert(.trade)
                 }
-                return actions
+                return badges
             }()
         case .none:
             importSecretButton?.removeFromSuperview()

@@ -78,6 +78,17 @@ final class ExportImportedSecretValidationViewController: ErrorReportingPINValid
                         } else if privateKey != crossCheckPrivateKey {
                             throw ExportError.mismatch
                         }
+                    case .tron:
+                        let derivation = try mnemonics.checkedDerivationForTron(path: path)
+                        privateKey = try Tron.formatExportedPrivateKey(derivation.privateKey)
+#if !targetEnvironment(simulator)
+                        let crossCheckPrivateKey = BlockchainExportTronPrivateKey(mnemonics.joinedPhrases, path.string, &error)
+                        if let error {
+                            throw error
+                        } else if privateKey != crossCheckPrivateKey {
+                            throw ExportError.mismatch
+                        }
+#endif
                     }
                     await MainActor.run {
                         let view = PrivateKeyViewController(privateKey: privateKey)
@@ -94,6 +105,8 @@ final class ExportImportedSecretValidationViewController: ErrorReportingPINValid
                         "0x" + privateKey.hexEncodedString()
                     case .solana:
                         try Solana.keyPair(privateKey: privateKey)
+                    case .tron:
+                        try Tron.formatExportedPrivateKey(privateKey)
                     }
                     await MainActor.run {
                         let view = PrivateKeyViewController(privateKey: displayPrivateKey)

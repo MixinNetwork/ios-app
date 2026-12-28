@@ -8,7 +8,6 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
     var onSelected: ((Web3TokenItem) -> Void)?
     
     private let wallet: Web3Wallet
-    private let supportedChainIDs: Set<String>
     private let intent: TokenSelectorIntent
     private let displayZeroBalanceItems: Bool
     
@@ -16,11 +15,9 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
     
     init(
         wallet: Web3Wallet,
-        supportedChainIDs: Set<String>,
         intent: TokenSelectorIntent,
     ) {
         self.wallet = wallet
-        self.supportedChainIDs = supportedChainIDs
         self.intent = intent
         self.displayZeroBalanceItems = switch intent {
         case .send:
@@ -49,11 +46,17 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
         super.viewDidLoad()
         let walletID = wallet.walletID
         queue.async { [displayZeroBalanceItems] in
+            let hasTronAddress = Web3AddressDAO.shared.address(
+                walletID: walletID,
+                chainID: ChainID.tron,
+            ) != nil
             let tokens = Web3TokenDAO.shared.notHiddenTokens(
                 walletID: walletID,
                 includesZeroBalanceItems: displayZeroBalanceItems,
                 limit: nil,
-            )
+            ).filter { token in
+                Self.isSelectable(token: token, hasTronAddress: hasTronAddress)
+            }
             let chainIDs = Set(tokens.compactMap(\.chainID))
             let groups = Group.web3Chains(ids: chainIDs)
             let tokensMap = tokens.reduce(into: [:]) { results, token in
@@ -97,19 +100,27 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
     
     override func search(keyword: String) {
         let walletID = wallet.walletID
+        let rawKeyword = rawTrimmedKeyword
         let op = BlockOperation()
         op.addExecutionBlock { [unowned op, weak self, intent, displayZeroBalanceItems] in
             guard !op.isCancelled else {
                 return
             }
+            let hasTronAddress = Web3AddressDAO.shared.address(
+                walletID: walletID,
+                chainID: ChainID.tron,
+            ) != nil
             let comparator = TokenComparator<Web3TokenItem>(keyword: keyword)
             let localResults = Web3TokenDAO.shared
                 .search(
                     walletID: walletID,
-                    keyword: keyword,
+                    keyword: rawKeyword,
                     includesZeroBalanceItems: displayZeroBalanceItems,
                     limit: nil
                 )
+                .filter { token in
+                    Self.isSelectable(token: token, hasTronAddress: hasTronAddress)
+                }
                 .sorted(using: comparator)
             let chainIDs = Set(localResults.compactMap(\.chainID))
             let localResultGroups = Group.web3Chains(ids: chainIDs)
@@ -146,7 +157,7 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
                     return
                 }
                 self.searchRequest = AssetAPI.search(
-                    keyword: keyword,
+                    keyword: rawKeyword,
                     queue: self.queue
                 ) { [weak self] result in
                     switch result {
@@ -210,10 +221,26 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
     }
     
     override func pickUp(token: Web3TokenItem, from location: PickUpLocation) {
+        if token.chainID == ChainID.tron {
+            let hasTronAddress = Web3AddressDAO.shared.address(
+                walletID: wallet.walletID,
+                chainID: ChainID.tron,
+            ) != nil
+            guard Self.isSelectable(token: token, hasTronAddress: hasTronAddress) else {
+                return
+            }
+        }
         super.pickUp(token: token, from: location)
         presentingViewController?.dismiss(animated: true) { [onSelected] in
             onSelected?(token)
         }
+    }
+    
+    private static func isSelectable(token: Web3TokenItem, hasTronAddress: Bool) -> Bool {
+        guard token.chainID == ChainID.tron else {
+            return true
+        }
+        return hasTronAddress && token.isTronTransferSupported
     }
     
     private func reloadSearchResults(
@@ -228,10 +255,25 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
             mixedSearchResults = nil
         } else {
             let walletID = wallet.walletID
-            let supportedChains = Web3ChainDAO.shared.chains(chainIDs: supportedChainIDs)
+            let hasTronAddress = Web3AddressDAO.shared.address(
+                walletID: walletID,
+                chainID: ChainID.tron,
+            ) != nil
+            let currentChainIDs = Web3AddressDAO.shared.chainIDs(walletID: walletID)
+            let supportedChains = Web3ChainDAO.shared.chains(chainIDs: currentChainIDs)
             var allItems: [String: Web3TokenItem] = remoteResults.reduce(into: [:]) { result, token in
                 guard let chain = supportedChains[token.chainID] else {
                     return
+                }
+                if token.chainID == ChainID.tron {
+                    let tronType = TronTokenType.resolve(
+                        assetID: token.assetID,
+                        chainID: token.chainID,
+                        assetKey: token.assetKey,
+                    )
+                    guard hasTronAddress, tronType == .nativeTRX || tronType == .trc20 else {
+                        return
+                    }
                 }
                 let assetID = token.assetID
                 let amount = Web3TokenDAO.shared.amount(walletID: walletID, assetID: assetID)

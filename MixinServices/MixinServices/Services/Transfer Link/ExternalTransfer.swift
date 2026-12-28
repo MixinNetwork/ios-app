@@ -16,6 +16,7 @@ public struct ExternalTransfer {
         "dogecoin"  : AssetID.doge,
         "monero"    : AssetID.xmr,
         "solana"    : AssetID.sol,
+        "tron"      : AssetID.trx,
     ]
     
     private static let chainIDs = [
@@ -39,6 +40,7 @@ public struct ExternalTransfer {
     
     private let atomicAmount: Decimal?
     private let decimalAmount: Decimal?
+    private let tronTokenRawAmount: String?
     
     public init(string raw: String) throws {
         guard let components = URLComponents(string: raw) else {
@@ -51,6 +53,17 @@ public struct ExternalTransfer {
             // Drop schemes which are not listed in `supportedAssetIds`
             throw TransferLinkError.notTransferLink
         }
+        if scheme == "tron" {
+            let parsed = try Self.parseTronURI(raw: raw)
+            self.chainID = ChainID.tron
+            self.tokenID = parsed.tokenID
+            self.destination = parsed.destination
+            self.memo = parsed.memo
+            self.atomicAmount = nil
+            self.decimalAmount = parsed.decimalAmount
+            self.tronTokenRawAmount = parsed.tronTokenRawAmount
+            return
+        }
         let queries: [String: String]
         if let queryItems = components.queryItems {
             queries = queryItems.reduce(into: [:]) { queries, item in
@@ -59,6 +72,7 @@ public struct ExternalTransfer {
         } else {
             queries = [:]
         }
+        self.tronTokenRawAmount = nil
         if scheme == "ethereum" {
             // https://eips.ethereum.org/EIPS/eip-681
             // schema_prefix target_address [ "@" chain_id ] [ "/" function_name ] [ "?" parameters ]
@@ -172,11 +186,25 @@ public struct ExternalTransfer {
         self.tokenID = .assetID(payment.asset.assetID)
         self.atomicAmount = nil
         self.decimalAmount = Decimal(string: payment.amount, locale: .enUSPOSIX)
+        self.tronTokenRawAmount = nil
         self.destination = payment.destination
         self.memo = nil
     }
     
     public func decimalAmount(precision: () async throws -> Int) async throws -> Decimal? {
+        if let tronTokenRawAmount {
+            let tokenPrecision = try await precision()
+            guard let parsed = TronAmountParser.parseToken(tronTokenRawAmount, precision: tokenPrecision) else {
+                throw TransferLinkError.invalidFormat
+            }
+            if parsed.isZero {
+                return nil
+            }
+            guard let decimal = parsed.exactDecimal() else {
+                throw TransferLinkError.invalidFormat
+            }
+            return decimal
+        }
         var amount = decimalAmount
         if let atomicAmount {
             let precision = try await precision()
@@ -233,6 +261,123 @@ extension ExternalTransfer {
     private static func resolve(atomicAmount: Decimal, with exponent: Int) -> Decimal {
         let divisor: Decimal = pow(10, exponent)
         return atomicAmount / divisor
+    }
+    
+    private struct ParsedTronURI {
+        let tokenID: Identifier
+        let destination: String
+        let decimalAmount: Decimal?
+        let tronTokenRawAmount: String?
+        let memo: String?
+    }
+    
+    private static func parseTronURI(raw: String) throws(TransferLinkError) -> ParsedTronURI {
+        guard let colonIndex = raw.firstIndex(of: ":") else {
+            throw .notTransferLink
+        }
+        let afterColon = raw[raw.index(after: colonIndex)...]
+        let remainder: Substring = if afterColon.hasPrefix("//") {
+            afterColon.dropFirst(2)
+        } else {
+            afterColon
+        }
+        guard !remainder.contains("#") else {
+            throw .invalidFormat
+        }
+        let destinationSubstring: Substring
+        let rawQuery: Substring?
+        if let queryStart = remainder.firstIndex(of: "?") {
+            destinationSubstring = remainder[..<queryStart]
+            rawQuery = remainder[remainder.index(after: queryStart)...]
+        } else {
+            destinationSubstring = remainder
+            rawQuery = nil
+        }
+        let destination = String(destinationSubstring)
+        guard !destination.isEmpty,
+              !destination.contains("/"),
+              !destination.contains("@"),
+              !destination.contains(":"),
+              !destination.contains("%"),
+              TronAddress.isValid(destination)
+        else {
+            throw .invalidFormat
+        }
+        
+        var queries: [String: String] = [:]
+        if let rawQuery, !rawQuery.isEmpty {
+            let allowedKeys: Set<String> = ["amount", "token", "memo"]
+            for pair in rawQuery.split(separator: "&", omittingEmptySubsequences: false) {
+                guard !pair.isEmpty else {
+                    throw .invalidFormat
+                }
+                guard let equalIndex = pair.firstIndex(of: "=") else {
+                    throw .invalidFormat
+                }
+                let rawName = String(pair[..<equalIndex])
+                let rawValue = String(pair[pair.index(after: equalIndex)...])
+                guard let name = rawName.removingPercentEncoding,
+                      allowedKeys.contains(name),
+                      queries[name] == nil
+                else {
+                    throw .invalidFormat
+                }
+                if name == "token", rawValue.contains("%") {
+                    throw .invalidFormat
+                }
+                guard let decodedValue = rawValue.removingPercentEncoding else {
+                    throw .invalidFormat
+                }
+                queries[name] = decodedValue
+            }
+        }
+        
+        let memo = queries["memo"]
+        if let token = queries["token"] {
+            guard !token.isEmpty, TronAddress.isValid(token) else {
+                throw .invalidFormat
+            }
+            let rawAmount = queries["amount"]
+            if let rawAmount {
+                guard TronAmountParser.isTokenSyntaxValid(rawAmount) else {
+                    throw .invalidFormat
+                }
+            }
+            return ParsedTronURI(
+                tokenID: .assetKey(token),
+                destination: destination,
+                decimalAmount: nil,
+                tronTokenRawAmount: rawAmount,
+                memo: memo,
+            )
+        } else {
+            let decimalAmount: Decimal?
+            if let rawAmount = queries["amount"] {
+                guard let parsed = TronAmountParser.parseTRX(
+                    rawAmount,
+                    precision: TronAmountParser.trxPrecision,
+                ) else {
+                    throw .invalidFormat
+                }
+                if parsed.isZero {
+                    decimalAmount = nil
+                } else {
+                    guard let exact = parsed.exactDecimal() else {
+                        throw .invalidFormat
+                    }
+                    decimalAmount = exact
+                }
+            } else {
+                decimalAmount = nil
+            }
+            return ParsedTronURI(
+                tokenID: .assetID(AssetID.trx),
+                destination: destination,
+                decimalAmount: decimalAmount,
+                tronTokenRawAmount: nil,
+                memo: memo,
+            )
+        }
     }
     
 }

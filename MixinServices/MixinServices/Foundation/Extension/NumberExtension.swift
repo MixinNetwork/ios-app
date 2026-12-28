@@ -102,6 +102,7 @@ public extension Decimal {
     public static let gwei = Decimal(sign: .plus, exponent: -9, significand: 1)
     public static let nanoton = Decimal(sign: .plus, exponent: -9, significand: 1)
     public static let satoshi = Decimal(sign: .plus, exponent: -8, significand: 1)
+    static let sun = Decimal(sign: .plus, exponent: -6, significand: 1)
     
     public var numberOfSignificantFractionalDigits: Int {
         max(-exponent, 0)

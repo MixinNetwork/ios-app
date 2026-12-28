@@ -455,7 +455,7 @@ extension ChainCategorizedTokenSelectorViewController {
         
         static func web3Chains(ids: Set<String>) -> OrderedSet<Group> {
             let allGroupingChains: [Web3Chain] = [
-                .bitcoin, .ethereum, .solana, .bnbSmartChain, .base,
+                .bitcoin, .ethereum, .solana, .tron, .bnbSmartChain, .base,
                 .polygon, .arbitrumOne, .opMainnet, .avalancheCChain,
                 .hyperEVM, .xLayer, .robinhood, .arc,
             ]

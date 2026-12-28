@@ -71,8 +71,9 @@ struct DecimalAccumulator {
     }
     
     init(precision: Int16) {
-        self.maximumIntegerDigits = 38 - precision
-        self.maximumFractionDigits = precision
+        let clampedPrecision = min(max(precision, 0), 38)
+        self.maximumIntegerDigits = 38 - clampedPrecision
+        self.maximumFractionDigits = clampedPrecision
     }
     
     static func fiatMoney() -> DecimalAccumulator {
@@ -95,6 +96,9 @@ struct DecimalAccumulator {
     }
     
     mutating func appendDecimalSeparator() {
+        guard maximumFractionDigits > 0 else {
+            return
+        }
         if fractions == nil {
             fractions = []
         }

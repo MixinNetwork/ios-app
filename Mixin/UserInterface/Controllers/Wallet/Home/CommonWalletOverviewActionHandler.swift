@@ -49,10 +49,14 @@ extension CommonWalletOverviewActionHandler: WalletActionHandler {
         reporter.report(event: .receiveStart, tags: ["wallet": "web3", "source": tradeSource.rawValue])
         let selector = Web3TokenSelectorViewController(
             wallet: wallet,
-            supportedChainIDs: supportedChainIDs,
             intent: .receive,
         )
         selector.onSelected = { [wallet, weak responder] token in
+            guard token.isTronTransferSupported,
+                  token.chainID != ChainID.tron || Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.tron) != nil
+            else {
+                return
+            }
             reporter.report(event: .receiveTokenSelect)
             let selector = Web3TokenSenderSelectorViewController(
                 receivingWallet: wallet,
@@ -76,11 +80,11 @@ extension CommonWalletOverviewActionHandler: WalletOverviewCell.Delegate {
         case .send:
             let selector = Web3TokenSelectorViewController(
                 wallet: wallet,
-                supportedChainIDs: supportedChainIDs,
                 intent: .send,
             )
             selector.onSelected = { [wallet, weak responder] token in
                 guard
+                    token.isTronTransferSupported,
                     let chain = Web3Chain.chain(chainID: token.chainID),
                     let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chain.chainID)
                 else {
@@ -101,10 +105,14 @@ extension CommonWalletOverviewActionHandler: WalletOverviewCell.Delegate {
         case .receive:
             receive()
         case .trade:
+            let swapChainIDs = Set(supportedChainIDs.filter(Web3Chain.isWeb3SwapSupported(chainID:)))
+            guard !swapChainIDs.isEmpty else {
+                return
+            }
             UserOperationAnalytics.tradeSource = .walletHome
             let trade = TradeViewController(
                 wallet: .common(wallet),
-                supportedChainIDs: supportedChainIDs,
+                supportedChainIDs: swapChainIDs,
                 trading: nil,
                 sendAssetID: nil,
                 receiveAssetID: nil,

@@ -4,6 +4,10 @@ import MixinServices
 
 final class TradeWeb3SpotViewController: TradeSpotViewController {
     
+    private enum TradeError: Error {
+        case unsupportedChain
+    }
+    
     private let wallet: Web3Wallet
     private let supportedChainIDs: Set<String>
     private let slippage: Decimal = 0.01
@@ -26,8 +30,9 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
         focusOnInput: Bool,
     ) {
         self.wallet = wallet
-        self.supportedChainIDs = supportedChainIDs
-        ?? Web3AddressDAO.shared.chainIDs(walletID: wallet.walletID)
+        let candidateChainIDs = supportedChainIDs
+            ?? Web3AddressDAO.shared.chainIDs(walletID: wallet.walletID)
+        self.supportedChainIDs = Set(candidateChainIDs.filter(Web3Chain.isWeb3SwapSupported(chainID:)))
         super.init(
             mode: mode,
             wallet: .common(wallet),
@@ -199,10 +204,12 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
         guard
             let quote,
             let sendToken = Web3TokenDAO.shared.token(walletID: walletID, assetID: quote.sendToken.assetID),
+            supportedChainIDs.contains(sendToken.chainID),
             let sendChain = Web3Chain.chain(chainID: sendToken.chainID),
             let sendingAddress = Web3AddressDAO.shared.address(walletID: walletID, chainID: sendToken.chainID),
             let receiveToken,
             let receiveChainID = receiveToken.chain.chainID,
+            supportedChainIDs.contains(receiveChainID),
             let receiveAddress = Web3AddressDAO.shared.address(walletID: walletID, chainID: receiveChainID)
         else {
             return
@@ -271,11 +278,13 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
         guard
             let sendAssetID = sendToken?.assetID,
             let sendToken = Web3TokenDAO.shared.token(walletID: walletID, assetID: sendAssetID),
+            supportedChainIDs.contains(sendToken.chainID),
             let sendChain: Web3Chain = .chain(chainID: sendToken.chainID),
             let sendAmount = pricingModel.sendAmount,
             let sendTokenAddress = Web3AddressDAO.shared.address(walletID: walletID, chainID: sendToken.chainID),
             let receiveToken,
             let receiveChainID = receiveToken.chain.chainID,
+            supportedChainIDs.contains(receiveChainID),
             let receiveAmount = pricingModel.receiveAmount,
             let receiveTokenAddress = Web3AddressDAO.shared.address(walletID: walletID, chainID: receiveChainID)
         else {
@@ -368,6 +377,8 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
                     decimalAmount: sendAmount,
                     feePolicy: .prefersGaslessTrade,
                 )
+            case .tron:
+                throw TradeError.unsupportedChain
             }
             
             let fee = try await operation.reloadFee().selected

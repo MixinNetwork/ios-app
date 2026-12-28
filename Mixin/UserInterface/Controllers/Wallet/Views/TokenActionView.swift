@@ -53,7 +53,9 @@ final class TokenActionView: UIView {
     }
     
     private func reloadActionButtons() {
-        stackView.arrangedSubviews.forEach(stackView.removeArrangedSubview(_:))
+        for view in stackView.arrangedSubviews {
+            view.removeFromSuperview()
+        }
         buttons.removeAll()
         for action in actions {
             let (image, title) = switch action {

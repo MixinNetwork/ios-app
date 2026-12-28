@@ -223,13 +223,18 @@ final class CommonWalletViewController: WalletViewController {
             let walletID = wallet.walletID
             let addresses = Web3AddressDAO.shared.addresses(walletID: walletID)
             let chainIDs = Set(addresses.map(\.chainID))
+            let generalAction: WalletOverview.Action = if chainIDs.contains(where: Web3Chain.isWeb3SwapSupported(chainID:)) {
+                .general
+            } else {
+                .generalWithoutTrade
+            }
             let importedSecret: CommonWalletImportedSecret?
             let action: WalletOverview.Action?
             let watchingAddresses: WatchingAddresses?
             switch wallet.category.knownCase {
             case .classic:
                 importedSecret = nil
-                action = .general
+                action = generalAction
                 watchingAddresses = nil
             case .importedMnemonic:
                 if let mnemonics = AppGroupKeychain.importedMnemonics(walletID: walletID) {
@@ -237,7 +242,7 @@ final class CommonWalletViewController: WalletViewController {
                 } else {
                     importedSecret = nil
                 }
-                action = importedSecret == nil ? .importSecret(.importMnemonics) : .general
+                action = importedSecret == nil ? .importSecret(.importMnemonics) : generalAction
                 watchingAddresses = nil
             case .importedPrivateKey:
                 if let privateKey = AppGroupKeychain.importedPrivateKey(walletID: walletID) {
@@ -251,13 +256,15 @@ final class CommonWalletViewController: WalletViewController {
                         importedSecret = .privateKey(privateKey, .evm)
                     case .solana:
                         importedSecret = .privateKey(privateKey, .solana)
+                    case .tron:
+                        importedSecret = .privateKey(privateKey, .tron)
                     case .none:
                         importedSecret = nil
                     }
                 } else {
                     importedSecret = nil
                 }
-                action = importedSecret == nil ? .importSecret(.importPrivateKey) : .general
+                action = importedSecret == nil ? .importSecret(.importPrivateKey) : generalAction
                 watchingAddresses = nil
             case .watchAddress, .none:
                 importedSecret = nil

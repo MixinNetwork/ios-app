@@ -57,6 +57,14 @@ enum AddressValidator {
                     linkToken = try await syncToken(assetID: id)
                 case .assetKey(let key):
                     if let localToken = TokenDAO.shared.tokenItem(chainID: link.chainID, assetKey: key) {
+                        if link.chainID == ChainID.tron {
+                            guard localToken.assetID != AssetID.trx,
+                                  localToken.chainID == ChainID.tron,
+                                  localToken.tronTokenType == .trc20
+                            else {
+                                throw ValidationError.invalidFormat
+                            }
+                        }
                         linkToken = localToken
                     } else {
                         throw ValidationError.unknownAssetKey
@@ -65,7 +73,11 @@ enum AddressValidator {
                 
                 let amount = try await link.decimalAmount(precision: {
                     // Since the amount is decoded from the link, it should be calculated using the token specified in the link.
-                    try await AssetAPI.assetPrecision(assetID: linkToken.assetID).precision
+                    let response = try await AssetAPI.assetPrecision(assetID: linkToken.assetID)
+                    if link.chainID == ChainID.tron, response.chainId != ChainID.tron {
+                        throw ValidationError.invalidFormat
+                    }
+                    return response.precision
                 })
                 if let amount, amount > 0 {
                     if amount < MixinToken.minimalAmount {
@@ -110,8 +122,15 @@ enum AddressValidator {
                         }
                     }
                 } else {
-                    if let withdrawingToken, withdrawingToken.chainID != linkToken.chainID {
-                        throw ValidationError.invalidFormat
+                    if let withdrawingToken {
+                        if withdrawingToken.chainID != linkToken.chainID {
+                            throw ValidationError.invalidFormat
+                        }
+                        if link.chainID == ChainID.tron,
+                           withdrawingToken.assetID != linkToken.assetID
+                        {
+                            throw ValidationError.invalidFormat
+                        }
                     }
                     let token = withdrawingToken ?? linkToken
                     let destination = try await validate(
@@ -206,7 +225,12 @@ enum AddressValidator {
                     assetID: assetID,
                     destination: destination
                 )
-                guard destination.lowercased() == response.destination.lowercased() else {
+                let matchesDestination = if chainID == ChainID.tron {
+                    destination == response.destination
+                } else {
+                    destination.lowercased() == response.destination.lowercased()
+                }
+                guard matchesDestination else {
                     throw ValidationError.mismatchedDestination
                 }
                 await MainActor.run {
@@ -300,14 +324,20 @@ extension AddressValidator {
             destination: destination,
             tag: tag
         )
-        guard destination.lowercased() == response.destination.lowercased() else {
+        let matchesDestination = if chainID == ChainID.tron {
+            destination == response.destination
+        } else {
+            destination.lowercased() == response.destination.lowercased()
+        }
+        guard matchesDestination else {
             throw ValidationError.mismatchedDestination
         }
         guard (tag.isNilOrEmpty && response.tag.isNilOrEmpty) || tag == response.tag else {
             throw ValidationError.mismatchedTag
         }
         if let wallet = Web3WalletDAO.shared.wallet(destination: response.destination),
-           let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chainID)
+           let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chainID),
+           chainID != ChainID.tron || address.destination == response.destination
         {
             return .commonWallet(wallet, address)
         } else if let wallet = SafeWalletDAO.shared.wallet(safeAddress: response.destination) {

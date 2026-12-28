@@ -77,7 +77,14 @@ extension MixinTokenItem: OnChainToken {
         case ChainID.ethereum:
             "ERC-20"
         case ChainID.tron:
-            (assetKey ?? "").isDigitsOnly ? "TRC-10" : "TRC-20"
+            switch tronTokenType {
+            case .trc10:
+                "TRC-10"
+            case .trc20:
+                "TRC-20"
+            case .nativeTRX, .none:
+                nil
+            }
         case ChainID.eos:
             "EOS"
         case ChainID.polygon:

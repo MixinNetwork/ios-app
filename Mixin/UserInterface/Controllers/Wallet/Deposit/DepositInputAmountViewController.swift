@@ -11,9 +11,11 @@ final class DepositInputAmountViewController: InputAmountViewController {
     private(set) var tokenAmount: Decimal = 0
     private(set) var fiatMoneyAmount: Decimal = 0
     
+    private let inputPrecision: Int16
+    
     private lazy var tokenAmountRoundingHandler = NSDecimalNumberHandler(
-        roundingMode: .plain,
-        scale: MixinToken.internalPrecision,
+        roundingMode: token.chainID == ChainID.tron ? .down : .plain,
+        scale: inputPrecision,
         raiseOnExactness: false,
         raiseOnOverflow: false,
         raiseOnUnderflow: false,
@@ -23,7 +25,13 @@ final class DepositInputAmountViewController: InputAmountViewController {
     private let link: DepositLink
     
     init(link: DepositLink, token: ValuableToken & OnChainToken) {
-        let accumulator = DecimalAccumulator(precision: MixinToken.internalPrecision)
+        let inputPrecision: Int16 = if token.chainID == ChainID.tron {
+            min(max(token.precision, 0), MixinToken.internalPrecision)
+        } else {
+            MixinToken.internalPrecision
+        }
+        let accumulator = DecimalAccumulator(precision: inputPrecision)
+        self.inputPrecision = inputPrecision
         self.link = link
         self.token = token
         self.amountIntent = .byToken
@@ -49,6 +57,32 @@ final class DepositInputAmountViewController: InputAmountViewController {
         navigationController?.presentingViewController?.dismiss(animated: true)
     }
     
+    override func paste(_ sender: Any?) {
+        guard let raw = UIPasteboard.general.string else {
+            return
+        }
+        if token.chainID == ChainID.tron && amountIntent == .byToken {
+            guard let tokenType = token.tronTokenType,
+                  let amount = TronAmountParser.parsePastedDecimal(
+                      raw,
+                      tokenType: tokenType,
+                      precision: Int(inputPrecision),
+                      locale: .current,
+                  )
+            else {
+                return
+            }
+            var candidate = accumulator
+            candidate.decimal = amount
+            guard candidate.decimal == amount else {
+                return
+            }
+            accumulator = candidate
+            return
+        }
+        super.paste(sender)
+    }
+    
     override func toggleAmountIntent(_ sender: Any) {
         var accumulator: DecimalAccumulator
         switch amountIntent {
@@ -57,7 +91,7 @@ final class DepositInputAmountViewController: InputAmountViewController {
             accumulator = .fiatMoney()
         case .byFiatMoney:
             amountIntent = .byToken
-            accumulator = DecimalAccumulator(precision: MixinToken.internalPrecision)
+            accumulator = DecimalAccumulator(precision: inputPrecision)
         }
         accumulator.decimal = self.accumulator.decimal
         self.accumulator = accumulator
@@ -79,9 +113,13 @@ final class DepositInputAmountViewController: InputAmountViewController {
             )
             inputAmountString.append(" " + token.symbol)
         case .byFiatMoney:
-            tokenAmount = NSDecimalNumber(decimal: inputAmount / price)
-                .rounding(accordingToBehavior: tokenAmountRoundingHandler)
-                .decimalValue
+            tokenAmount = if price > 0 {
+                NSDecimalNumber(decimal: inputAmount / price)
+                    .rounding(accordingToBehavior: tokenAmountRoundingHandler)
+                    .decimalValue
+            } else {
+                0
+            }
             fiatMoneyAmount = inputAmount
             calculatedValueLabel.text = CurrencyFormatter.localizedString(
                 from: tokenAmount,

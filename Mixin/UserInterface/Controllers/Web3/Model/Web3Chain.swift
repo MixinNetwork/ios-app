@@ -11,6 +11,7 @@ final class Web3Chain {
         case pearl
         case evm
         case solana
+        case tron
         
         var chains: [Web3Chain] {
             switch self {
@@ -22,6 +23,8 @@ final class Web3Chain {
                 [.ethereum, .polygon, .bnbSmartChain, .base, .arbitrumOne, .opMainnet, .avalancheCChain, .hyperEVM, .xLayer, .robinhood, .arc]
             case .solana:
                 [.solana]
+            case .tron:
+                [.tron]
             }
         }
         
@@ -34,6 +37,8 @@ final class Web3Chain {
                 .evm
             } else if chainIDs.contains(ChainID.solana) {
                 .solana
+            } else if chainIDs.contains(ChainID.tron) {
+                .tron
             } else {
                 nil
             }
@@ -46,6 +51,7 @@ final class Web3Chain {
         case pearl
         case evm(chainID: Int)
         case solana
+        case tron
     }
     
     let kind: Kind
@@ -82,6 +88,8 @@ final class Web3Chain {
                 .evm
         case .solana:
                 .solana
+        case .tron:
+                .tron
         }
         
         self.kind = kind
@@ -175,6 +183,23 @@ extension Web3Chain {
 
 extension Web3Chain {
     
+    var supportsWalletConnect: Bool {
+        switch kind {
+        case .evm, .solana:
+            true
+        case .bitcoin, .pearl, .tron:
+            false
+        }
+    }
+    
+    var supportsWeb3Swap: Bool {
+        kind != .tron
+    }
+    
+    static func isWeb3SwapSupported(chainID: String) -> Bool {
+        chain(chainID: chainID)?.supportsWeb3Swap ?? false
+    }
+    
     func feeToken(walletID: String) throws -> Web3TokenItem? {
         Web3TokenDAO.shared.token(walletID: walletID, assetID: feeTokenAssetID)
     }
@@ -186,7 +211,7 @@ extension Web3Chain {
     
     static let all: [Web3Chain] = {
         let chains: [Web3Chain] = [
-            .bitcoin, .pearl, .ethereum, .solana, .bnbSmartChain, .base,
+            .bitcoin, .pearl, .ethereum, .solana, .tron, .bnbSmartChain, .base,
             .polygon, .arbitrumOne, .opMainnet, .avalancheCChain, .hyperEVM,
             .xLayer, .robinhood, .arc,
         ]
@@ -311,6 +336,15 @@ extension Web3Chain {
         feeTokenAssetID: AssetID.sol,
         name: "Solana",
         failsafeRPCServerURL: URL(string: "https://api.mainnet-beta.solana.com")!
+    )
+    
+    static let tron = Web3Chain(
+        specification: .tron,
+        mixinChainID: ChainID.tron,
+        feeTokenAssetID: AssetID.trx,
+        name: "TRON",
+        failsafeRPCServerURL: nil,
+        caip2: Blockchain("tron:mainnet")!
     )
     
 #if DEBUG

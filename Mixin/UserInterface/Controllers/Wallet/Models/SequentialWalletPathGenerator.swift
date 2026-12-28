@@ -9,79 +9,107 @@ enum SequentialWalletPathGenerator {
         case mismatchIndex
     }
     
-    static func maxIndex(paths: [String]) throws -> Int {
-        let evmPathRegex = try DerivationPath.evmPathRegex()
-        let solanaPathRegex = try DerivationPath.solanaPathRegex()
-        let bitcoinPathRegex = try DerivationPath.bitcoinPathRegex()
-        let pearlPathRegex = try DerivationPath.pearlPathRegex()
-        
-        var maxEVMIndex: Int = 0
-        var maxSolanaIndex: Int = 0
-        var maxBitcoinIndex: Int?
-        var maxPearlIndex: Int?
-        for path in paths {
-            let full = NSRange(path.startIndex..<path.endIndex, in: path)
-            if let match = evmPathRegex.firstMatch(in: path, range: full) {
-                guard let indexRange = Range(match.range(at: 1), in: path) else {
-                    throw GenerationError.invalidPath
-                }
-                guard let index = Int(path[indexRange]) else {
-                    throw GenerationError.invalidPath
-                }
-                maxEVMIndex = max(maxEVMIndex, index)
-            } else if let match = solanaPathRegex.firstMatch(in: path, range: full) {
-                guard let indexRange = Range(match.range(at: 1), in: path) else {
-                    throw GenerationError.invalidPath
-                }
-                guard let index = Int(path[indexRange]) else {
-                    throw GenerationError.invalidPath
-                }
-                maxSolanaIndex = max(maxSolanaIndex, index)
-            } else if let match = bitcoinPathRegex.firstMatch(in: path, range: full) {
-                guard let indexRange = Range(match.range(at: 1), in: path) else {
-                    throw GenerationError.invalidPath
-                }
-                guard let index = Int(path[indexRange]) else {
-                    throw GenerationError.invalidPath
-                }
-                maxBitcoinIndex = if let maxBitcoinIndex {
-                    max(maxBitcoinIndex, index)
-                } else {
-                    index
-                }
-            } else if let match = pearlPathRegex.firstMatch(in: path, range: full) {
-                guard let indexRange = Range(match.range(at: 1), in: path) else {
-                    throw GenerationError.invalidPath
-                }
-                guard let index = Int(path[indexRange]) else {
-                    throw GenerationError.invalidPath
-                }
-                maxPearlIndex = if let maxPearlIndex {
-                    max(maxPearlIndex, index)
-                } else {
-                    index
+    private enum ChainPath {
+        case evm
+        case solana
+        case bitcoin
+        case pearl
+        case tron
+        case litecoin
+    }
+    
+    static func walletIndex(paths: [String]) throws -> Int {
+        guard !paths.isEmpty else {
+            throw GenerationError.invalidPath
+        }
+        let parsed = try parse(paths: paths)
+        var resolvedIndex: Int?
+        for item in parsed {
+            if let existing = resolvedIndex {
+                guard existing == item.index else {
+                    throw GenerationError.mismatchIndex
                 }
             } else {
-                throw GenerationError.invalidPath
+                resolvedIndex = item.index
             }
         }
-        
-        guard maxEVMIndex == maxSolanaIndex
-                && (maxBitcoinIndex == nil || maxEVMIndex == maxBitcoinIndex)
-                && (maxPearlIndex == nil || maxEVMIndex == maxPearlIndex)
-        else {
-            throw GenerationError.mismatchIndex
+        guard let resolvedIndex else {
+            throw GenerationError.invalidPath
         }
-        return maxEVMIndex
+        return resolvedIndex
+    }
+    
+    static func maxIndex(paths: [String]) throws -> Int {
+        guard !paths.isEmpty else {
+            throw GenerationError.invalidPath
+        }
+        let parsed = try parse(paths: paths)
+        var maxIndices: [ChainPath: Int] = [:]
+        for item in parsed {
+            if let existing = maxIndices[item.chain] {
+                maxIndices[item.chain] = max(existing, item.index)
+            } else {
+                maxIndices[item.chain] = item.index
+            }
+        }
+        let coreIndices = [maxIndices[.evm], maxIndices[.solana]].compactMap { $0 }
+        let optionalIndices = [
+            maxIndices[.bitcoin],
+            maxIndices[.pearl],
+            maxIndices[.tron],
+            maxIndices[.litecoin],
+        ].compactMap { $0 }
+        if let coreMax = coreIndices.first {
+            guard coreIndices.allSatisfy({ $0 == coreMax }) else {
+                throw GenerationError.mismatchIndex
+            }
+            guard optionalIndices.allSatisfy({ $0 <= coreMax }) else {
+                throw GenerationError.mismatchIndex
+            }
+            return coreMax
+        } else if let firstOptional = optionalIndices.first {
+            guard optionalIndices.allSatisfy({ $0 == firstOptional }) else {
+                throw GenerationError.mismatchIndex
+            }
+            return firstOptional
+        } else {
+            throw GenerationError.invalidPath
+        }
     }
     
     static func nextPathIndex(walletCategory category: Web3Wallet.Category) throws -> Int {
-        let paths = Web3AddressDAO.shared.paths(walletCategory: category)
-        if paths.isEmpty {
+        let pathsByWallet = Web3AddressDAO.shared.pathsByWalletID(walletCategory: category)
+        if pathsByWallet.isEmpty {
             throw GenerationError.missingDefaultWallet
         }
-        let index = try maxIndex(paths: paths)
-        return index + 1
+        let walletIndices = try pathsByWallet.values.map(walletIndex(paths:))
+        guard let maxWalletIndex = walletIndices.max() else {
+            throw GenerationError.missingDefaultWallet
+        }
+        return maxWalletIndex + 1
+    }
+    
+    private static func parse(paths: [String]) throws -> [(chain: ChainPath, index: Int)] {
+        let matchers: [(ChainPath, NSRegularExpression)] = [
+            (.evm, try DerivationPath.evmPathRegex()),
+            (.solana, try DerivationPath.solanaPathRegex()),
+            (.bitcoin, try DerivationPath.bitcoinPathRegex()),
+            (.pearl, try DerivationPath.pearlPathRegex()),
+            (.tron, try DerivationPath.tronPathRegex()),
+            (.litecoin, try DerivationPath.litecoinPathRegex()),
+        ]
+        return try paths.map { path in
+            let full = NSRange(path.startIndex..<path.endIndex, in: path)
+            for (chain, regex) in matchers {
+                if let match = regex.firstMatch(in: path, range: full),
+                   let indexRange = Range(match.range(at: 1), in: path),
+                   let index = Int(path[indexRange])
+                {
+                    return (chain, index)
+                }
+            }
+            throw GenerationError.invalidPath
+        }
     }
     
 }

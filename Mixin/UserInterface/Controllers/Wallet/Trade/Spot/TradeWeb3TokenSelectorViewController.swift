@@ -16,22 +16,23 @@ final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewControll
         defaultTokens: [BalancedSwapToken],
         stockTokens: [BalancedSwapToken],
     ) {
+        let swapSupportedChainIDs = Set(supportedChainIDs.filter(Web3Chain.isWeb3SwapSupported(chainID:)))
         let supportedDefaultTokens = defaultTokens.filter { token in
             if let chainID = token.chain.chainID {
-                supportedChainIDs.contains(chainID)
+                swapSupportedChainIDs.contains(chainID)
             } else {
                 false
             }
         }
         let supportedStockTokens = stockTokens.filter { token in
             if let chainID = token.chain.chainID {
-                supportedChainIDs.contains(chainID)
+                swapSupportedChainIDs.contains(chainID)
             } else {
                 false
             }
         }
         self.wallet = wallet
-        self.supportedChainIDs = supportedChainIDs
+        self.supportedChainIDs = swapSupportedChainIDs
         super.init(
             intent: intent,
             selectedAssetID: selectedAssetID,
@@ -55,14 +56,13 @@ final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewControll
         var remoteTokens = self.defaultTokens
         queue.async { [recentAssetIDsKey, supportedChainIDs] in
             let comparator = TokenComparator<BalancedSwapToken>(keyword: nil)
-            // No need to filter with `supportedChainIDs`, the `walletID` will do
-            // Unsupported tokens will not exist with the `walletID`
             var tokens = Web3TokenDAO.shared
                 .notHiddenTokens(
                     walletID: walletID,
                     includesZeroBalanceItems: true,
                     limit: nil
                 )
+                .filter { supportedChainIDs.contains($0.chainID) }
                 .compactMap(BalancedSwapToken.init(tokenItem:))
             var tokensMap = tokens.reduce(into: [:]) { results, token in
                 results[token.assetID] = token
@@ -116,6 +116,7 @@ final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewControll
     
     override func search(keyword: String) {
         let walletID = wallet.walletID
+        let supportedChainIDs = self.supportedChainIDs
         let op = BlockOperation()
         op.addExecutionBlock { [unowned op, weak self, queue] in
             guard !op.isCancelled else {
@@ -129,6 +130,7 @@ final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewControll
                     includesZeroBalanceItems: true,
                     limit: nil
                 )
+                .filter { supportedChainIDs.contains($0.chainID) }
                 .compactMap(BalancedSwapToken.init(tokenItem:))
                 .sorted(using: comparator)
             let chainIDs = Set(localResults.compactMap(\.chain.chainID))

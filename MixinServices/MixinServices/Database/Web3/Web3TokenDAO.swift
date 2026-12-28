@@ -66,6 +66,12 @@ public final class Web3TokenDAO: Web3DAO {
         return db.select(with: sql, arguments: [walletID, assetKey])
     }
     
+    public func token(walletID: String, chainID: String, assetKey: String) -> Web3TokenItem? {
+        let collation = chainID == ChainID.tron ? "BINARY" : "NOCASE"
+        let sql = "\(SQL.selector)\nWHERE t.wallet_id = ? AND t.chain_id = ? AND t.asset_key = ? COLLATE \(collation)"
+        return db.select(with: sql, arguments: [walletID, chainID, assetKey])
+    }
+    
     public func greatestBalanceToken(walletID: String, assetIDs: any Collection<String>) -> Web3TokenItem? {
         var query = GRDB.SQL(sql: SQL.selector)
         query.append(literal: " WHERE t.wallet_id = \(walletID) AND t.amount > 0")
@@ -188,7 +194,11 @@ public final class Web3TokenDAO: Web3DAO {
         \(SQL.selector)
         WHERE t.wallet_id = :id
             AND (t.level >= 10 OR hidden IS FALSE)
-            AND (t.name LIKE :keyword OR t.symbol LIKE :keyword)
+            AND (
+                t.name LIKE :keyword
+                OR t.symbol LIKE :keyword
+                OR (t.chain_id = :tronChainID AND t.asset_key = :exactKeyword COLLATE BINARY)
+            )
         """
         if !includesZeroBalanceItems {
             sql += "\nAND t.amount > 0"
@@ -201,6 +211,8 @@ public final class Web3TokenDAO: Web3DAO {
             arguments: [
                 "id": walletID,
                 "keyword": "%\(keyword)%",
+                "tronChainID": ChainID.tron,
+                "exactKeyword": keyword,
             ]
         )
     }

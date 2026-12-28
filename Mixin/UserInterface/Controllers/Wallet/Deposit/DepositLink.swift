@@ -119,6 +119,31 @@ extension DepositLink {
                 if token.assetID != AssetID.sol {
                     value.append("&spl-token=\(token.assetKey)&token=\(token.assetKey)")
                 }
+            case .tron:
+                guard token.isPrecisionReady else {
+                    ConcurrentJobQueue.shared.addJob(job: RefreshAllTokensJob())
+                    return nil
+                }
+                guard TronAddress.isValid(address),
+                      let plainAmount = TronAmountParser.plainString(from: amount)
+                else {
+                    return nil
+                }
+                let precision = Int(token.precision)
+                switch token.tronTokenType {
+                case .nativeTRX:
+                    guard let parsed = TronAmountParser.parseTRX(plainAmount, precision: precision), !parsed.isZero else {
+                        return nil
+                    }
+                    value = "tron:\(address)?amount=\(parsed.normalizedString)"
+                case .trc20:
+                    guard let parsed = TronAmountParser.parseToken(plainAmount, precision: precision), !parsed.isZero else {
+                        return nil
+                    }
+                    value = "tron:\(address)?token=\(token.assetKey)&amount=\(parsed.normalizedString)"
+                case .trc10, .none:
+                    return nil
+                }
             }
         } else {
             switch token.chainID {

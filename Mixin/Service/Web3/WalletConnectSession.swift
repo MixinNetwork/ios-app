@@ -101,7 +101,7 @@ final class WalletConnectSession {
     
     func updatedNamespaces(addresses: [Web3Address]) async throws -> [String: SessionNamespace] {
         let addresses: [Blockchain: String] = addresses.reduce(into: [:]) { result, address in
-            if let chain = Web3Chain.chain(chainID: address.chainID) {
+            if let chain = Web3Chain.chain(chainID: address.chainID), chain.supportsWalletConnect {
                 result[chain.caip2] = address.destination
             }
         }
@@ -166,7 +166,7 @@ extension WalletConnectSession {
                 guard let transactionPreview = params.first else {
                     throw Error.noTransaction
                 }
-                guard let chain = Web3Chain.chain(caip2: request.chainId) else {
+                guard let chain = Web3Chain.chain(caip2: request.chainId), chain.supportsWalletConnect else {
                     throw Error.noChain(request.chainId.absoluteString)
                 }
                 guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
@@ -241,7 +241,7 @@ extension WalletConnectSession {
                 guard let transaction = Solana.Transaction(string: raw, encoding: .base64) else {
                     throw Error.invalidParameters
                 }
-                guard let chain = Web3Chain.chain(caip2: request.chainId) else {
+                guard let chain = Web3Chain.chain(caip2: request.chainId), chain.supportsWalletConnect else {
                     throw Error.noChain(request.chainId.absoluteString)
                 }
                 guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
@@ -306,7 +306,7 @@ extension WalletConnectSession {
             guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
                 throw Error.noWallet
             }
-            guard let chain = Web3Chain.chain(caip2: request.chainId) else {
+            guard let chain = Web3Chain.chain(caip2: request.chainId), chain.supportsWalletConnect else {
                 throw Error.noChain(request.chainId.absoluteString)
             }
             guard let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chain.chainID) else {

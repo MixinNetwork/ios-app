@@ -68,7 +68,7 @@ final class AddWalletInputPrivateKeyViewController: AddWalletInputOnChainInfoVie
         inputPlaceholderLabel.text = switch selectedChain.kind {
         case .bitcoin, .pearl:
             R.string.localizable.bitcoin_private_key_hint()
-        case .evm:
+        case .evm, .tron:
             R.string.localizable.ethereum_private_key_hint()
         case .solana:
             R.string.localizable.solana_private_key_hint()
@@ -285,6 +285,27 @@ final class AddWalletInputPrivateKeyViewController: AddWalletInputOnChainInfoVie
                             withPrivateKeyFrom: privateKey,
                             format: .hex
                         )
+                    }
+                )
+            case .tron:
+                let privateKey = try Tron.parsePrivateKey(input)
+                let address = try Tron.address(privateKey: privateKey)
+                if importedAddresses.contains(address) {
+                    throw LoadKeyError.alreadyImported
+                }
+                let encryptedPrivateKey = try EncryptedPrivateKey(
+                    privateKey: privateKey,
+                    key: encryptionKey
+                )
+                wallet = try Wallet(
+                    privateKey: encryptedPrivateKey,
+                    address: .init(
+                        destination: address,
+                        chainID: ChainID.tron,
+                        path: nil,
+                        userID: userID
+                    ) { (message: String) in
+                        try Tron.signMessageV2(message, privateKey: privateKey)
                     }
                 )
             }

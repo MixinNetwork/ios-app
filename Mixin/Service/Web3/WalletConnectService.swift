@@ -156,7 +156,9 @@ extension WalletConnectService {
             let walletAddresses = Web3AddressDAO.shared.addresses(walletID: wallet.walletID)
             let addresses: [Web3Chain: Web3Address] = walletAddresses
                 .reduce(into: [:]) { result, address in
-                    guard let chain = Web3Chain.chain(chainID: address.chainID) else {
+                    guard let chain = Web3Chain.chain(chainID: address.chainID),
+                          chain.supportsWalletConnect
+                    else {
                         return
                     }
                     let isRequired = proposal.requiredNamespaces.values.contains { namespace in

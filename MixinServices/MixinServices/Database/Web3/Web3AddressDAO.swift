@@ -83,6 +83,28 @@ public final class Web3AddressDAO: Web3DAO {
         return paths.compactMap({ $0 })
     }
     
+    public func pathsByWalletID(walletCategory: Web3Wallet.Category) -> [String: [String]] {
+        try! db.read { db in
+            let sql = """
+            SELECT a.wallet_id, a.path
+            FROM addresses a
+                INNER JOIN wallets w ON w.wallet_id = a.wallet_id
+            WHERE w.category = ? AND a.path IS NOT NULL
+            """
+            var results: [String: [String]] = [:]
+            let rows = try Row.fetchCursor(db, sql: sql, arguments: [walletCategory.rawValue])
+            while let row = try rows.next() {
+                guard let walletID: String = row["wallet_id"],
+                      let path: String = row["path"]
+                else {
+                    continue
+                }
+                results[walletID, default: []].append(path)
+            }
+            return results
+        }
+    }
+    
     public func firstWalletID(matching addresses: [String]) -> String? {
         for address in addresses {
             let walletID: String? = db.select(

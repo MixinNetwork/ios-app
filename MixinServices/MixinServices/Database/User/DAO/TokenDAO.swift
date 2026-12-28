@@ -71,7 +71,8 @@ public final class TokenDAO: UserDatabaseDAO {
     }
     
     public func tokenItem(chainID: String, assetKey: String) -> MixinTokenItem? {
-        let sql = "\(SQL.selector) WHERE t.chain_id = ? AND t.asset_key = ? COLLATE NOCASE"
+        let collation = chainID == ChainID.tron ? "BINARY" : "NOCASE"
+        let sql = "\(SQL.selector) WHERE t.chain_id = ? AND t.asset_key = ? COLLATE \(collation)"
         return db.select(with: sql, arguments: [chainID, assetKey])
     }
     

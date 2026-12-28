@@ -42,6 +42,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         SDImageCodersManager.shared.addCoder(SDImageSVGCoder.shared)
         
         _ = ReachabilityManger.shared
+        EncryptedDNSManager.shared.start()
         _ = DarwinNotificationManager.shared
         _ = CacheableAssetFileManager.shared
         UNUserNotificationCenter.current().setNotificationCategories([.message])

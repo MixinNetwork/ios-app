@@ -126,7 +126,6 @@ final class ReimportMnemonicsViewController: InputBIP39MnemonicsViewController {
                         throw ReimportError.mismatched
                     }
                 } else if address.chainID == ChainID.litecoin {
-#if !targetEnvironment(simulator)
                     var error: NSError?
                     let derivedAddress = BlockchainGenerateLitecoinAddressFromMnemonic(
                         mnemonics.joinedPhrases,
@@ -139,7 +138,6 @@ final class ReimportMnemonicsViewController: InputBIP39MnemonicsViewController {
                     if derivedAddress.caseInsensitiveCompare(address.destination) != .orderedSame {
                         throw ReimportError.mismatched
                     }
-#endif
                 } else {
                     throw ReimportError.invalidChain(address.chainID)
                 }

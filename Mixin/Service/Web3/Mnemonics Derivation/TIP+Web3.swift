@@ -179,7 +179,6 @@ extension TIP {
             let path = try DerivationPath.tron(index: index)
             let privateKey = try TIP.deriveTronPrivateKey(spendKey: spendKey, path: path)
             let destination = try Tron.address(privateKey: privateKey)
-#if !targetEnvironment(simulator)
             let crossCheckDestination = try {
                 var error: NSError?
                 let address = BlockchainGenerateTronAddress(hexSpendKey, path.string, &error)
@@ -192,7 +191,6 @@ extension TIP {
                 Logger.web3.error(category: "TIP+Web3", message: "Derive Tron Address: \(destination), \(crossCheckDestination)")
                 throw GenerationError.tronMismatched
             }
-#endif
             return try CreateSigningWalletRequest.SignedAddress(
                 destination: destination,
                 chainID: ChainID.tron,
@@ -390,7 +388,6 @@ extension TIP {
                             let spendKey = try await resolveSpendKey()
                             privateKey = try deriveTronPrivateKey(spendKey: spendKey, path: path)
                             destination = try Tron.address(privateKey: privateKey)
-#if !targetEnvironment(simulator)
                             let crossCheckDestination = try {
                                 var error: NSError?
                                 let address = BlockchainGenerateTronAddress(spendKey.hexEncodedString(), path.string, &error)
@@ -403,7 +400,6 @@ extension TIP {
                                 Logger.web3.error(category: "TIP+Web3", message: "Update Tron Address: \(destination), \(crossCheckDestination)")
                                 throw GenerationError.tronMismatched
                             }
-#endif
                         }
                         
                         let address = try CreateSigningWalletRequest.SignedAddress(

@@ -169,10 +169,9 @@ extension BIP39Mnemonics {
     }
     
     func checkedDerivationForTron(path: DerivationPath) throws -> Derivation {
+        var error: NSError?
         let privateKey = try secp256k1MasterKey.deriveUsingSecp256k1(path: path)
         let tronAddress = try Tron.address(privateKey: privateKey.key)
-#if !targetEnvironment(simulator)
-        var error: NSError?
         let crossCheckTronAddress = BlockchainGenerateTronAddressFromMnemonic(
             joinedPhrases,
             path.string,
@@ -183,7 +182,6 @@ extension BIP39Mnemonics {
         } else if tronAddress != crossCheckTronAddress {
             throw DerivationError.mismatchedTronAddress
         }
-#endif
         return Derivation(privateKey: privateKey.key, address: tronAddress, path: path)
     }
     

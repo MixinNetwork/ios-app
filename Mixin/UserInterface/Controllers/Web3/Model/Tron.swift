@@ -155,7 +155,6 @@ enum Tron {
         guard let address = TronAddress.encode(address20: evmAddress.data) else {
             throw .invalidAddress
         }
-#if !targetEnvironment(simulator)
         var error: NSError?
         let tipAddress = BlockchainGenerateTronAddressFromPrivateKey(privateKey.hexEncodedString(), &error)
         if let error {
@@ -164,31 +163,31 @@ enum Tron {
         guard tipAddress == address else {
             throw .invalidAddress
         }
-#endif
         return address
     }
     
     static func signMessageV2(_ message: String, privateKey: Data) throws(Error) -> String {
         _ = try address(privateKey: privateKey)
-#if !targetEnvironment(simulator)
-        var error: NSError?
-        let signature = BlockchainSignTronMessageV2(privateKey.hexEncodedString(), message, &error)
-        if let error {
-            throw .tipError(error)
-        }
-        guard signature.hasPrefix("0x"), signature.count == 132 else {
-            throw .invalidSignature
-        }
-        return signature
-#else
         let payload = Data("\u{19}TRON Signed Message:\n\(message.utf8.count)\(message)".utf8)
         let digest = Web3CryptoProvider().keccak256(payload)
+        let nativeSignature: String
         do {
-            return try EVM.signHash(digest, privateKey: privateKey)
+            nativeSignature = try EVM.signHash(digest, privateKey: privateKey)
         } catch {
             throw .invalidSignature
         }
-#endif
+        guard nativeSignature.hasPrefix("0x"), nativeSignature.count == 132 else {
+            throw .invalidSignature
+        }
+        var error: NSError?
+        let tipSignature = BlockchainSignTronMessageV2(privateKey.hexEncodedString(), message, &error)
+        if let error {
+            throw .tipError(error)
+        }
+        guard tipSignature.caseInsensitiveCompare(nativeSignature) == .orderedSame else {
+            throw .invalidSignature
+        }
+        return nativeSignature
     }
     
     static func encodeTRC20TransferData(
@@ -207,7 +206,6 @@ enum Tron {
         let recipientHex = String(repeating: "0", count: 24) + decoded.dropFirst().hexEncodedString()
         let amountHex = quantity.bigEndian.hexEncodedString()
         let encodedNoPrefix = trc20TransferSelector + recipientHex + amountHex
-#if !targetEnvironment(simulator)
         var error: NSError?
         let tipEncoded = BlockchainEncodeTrc20TransferData(toAddress, rawAmountDecimalString, &error)
         if let error {
@@ -216,7 +214,6 @@ enum Tron {
         guard tipEncoded.lowercased() == encodedNoPrefix else {
             throw .invalidTransaction
         }
-#endif
         return "0x" + encodedNoPrefix
     }
     
@@ -461,7 +458,6 @@ extension Tron {
         let rawDataBytes = rawDataWriter.data
         let rawDataHex = rawDataBytes.hexEncodedString()
         let txID = Data(SHA256.hash(data: rawDataBytes)).hexEncodedString()
-#if !targetEnvironment(simulator)
         var error: NSError?
         let tipTxID = BlockchainTronTransactionID(rawDataHex, &error)
         if let error {
@@ -470,7 +466,6 @@ extension Tron {
         guard tipTxID.lowercased() == txID else {
             throw .invalidTransaction
         }
-#endif
         
         var rawDataJSON: [String: Any] = [
             "contract": [

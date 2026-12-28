@@ -11,11 +11,7 @@ public enum TronAddress {
         guard decode(address) != nil else {
             return false
         }
-#if !targetEnvironment(simulator)
         return BlockchainIsTronAddressValid(address)
-#else
-        return true
-#endif
     }
     
     public static func decode(_ address: String) -> Data? {

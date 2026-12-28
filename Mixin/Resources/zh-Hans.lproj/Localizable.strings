@@ -224,7 +224,7 @@
 "brief_introduction" = "简介";
 "browser" = "浏览器";
 "btc_tx_already_speedy" = "当前费率已经足够，无需加速。";
-"buy" = "购买";
+"buy" = "买币";
 "buy_asset" = "购买 %@";
 "buy_crypto_with_cash" = "用现金购买加密货币";
 "buy_stars" = "购买 Stars";

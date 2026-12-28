@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import MixinFoundation
 
 public enum UserDatabaseFunctions {
     
@@ -29,18 +30,8 @@ public enum UserDatabaseFunctions {
         return String(decoding: bytes, as: UTF8.self)
     }
     
-    static func unixTimeInMilliseconds(iso8601: String) -> String? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: iso8601) {
-            return String(Int(date.timeIntervalSince1970 * 1000))
-        }
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        if let date = standard.date(from: iso8601) {
-            return String(Int(date.timeIntervalSince1970 * 1000))
-        }
-        return nil
+    static func unixTimeInMilliseconds(iso8601: String) -> String {
+        String(Int(iso8601.toUTCDate().timeIntervalSince1970 * 1000))
     }
     
     static func ftsContent(

@@ -898,8 +898,7 @@ package actor AttachmentTransferPipeline {
                UUID(uuidString: extra.attachmentID) != nil,
                let createdAt = extra.createdAt,
                !createdAt.isEmpty,
-               let createdDate = Self.parseISO8601Date(createdAt),
-               abs(createdDate.timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
+               abs(createdAt.toUTCDate().timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
             {
                 try await finalizeSingleAttachmentUpload(
                     job: job,
@@ -1087,8 +1086,7 @@ package actor AttachmentTransferPipeline {
                    keyDigestReady,
                    child.mediaStatus == MediaStatus.done.rawValue,
                    let createdAt = child.mediaCreatedAt,
-                   let createdDate = Self.parseISO8601Date(createdAt),
-                   abs(createdDate.timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
+                   abs(createdAt.toUTCDate().timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
                 {
                     continue
                 } else if let content = child.content,
@@ -1096,8 +1094,7 @@ package actor AttachmentTransferPipeline {
                           let extra = AttachmentExtra.decode(from: content),
                           UUID(uuidString: extra.attachmentID) != nil,
                           let createdAt = extra.createdAt,
-                          let createdDate = Self.parseISO8601Date(createdAt),
-                          abs(createdDate.timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
+                          abs(createdAt.toUTCDate().timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
                 {
                     children[index].content = extra.attachmentID
                     continue
@@ -1803,17 +1800,6 @@ package actor AttachmentTransferPipeline {
             NSURLErrorDNSLookupFailed,
             NSURLErrorDataNotAllowed,
         ].contains(code)
-    }
-    
-    private static func parseISO8601Date(_ string: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: string) {
-            return date
-        }
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        return standard.date(from: string)
     }
     
     private func signalUploadWake() {

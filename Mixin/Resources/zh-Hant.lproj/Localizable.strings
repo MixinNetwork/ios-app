@@ -224,7 +224,7 @@
 "brief_introduction" = "簡介";
 "browser" = "瀏覽器";
 "btc_tx_already_speedy" = "當前費率已經足夠，無需加速。";
-"buy" = "購買";
+"buy" = "買幣";
 "buy_asset" = "購買 %@";
 "buy_crypto_with_cash" = "用現金購買加密貨幣";
 "buy_stars" = "購買 Stars";

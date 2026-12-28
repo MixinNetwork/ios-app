@@ -48,6 +48,8 @@ final class DatabaseUpgradeViewController: UIViewController, CheckSessionEnviron
             message: "Begin upgrade with app state: \(UIApplication.shared.applicationStateString)",
         )
         isUpgrading = true
+        // Avoid flashing the view if the upgrade finishes quickly
+        let minimumDisplayEnd: ContinuousClock.Instant = .now + .seconds(2)
         let keepAlive = session.client.acquireDatabaseUpgradeKeepAlive()
         Task { [weak self, session, sessionHost] in
             defer {
@@ -119,6 +121,10 @@ final class DatabaseUpgradeViewController: UIViewController, CheckSessionEnviron
                 }
                 user[.needsRebuildDatabase] = false
                 user[.localVersion] = AppGroupUserDefaults.User.currentVersion
+
+                // The upgrade is done. Don't hold the background task just for display.
+                keepAlive.release()
+                try? await Task.sleep(until: minimumDisplayEnd, clock: .continuous)
                 self?.sessionEnvironmentChecker?.check(pin: nil)
             } catch {
                 session.client.logs.login.error(category: "DatabaseUpgrade", message: "Upgrade failed: \(error)")

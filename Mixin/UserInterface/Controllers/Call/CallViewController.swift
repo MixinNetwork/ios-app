@@ -37,7 +37,7 @@ class CallViewController: ResizablePopupViewController {
     @IBOutlet weak var trayContentViewBottomConstraint: NSLayoutConstraint!
     
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        if service.isInterfaceMinimized {
+        if presenter.isInterfaceMinimized {
             super.preferredStatusBarStyle
         } else {
             .lightContent
@@ -52,7 +52,7 @@ class CallViewController: ResizablePopupViewController {
         false
     }
     
-    unowned let service: CallService
+    unowned let presenter: CallPresenter
     
     var members: [UserItem] = []
     
@@ -85,8 +85,8 @@ class CallViewController: ResizablePopupViewController {
         return UIFontMetrics.default.scaledFont(for: font)
     }
     
-    init(service: CallService) {
-        self.service = service
+    init(presenter: CallPresenter) {
+        self.presenter = presenter
         let nib = R.nib.callView
         super.init(nibName: nib.name, bundle: nib.bundle)
     }
@@ -130,8 +130,8 @@ class CallViewController: ResizablePopupViewController {
         trayView.layer.shadowOffset = CGSize(width: 0, height: 2)
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(updateSpeakerSwitch),
-                                               name: CallService.audioOutputDidChangeNotification,
-                                               object: nil)
+                                               name: CallPresenter.audioOutputDidChangeNotification,
+                                               object: presenter)
         updateSpeakerSwitch()
     }
     
@@ -359,14 +359,14 @@ class CallViewController: ResizablePopupViewController {
         }
         isDisconnecting = true
         updateViews()
-        service.requestEndCall(with: call.uuid)
+        presenter.requestEndCall(with: call.uuid)
     }
     
     @IBAction func acceptAction(_ sender: Any) {
         guard let call = call else {
             return
         }
-        service.requestAnswerCall(with: call.uuid)
+        presenter.requestAnswerCall(with: call.uuid)
     }
     
     @IBAction func setMuteAction(_ sender: Any) {
@@ -375,21 +375,21 @@ class CallViewController: ResizablePopupViewController {
         }
         muteSwitch.isSelected.toggle()
         let isMuted = muteSwitch.isSelected
-        service.requestSetMute(with: call.uuid, muted: isMuted) { error in
+        presenter.requestSetMute(with: call.uuid, muted: isMuted) { error in
             guard let error = error else {
                 return
             }
             self.muteSwitch.isSelected = !isMuted
-            self.service.client.logs.call.error(category: "CallViewController", message: "Failed to set mute: \(error)")
+            self.presenter.client.logs.call.error(category: "CallViewController", message: "Failed to set mute: \(error)")
         }
     }
     
     @IBAction func setSpeakerAction(_ sender: Any) {
         speakerSwitch.isSelected.toggle()
         if speakerSwitch.isSelected {
-            service.setAudioOutput(.builtInSpeaker)
+            presenter.setAudioOutput(.builtInSpeaker)
         } else {
-            service.setAudioOutput(.builtInReceiver)
+            presenter.setAudioOutput(.builtInReceiver)
         }
     }
     
@@ -436,7 +436,7 @@ extension CallViewController: UICollectionViewDelegate {
         } else if let call = call as? GroupCall {
             if indexPath.item == 0 {
                 if call.membersDataSource.members.count < GroupCall.maxNumberOfMembers {
-                    let picker = GroupCallMemberPickerViewController(client: service.client, conversation: call.conversation)
+                    let picker = GroupCallMemberPickerViewController(client: presenter.client, conversation: call.conversation)
                     picker.appearance = .appendToExistedCall
                     picker.fixedSelections = call.membersDataSource.members.map(\.item)
                     picker.onConfirmation = { members in
@@ -479,7 +479,7 @@ extension CallViewController {
     }
     
     @objc private func updateSpeakerSwitch() {
-        switch service.audioOutput {
+        switch presenter.audioOutput {
         case .builtInReceiver:
             speakerSwitch.isSelected = false
             speakerSwitch.isEnabled = true
@@ -540,18 +540,18 @@ extension CallViewController {
     }
     
     private func minimize(completion: (() -> Void)?) {
-        if let manager = service.screenLockManager,
+        if let manager = presenter.screenLockManager,
            !manager.isLastAuthenticationStillValid,
            manager.needsBiometricAuthentication,
-           !service.isInterfaceMinimized
+           !presenter.isInterfaceMinimized
         {
             manager.performBiometricAuthentication { success in
                 if success {
-                    self.service.setInterfaceMinimized(true, animated: true, completion: completion)
+                    self.presenter.setInterfaceMinimized(true, animated: true, completion: completion)
                 }
             }
         } else {
-            service.setInterfaceMinimized(true, animated: true, completion: completion)
+            presenter.setInterfaceMinimized(true, animated: true, completion: completion)
         }
     }
     

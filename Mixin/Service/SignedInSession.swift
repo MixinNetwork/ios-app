@@ -44,6 +44,7 @@ final class SignedInSession: Sendable {
     let messageFonts: MessageFontSet
     let audioMessagePlayer: AudioMessagePlayingManager
     let calls: CallService
+    let callPresenter: CallPresenter
     let walletConnect: WalletConnectService
     
     @MainActor private(set) lazy var membershipTransactions = MembershipTransactionProcessor(session: self)
@@ -67,7 +68,9 @@ final class SignedInSession: Sendable {
         self.client = client
         self.badges = BadgeManager(client: client)
         self.audioMessagePlayer = AudioMessagePlayingManager(client: client)
-        self.calls = CallService(client: client, callHost: callHost)
+        let calls = CallService(client: client, callSystem: callHost)
+        self.calls = calls
+        self.callPresenter = CallPresenter(service: calls)
         self.walletConnect = WalletConnectService(logger: client.logs.web3)
         self.tip = TIP(client: client, config: .current)
         self.utxoService = UTXOService(database: client, logger: client.logs.general)
@@ -93,7 +96,11 @@ final class SignedInSession: Sendable {
     @MainActor
     func invalidate() {
         walletConnect.invalidate()
-        calls.invalidate()
+        callPresenter.invalidate()
+        let calls = self.calls
+        Task {
+            await calls.invalidate()
+        }
         audioMessagePlayer.invalidate()
         backups.cancel()
         membershipTransactions.invalidate()

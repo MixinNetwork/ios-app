@@ -45,6 +45,9 @@ class AudioSession {
     
     private weak var currentClient: AudioSessionClient?
     
+    // Changes on every activation and deactivation. Guarded by `lock`
+    private var generation: UInt = 0
+    
     init() {
         let center = NotificationCenter.default
         center.addObserver(self,
@@ -66,22 +69,24 @@ class AudioSession {
         defer {
             lock.unlock()
         }
-        if let currentClient = currentClient, currentClient !== client {
-            if currentClient.priority > client.priority {
+        while let currentClient, currentClient !== client {
+            guard currentClient.priority <= client.priority else {
                 throw Error.insufficientPriority(currentClient.priority)
-            } else {
-                if Thread.isMainThread {
-                    currentClient.audioSessionDidBeganInterruption(self, reason: .default)
-                } else {
-                    DispatchQueue.main.sync {
-                        currentClient.audioSessionDidBeganInterruption(self, reason: .default)
-                    }
-                }
             }
+            // Never wait for the main thread with `lock` held, the main thread may be waiting for `lock`
+            let interruptedGeneration = generation
+            lock.unlock()
+            interrupt(client: currentClient)
+            lock.lock()
+            if generation == interruptedGeneration {
+                break
+            }
+            // Another activation or deactivation happened meanwhile, check the latest client again
         }
         try config?(avAudioSession)
         try avAudioSession.setActive(true, options: [])
         currentClient = client
+        generation &+= 1
     }
     
     func deactivate(client: AudioSessionClient, notifyOthersOnDeactivation: Bool) throws {
@@ -93,6 +98,7 @@ class AudioSession {
             return
         }
         currentClient = nil
+        generation &+= 1
         let options: AVAudioSession.SetActiveOptions
         if notifyOthersOnDeactivation {
             options = .notifyOthersOnDeactivation
@@ -105,6 +111,16 @@ class AudioSession {
     func deactivateAsynchronously(client: AudioSessionClient, notifyOthersOnDeactivation: Bool) {
         DispatchQueue.global().async {
             try? self.deactivate(client: client, notifyOthersOnDeactivation: notifyOthersOnDeactivation)
+        }
+    }
+    
+    private func interrupt(client: AudioSessionClient) {
+        if Thread.isMainThread {
+            client.audioSessionDidBeganInterruption(self, reason: .default)
+        } else {
+            DispatchQueue.main.sync {
+                client.audioSessionDidBeganInterruption(self, reason: .default)
+            }
         }
     }
     

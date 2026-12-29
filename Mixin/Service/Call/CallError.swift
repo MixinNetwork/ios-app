@@ -4,6 +4,7 @@ enum CallError: Error {
     
     case busy
     case microphonePermissionDenied
+    case callKitBlocked(any Error)
     
     case missingCall(uuid: UUID)
     case invalidState(description: String)

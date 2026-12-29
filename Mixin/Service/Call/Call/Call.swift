@@ -30,6 +30,7 @@ class Call: NSObject {
                 return
             }
             logger.info(category: "Call", message: "[\(uuidString)] state did change to: \(state)")
+            emitEvent(.stateChanged(old: oldValue, new: state))
             NotificationCenter.default.post(
                 name: Self.stateDidChangeNotification,
                 object: self,
@@ -48,6 +49,7 @@ class Call: NSObject {
     
     var localizedName: String {
         didSet {
+            emitEvent(.localizedNameUpdated(localizedName))
             NotificationCenter.default.post(name: Self.localizedNameDidUpdateNotification, object: self)
         }
     }
@@ -79,6 +81,8 @@ class Call: NSObject {
     }
     
     private weak var unansweredTimer: Timer?
+    
+    private var eventContinuations: [UUID: AsyncStream<Event>.Continuation] = [:]
     
     private var formattedConnectionDuration: String? {
         guard let date = connectedDate else {
@@ -114,6 +118,49 @@ class Call: NSObject {
         self.state = state
         self.localizedName = localizedName
         super.init()
+    }
+    
+    func events() -> AsyncStream<Event> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            eventContinuations[id] = continuation
+            continuation.onTermination = { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.eventContinuations.removeValue(forKey: id)
+                }
+            }
+        }
+    }
+    
+    func emitEvent(_ event: Event) {
+        for continuation in eventContinuations.values {
+            continuation.yield(event)
+        }
+        if case .ended = event {
+            let continuations = eventContinuations
+            eventContinuations.removeAll()
+            for continuation in continuations.values {
+                continuation.finish()
+            }
+        }
+    }
+    
+    func end(
+        reason: EndedReason,
+        by side: EndedSide,
+        sendSignal: Bool,
+        recordHistory: Bool,
+    ) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            end(
+                reason: reason,
+                by: side,
+                sendSignal: sendSignal,
+                recordHistory: recordHistory,
+            ) {
+                continuation.resume()
+            }
+        }
     }
     
     func end(
@@ -164,7 +211,13 @@ class Call: NSObject {
 // MARK: - Definitions
 extension Call {
     
-    enum State {
+    enum Event: Sendable {
+        case stateChanged(old: State, new: State)
+        case localizedNameUpdated(String)
+        case ended(reason: EndedReason, side: EndedSide)
+    }
+    
+    enum State: Sendable {
         
         case incoming
         case outgoing
@@ -192,12 +245,12 @@ extension Call {
         
     }
     
-    enum EndedSide {
+    enum EndedSide: Sendable {
         case local
         case remote
     }
     
-    enum EndedReason {
+    enum EndedReason: Sendable {
         
         case busy
         case declined
@@ -214,7 +267,7 @@ extension Call {
                 switch error {
                 case .busy:
                     self = .busy
-                case .microphonePermissionDenied:
+                case .microphonePermissionDenied, .callKitBlocked:
                     self = .declined
                 default:
                     self = .failed

@@ -349,9 +349,9 @@ extension UserProfileViewController {
     
     @objc func callWithMixin() {
         let user = self.user!
-        let calls = session.calls
+        let callPresenter = session.callPresenter
         checkedDismiss(animated: true) { _ in
-            calls.makePeerCall(with: user)
+            callPresenter.makePeerCall(with: user)
         }
     }
 

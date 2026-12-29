@@ -36,12 +36,12 @@ final class ScreenLockManager {
     }
     
     let client: MixinClient
-    private let callService: CallService
+    private let callPresenter: CallPresenter
     private weak var sceneDelegate: SceneDelegate?
     
-    init(client: MixinClient, callService: CallService, sceneDelegate: SceneDelegate) {
+    init(client: MixinClient, callPresenter: CallPresenter, sceneDelegate: SceneDelegate) {
         self.client = client
-        self.callService = callService
+        self.callPresenter = callPresenter
         self.sceneDelegate = sceneDelegate
         NotificationCenter.default.addObserver(self, selector: #selector(applicationWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applicationDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -169,7 +169,7 @@ extension ScreenLockManager {
     private func updateState(from: State, to: State) {
         switch to {
         case .willResignActive:
-            if from == .didBecomeActive && callService.hasCall && !callService.isInterfaceMinimized {
+            if from == .didBecomeActive && callPresenter.hasCall && !callPresenter.isInterfaceMinimized {
                 return
             }
             if isBiometricAuthenticationEnabled {
@@ -181,8 +181,8 @@ extension ScreenLockManager {
         case .didBecomeActive:
             if from == .didEnterBackground {
                 if needsBiometricAuthentication {
-                    if callService.hasCall {
-                        if callService.isInterfaceMinimized {
+                    if callPresenter.hasCall {
+                        if callPresenter.isInterfaceMinimized {
                             showScreenLockView()
                             performBiometricAuthentication()
                         } else {

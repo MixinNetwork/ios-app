@@ -244,7 +244,7 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
             return
         }
         if let uuid = UUID(uuidString: notification.request.identifier),
-           AppDelegate.current.sessionHost.signedInSession?.calls.handledUUIDs.contains(uuid) == true
+           AppDelegate.current.sessionHost.signedInSession?.calls.hasHandledCall(uuid: uuid) == true
         {
             completionHandler([])
             return
@@ -327,7 +327,7 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
             }
         } else if let aps = rawUserInfo["aps"] as? [String: AnyHashable?], let alert = aps["alert"] as? [String: AnyHashable?], let key = alert["loc-key"] as? String, key == "alert_key_contact_audio_call_message" {
             Task { @MainActor in
-                AppDelegate.current.sessionHost.signedInSession?.calls.handleCallNotificationTap()
+                await AppDelegate.current.sessionHost.signedInSession?.calls.handleCallNotificationTap()
             }
             completionHandler()
         } else {

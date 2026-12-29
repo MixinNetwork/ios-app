@@ -6,7 +6,7 @@ class MinimizedCallViewController: HomeOverlayViewController {
     @IBOutlet weak var imageView: UIImageView!
     @IBOutlet weak var statusLabel: UILabel!
     
-    weak var callService: CallService?
+    weak var callPresenter: CallPresenter?
     
     weak var call: Call? {
         didSet {
@@ -39,7 +39,7 @@ class MinimizedCallViewController: HomeOverlayViewController {
     }
     
     @IBAction func maximizeAction(_ sender: Any) {
-        callService?.setInterfaceMinimized(false, animated: true, completion: nil)
+        callPresenter?.setInterfaceMinimized(false, animated: true, completion: nil)
     }
     
     @objc private func callStateDidChange(_ notification: Notification) {
@@ -77,7 +77,7 @@ class MinimizedCallViewController: HomeOverlayViewController {
             endUpdatingDuration()
             statusLabel.text = nil
             setViewHidden(true)
-            callService?.client.logs.call.warning(category: "MinimizedCallViewController", message: "Update label without a call")
+            callPresenter?.client.logs.call.warning(category: "MinimizedCallViewController", message: "Update label without a call")
             return
         }
         statusLabel.text = call.briefLocalizedState

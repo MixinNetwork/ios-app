@@ -529,14 +529,14 @@ final class ConversationViewController: UIViewController {
             center.addObserver(
                 self,
                 selector: #selector(updateGroupCallIndicatorViewHidden),
-                name: CallService.didActivateCallNotification,
-                object: session.calls,
+                name: CallPresenter.didActivateCallNotification,
+                object: session.callPresenter,
             )
             center.addObserver(
                 self,
                 selector: #selector(updateGroupCallIndicatorViewHidden),
-                name: CallService.didDeactivateCallNotification,
-                object: session.calls,
+                name: CallPresenter.didDeactivateCallNotification,
+                object: session.callPresenter,
             )
         }
         
@@ -1610,7 +1610,7 @@ final class ConversationViewController: UIViewController {
         guard let ownerUser = dataSource.ownerUser else {
             return
         }
-        session.calls.makePeerCall(with: ownerUser)
+        session.callPresenter.makePeerCall(with: ownerUser)
     }
     
     func openOpponentApp(_ app: App, verified: Bool) {
@@ -1626,10 +1626,10 @@ final class ConversationViewController: UIViewController {
         guard dataSource.category == .group else {
             return
         }
-        let service = session.calls
-        Task { @MainActor [weak self, client, service] in
+        let presenter = session.callPresenter
+        Task { @MainActor [weak self, client, presenter] in
             guard await client.connectionState == .connected, let self else {
-                service.alert(error: CallError.networkFailure)
+                presenter.alert(error: CallError.networkFailure)
                 return
             }
             let conversation = self.dataSource.conversation
@@ -1638,23 +1638,23 @@ final class ConversationViewController: UIViewController {
             AVAudioSession.sharedInstance().requestRecordPermission { isGranted in
                 DispatchQueue.main.async {
                     guard isGranted else {
-                        service.alert(error: CallError.microphonePermissionDenied)
+                        presenter.alert(error: CallError.microphonePermissionDenied)
                         return
                     }
-                    let activeCall = service.activeCall
-                    if service.isInterfaceMinimized, activeCall?.conversationId == conversationId {
-                        service.setInterfaceMinimized(false, animated: true, completion: nil)
+                    let activeCall = presenter.activeCall
+                    if presenter.isInterfaceMinimized, activeCall?.conversationId == conversationId {
+                        presenter.setInterfaceMinimized(false, animated: true, completion: nil)
                     } else if activeCall != nil {
-                        service.alert(error: CallError.busy)
+                        presenter.alert(error: CallError.busy)
                     } else {
-                        let inCallIDs = service.membersManager.memberIDs(forConversationWith: conversationId)
+                        let inCallIDs = presenter.membersManager.memberIDs(forConversationWith: conversationId)
                         if !inCallIDs.isEmpty {
-                            service.showJoinGroupCallConfirmation(conversation: conversation, memberIDs: inCallIDs)
+                            presenter.showJoinGroupCallConfirmation(conversation: conversation, memberIDs: inCallIDs)
                         } else {
                             let picker = GroupCallMemberPickerViewController(client: client, conversation: conversation)
                             picker.appearance = .startNewCall
                             picker.onConfirmation = { members in
-                                service.makeGroupCall(conversation: conversation, invitees: members)
+                                presenter.makeGroupCall(conversation: conversation, invitees: members)
                             }
                             self.present(picker, animated: true, completion: nil)
                         }
@@ -2697,7 +2697,7 @@ extension ConversationViewController {
     
     @objc private func updateGroupCallIndicatorViewHidden() {
         let memberIDs = session.calls.membersManager.memberIDs(forConversationWith: conversationId)
-        if memberIDs.isEmpty || session.calls.activeCall?.conversationId == conversationId {
+        if memberIDs.isEmpty || session.callPresenter.activeCall?.conversationId == conversationId {
             groupCallIndicatorViewIfLoaded?.isHidden = true
         } else {
             groupCallIndicatorView.isHidden = false

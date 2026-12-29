@@ -139,6 +139,7 @@ class PeerCall: Call {
             }
             
             self.isEnded = true
+            self.emitEvent(.ended(reason: reason, side: side))
             let userInfo: [String: Any] = [
                 Self.UserInfoKey.endedReason: reason,
                 Self.UserInfoKey.endedSide: side,

@@ -9,9 +9,9 @@ class GroupCallConfirmationViewController: CallViewController {
         R.string.localizable.title_participants_count(members.count)
     }
     
-    init(conversation: ConversationItem, service: CallService) {
+    init(conversation: ConversationItem, presenter: CallPresenter) {
         self.conversation = conversation
-        super.init(service: service)
+        super.init(presenter: presenter)
     }
     
     required init?(coder: NSCoder) {
@@ -36,12 +36,12 @@ class GroupCallConfirmationViewController: CallViewController {
     
     override func minimizeAction(_ sender: Any) {
         hideContentView {
-            self.service.removeViewControllerAsContainersChildIfNeeded(self)
+            self.presenter.removeViewControllerAsContainersChildIfNeeded(self)
         }
     }
     
     override func acceptAction(_ sender: Any) {
-        service.makeGroupCall(conversation: conversation, invitees: [])
+        presenter.makeGroupCall(conversation: conversation, invitees: [])
     }
     
     override func learnMoreAboutEncryption() {
@@ -49,7 +49,7 @@ class GroupCallConfirmationViewController: CallViewController {
             return
         }
         hideContentView {
-            self.service.removeViewControllerAsContainersChildIfNeeded(self)
+            self.presenter.removeViewControllerAsContainersChildIfNeeded(self)
             navigationController.pushWebViewController(
                 context: .init(conversationID: "", initialURL: .aboutEncryption)
             )
@@ -57,7 +57,7 @@ class GroupCallConfirmationViewController: CallViewController {
     }
     
     func loadMembers(with userIDs: [String]) {
-        let client = service.client
+        let client = presenter.client
         Task { @MainActor [weak self] in
             let members = (try? await client.users.fetchItems(ids: userIDs)) ?? []
             guard let self else {

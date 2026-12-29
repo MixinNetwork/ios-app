@@ -195,9 +195,9 @@ extension SceneDelegate: AppSessionHost.Delegate {
         if screenLockManager?.client !== client {
             screenLockManager?.invalidate()
             screenLockManager = session.map {
-                ScreenLockManager(client: $0.client, callService: $0.calls, sceneDelegate: self)
+                ScreenLockManager(client: $0.client, callPresenter: $0.callPresenter, sceneDelegate: self)
             }
-            session?.calls.screenLockManager = screenLockManager
+            session?.callPresenter.screenLockManager = screenLockManager
         }
         mainWindow.updateUserInterfaceStyle(client: client)
         switch state {
@@ -517,7 +517,7 @@ extension SceneDelegate {
                     push()
                 }
             }
-            session.calls.minimizeIfThereIsAnActiveCall()
+            session.callPresenter.minimizeIfThereIsAnActiveCall()
         }
     }
     

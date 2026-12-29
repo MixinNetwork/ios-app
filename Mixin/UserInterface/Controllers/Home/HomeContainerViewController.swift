@@ -16,7 +16,7 @@ final class HomeContainerViewController: UIViewController {
     
     lazy var minimizedCallViewController: MinimizedCallViewController = {
         let controller: MinimizedCallViewController = makeAndAddOverlay()
-        controller.callService = session.calls
+        controller.callPresenter = session.callPresenter
         minimizedCallViewControllerIfLoaded = controller
         return controller
     }()
@@ -104,9 +104,11 @@ final class HomeContainerViewController: UIViewController {
                 return
             }
             NotificationManager.shared.registerForRemoteNotificationsIfAuthorized()
-            self.session.calls.registerForPushKitNotificationsIfAvailable()
+            Task { [calls = self.session.calls] in
+                await calls.registerForPushKitNotificationsIfAvailable()
+            }
         }
-        session.calls.attachCallInterfaceIfNeeded(to: self)
+        session.callPresenter.attachCallInterfaceIfNeeded(to: self)
         if UIApplication.shared.applicationState != .background {
             initializeFTSIfNeeded()
             refreshExternalSchemesIfNeeded()

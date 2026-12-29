@@ -30,6 +30,9 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
     private let proposer: Proposer?
     
     private var stateObserver: AnyCancellable?
+    private var loadTask: Task<Void, Never>?
+    private var balanceChangeRange: Range<Int>?
+    private var feeIndex: Int?
     
     init(operation: Web3TransferOperation, proposer: Proposer?) {
         self.operation = operation
@@ -42,6 +45,7 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
     }
     
     deinit {
+        loadTask?.cancel()
         Logger.web3.info(category: "Web3TransferView", message: "\(self) deinited")
     }
     
@@ -104,16 +108,20 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
         
         var rows: [Row] = []
         
-        let balanceChangeIndex: Int?
+        let balanceChangeRange: Range<Int>?
         let feeIndex: Int?
         if operationContainsSetAuthority {
-            balanceChangeIndex = nil
+            balanceChangeRange = nil
             feeIndex = nil
         } else {
             switch operation.simulationDisplay {
             case .byLocal(let simulation):
                 rows = makeRows(simulation: simulation)
-                balanceChangeIndex = nil
+                balanceChangeRange = nil
+                feeIndex = rows.count
+            case .byRemoteWithLocalFallback(let localSimulation):
+                rows = makeRows(simulation: localSimulation)
+                balanceChangeRange = 0..<rows.count
                 feeIndex = rows.count
             case .byRemote:
                 rows.append(
@@ -122,10 +130,10 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
                         message: R.string.localizable.loading()
                     )
                 )
-                balanceChangeIndex = 0
+                balanceChangeRange = 0..<1
                 feeIndex = 1
             case .hidden:
-                balanceChangeIndex = nil
+                balanceChangeRange = nil
                 feeIndex = 0
             }
             rows.append(
@@ -178,25 +186,16 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
             return
         }
         
+        self.balanceChangeRange = balanceChangeRange
+        self.feeIndex = feeIndex
+        
         stateObserver = operation.$state
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
                 self?.reloadData(state: state)
             }
         reloadData(state: operation.state)
-        
-        Task {
-            if let index = feeIndex {
-                do {
-                    try await self.loadFee(replacingRowAt: index)
-                } catch {
-                    Logger.web3.error(category: "Web3TransferView", message: "Load fee: \(error)")
-                }
-            }
-            if case .byRemote = operation.simulationDisplay, let index = balanceChangeIndex {
-                await self.loadBalanceChange(replacingRowAt: index)
-            }
-        }
+        loadOperationDetails()
         reporter.report(event: .sendPreview)
     }
     
@@ -240,6 +239,50 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
         }
     }
     
+    @objc private func retryPreparation(_ sender: Any) {
+        tableHeaderView.setIcon { imageView in
+            imageView.image = R.image.web3_sign_transfer()
+        }
+        layoutTableHeaderView(
+            title: R.string.localizable.web3_transaction_request(),
+            subtitle: R.string.localizable.signature_request_from(.mixin),
+            style: [],
+        )
+        loadInitialTrayView(animated: true)
+        operation.resetForRetryPreparation()
+        reloadData(state: operation.state)
+        loadOperationDetails()
+    }
+    
+    private func loadOperationDetails() {
+        loadTask?.cancel()
+        loadTask = Task {
+            if let index = self.feeIndex {
+                do {
+                    try await self.loadFee(replacingRowAt: index)
+                } catch {
+                    Logger.web3.error(category: "Web3TransferView", message: "Load fee: \(error)")
+                }
+            }
+            guard !Task.isCancelled else {
+                return
+            }
+            if let range = self.balanceChangeRange {
+                switch operation.simulationDisplay {
+                case .byRemote:
+                    await self.loadBalanceChange(replacingRowAt: range.lowerBound)
+                case .byRemoteWithLocalFallback(let localSimulation):
+                    await self.loadBalanceChangeWithFallback(
+                        replacingRowsIn: range,
+                        localSimulation: localSimulation,
+                    )
+                case .byLocal, .hidden:
+                    break
+                }
+            }
+        }
+    }
+    
 }
 
 extension Web3TransferPreviewViewController: Web3PopupViewController {
@@ -262,19 +305,37 @@ extension Web3TransferPreviewViewController {
             confirmButton?.isEnabled = false
         case .unavailable(let reason):
             canDismissInteractively = true
+            let unavailableTitle = switch proposer {
+            case .speedUp:
+                R.string.localizable.speed_up_failed()
+            case .cancel:
+                R.string.localizable.cancel_transaction()
+            case .dapp, .user, .none:
+                R.string.localizable.web3_transaction_request()
+            }
             CATransaction.performWithoutAnimation {
                 tableHeaderView.setIcon(progress: .failure)
                 layoutTableHeaderView(
-                    title: R.string.localizable.speed_up_failed(),
+                    title: unavailableTitle,
                     subtitle: reason,
                     style: .destructive,
                 )
             }
             tableView.setContentOffset(.zero, animated: true)
-            loadSingleButtonTrayView(
-                title: R.string.localizable.done(),
-                action: #selector(close(_:))
-            )
+            if operation.isRetryPreparingAvailable {
+                loadDoubleButtonTrayView(
+                    leftTitle: R.string.localizable.cancel(),
+                    leftAction: #selector(close(_:)),
+                    rightTitle: R.string.localizable.retry(),
+                    rightAction: #selector(retryPreparation(_:)),
+                    animation: .vertical,
+                )
+            } else {
+                loadSingleButtonTrayView(
+                    title: R.string.localizable.done(),
+                    action: #selector(close(_:))
+                )
+            }
         case .ready:
             confirmButton?.isEnabled = true
         case .signing:
@@ -439,6 +500,47 @@ extension Web3TransferPreviewViewController {
             if simulationRows.count > 1 {
                 for i in 1..<simulationRows.count {
                     self.insertRow(simulationRows[i], at: index + i)
+                }
+            }
+        }
+    }
+    
+    private func loadBalanceChangeWithFallback(
+        replacingRowsIn range: Range<Int>,
+        localSimulation: TransactionSimulation,
+    ) async {
+        let simulation: TransactionSimulation
+        do {
+            simulation = try await operation.simulateTransaction()
+        } catch {
+            return
+        }
+        let hasChanges = !(simulation.balanceChanges?.isEmpty ?? true)
+            || !(simulation.approves?.isEmpty ?? true)
+        let resolvedSimulation = hasChanges ? simulation : localSimulation
+        let simulationRows = makeRows(simulation: resolvedSimulation)
+        await MainActor.run {
+            guard !Task.isCancelled else {
+                return
+            }
+            switch self.operation.state {
+            case .loading, .ready:
+                break
+            default:
+                return
+            }
+            let sharedCount = min(range.count, simulationRows.count)
+            for offset in 0..<sharedCount {
+                self.replaceRow(at: range.lowerBound + offset, with: simulationRows[offset])
+            }
+            if simulationRows.count > range.count {
+                let insertedCount = simulationRows.count - range.count
+                for offset in range.count..<simulationRows.count {
+                    self.insertRow(simulationRows[offset], at: range.lowerBound + offset)
+                }
+                self.balanceChangeRange = range.lowerBound..<(range.lowerBound + simulationRows.count)
+                if let feeIndex = self.feeIndex {
+                    self.feeIndex = feeIndex + insertedCount
                 }
             }
         }

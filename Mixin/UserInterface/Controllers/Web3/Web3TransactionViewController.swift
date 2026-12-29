@@ -657,7 +657,7 @@ extension Web3TransactionViewController {
         }
         let hash = transaction.transactionHash
         switch chain.kind {
-        case .solana:
+        case .solana, .tron:
             break
         case .bitcoin:
             DispatchQueue.global().async { [wallet, weak self] in

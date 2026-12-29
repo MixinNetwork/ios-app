@@ -26,8 +26,10 @@ class TokenConsumingInputAmountViewController: InputAmountViewController {
     private(set) var inputAmountRequirement: BalanceRequirement // Changes when input amout changes
     
     private lazy var tokenAmountRoundingHandler = NSDecimalNumberHandler(
-        roundingMode: .plain,
-        scale: tokenPrecision,
+        roundingMode: token.chainID == ChainID.tron ? .down : .plain,
+        scale: token.chainID == ChainID.tron
+            ? min(max(tokenPrecision, 0), MixinToken.internalPrecision)
+            : tokenPrecision,
         raiseOnExactness: false,
         raiseOnOverflow: false,
         raiseOnUnderflow: false,
@@ -137,9 +139,13 @@ class TokenConsumingInputAmountViewController: InputAmountViewController {
             calculatedValueLabel.text = CurrencyFormatter.localizedString(from: fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never, symbol: .currencyCode)
             inputAmountString.append(" " + token.symbol)
         case .byFiatMoney:
-            tokenAmount = NSDecimalNumber(decimal: inputAmount / price)
-                .rounding(accordingToBehavior: tokenAmountRoundingHandler)
-                .decimalValue
+            tokenAmount = if price > 0 {
+                NSDecimalNumber(decimal: inputAmount / price)
+                    .rounding(accordingToBehavior: tokenAmountRoundingHandler)
+                    .decimalValue
+            } else {
+                0
+            }
             fiatMoneyAmount = inputAmount
             calculatedValueLabel.text = CurrencyFormatter.localizedString(from: tokenAmount, format: .precision, sign: .never, symbol: .custom(token.symbol))
             inputAmountString.append(" " + Currency.current.code)

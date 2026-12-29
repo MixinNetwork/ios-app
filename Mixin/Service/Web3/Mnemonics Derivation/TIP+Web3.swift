@@ -14,6 +14,7 @@ extension TIP {
         case pearlMismatched
         case evmMismatched
         case solanaMismatched
+        case tronMismatched
     }
     
     static func deriveBitcoinPrivateKey(
@@ -46,6 +47,14 @@ extension TIP {
     ) async throws -> Data {
         let spendKey = try await TIP.spendPriv(pin: pin)
         return try deriveSolanaPrivateKey(spendKey: spendKey, path: path)
+    }
+    
+    static func deriveTronPrivateKey(
+        pin: String,
+        path: DerivationPath
+    ) async throws -> Data {
+        let spendKey = try await TIP.spendPriv(pin: pin)
+        return try deriveTronPrivateKey(spendKey: spendKey, path: path)
     }
     
     static func deriveAddresses(
@@ -166,7 +175,33 @@ extension TIP {
             }
         }()
         
-        return [bitcoinAddress, pearlAddress, evmAddress, solanaAddress]
+        let tronAddress = try {
+            let path = try DerivationPath.tron(index: index)
+            let privateKey = try TIP.deriveTronPrivateKey(spendKey: spendKey, path: path)
+            let destination = try Tron.address(privateKey: privateKey)
+            let crossCheckDestination = try {
+                var error: NSError?
+                let address = BlockchainGenerateTronAddress(hexSpendKey, path.string, &error)
+                if let error {
+                    throw error
+                }
+                return address
+            }()
+            guard destination == crossCheckDestination else {
+                Logger.web3.error(category: "TIP+Web3", message: "Derive Tron Address: \(destination), \(crossCheckDestination)")
+                throw GenerationError.tronMismatched
+            }
+            return try CreateSigningWalletRequest.SignedAddress(
+                destination: destination,
+                chainID: ChainID.tron,
+                path: path.string,
+                userID: userID
+            ) { (message: String) in
+                try Tron.signMessageV2(message, privateKey: privateKey)
+            }
+        }()
+        
+        return [bitcoinAddress, pearlAddress, evmAddress, solanaAddress, tronAddress]
     }
     
     static func registerDefaultCommonWalletIfNeeded(pin: String) async throws {
@@ -191,7 +226,13 @@ extension TIP {
             case .unavailable:
                 false
             }
-            return bitcoinAvailable && pearlAvailable
+            let tronAvailable = switch response.tronAvailability {
+            case .available, .notInvolved:
+                true
+            case .unavailable:
+                false
+            }
+            return bitcoinAvailable && pearlAvailable && tronAvailable
         }
         if hasCommonWalletRegistered {
             if hasAddressUpdated {
@@ -203,6 +244,25 @@ extension TIP {
                     let addresses: [CreateSigningWalletRequest.SignedAddress]
                 }
                 var updates: [WalletUpdate] = []
+                var cachedSpendKey: Data?
+                var cachedEncryptionKey: Data?
+                func resolveSpendKey() async throws -> Data {
+                    if let cachedSpendKey {
+                        return cachedSpendKey
+                    }
+                    let spendKey = try await TIP.spendPriv(pin: pin)
+                    cachedSpendKey = spendKey
+                    return spendKey
+                }
+                func resolveEncryptionKey() async throws -> Data {
+                    if let cachedEncryptionKey {
+                        return cachedEncryptionKey
+                    }
+                    let spendKey = try await resolveSpendKey()
+                    let key = Data(SHA256.hash(data: spendKey))
+                    cachedEncryptionKey = key
+                    return key
+                }
                 for response in remoteWallets {
                     let hasBitcoinAddress = response.addresses.contains { address in
                         address.chainID == ChainID.bitcoin
@@ -210,13 +270,35 @@ extension TIP {
                     let hasPearlAddress = response.addresses.contains { address in
                         address.chainID == ChainID.pearl
                     }
-                    if hasBitcoinAddress && hasPearlAddress {
+                    let hasTronAddress = response.addresses.contains { address in
+                        address.chainID == ChainID.tron
+                    }
+                    if hasBitcoinAddress && hasPearlAddress && hasTronAddress {
                         continue
                     }
                     
                     let wallet = response.wallet
+                    let walletMnemonics: BIP39Mnemonics?
+                    switch wallet.category.knownCase {
+                    case .classic:
+                        walletMnemonics = nil
+                    case .importedMnemonic:
+                        guard let encryptedMnemonics = AppGroupKeychain.importedMnemonics(walletID: wallet.walletID) else {
+                            continue
+                        }
+                        let key = try await resolveEncryptionKey()
+                        walletMnemonics = try encryptedMnemonics.decrypt(with: key)
+                    case .importedPrivateKey, .watchAddress, .none:
+                        continue
+                    }
                     let paths = response.addresses.compactMap(\.path)
-                    let index = try SequentialWalletPathGenerator.maxIndex(paths: paths)
+                    let index: Int
+                    do {
+                        index = try SequentialWalletPathGenerator.walletIndex(paths: paths)
+                    } catch {
+                        Logger.web3.error(category: "TIP+Web3", message: "Skip backfill for wallet \(wallet.walletID): \(error)")
+                        continue
+                    }
                     
                     var newAddresses: [CreateSigningWalletRequest.SignedAddress] = []
                     
@@ -224,14 +306,17 @@ extension TIP {
                         let path = try DerivationPath.bitcoin(index: index)
                         let privateKey: Data
                         let destination: String
-                        switch wallet.category.knownCase {
-                        case .classic:
-                            privateKey = try await deriveBitcoinPrivateKey(pin: pin, path: path)
+                        if let mnemonics = walletMnemonics {
+                            let derivation = try mnemonics.checkedDerivationForBitcoin(path: path)
+                            privateKey = derivation.privateKey
+                            destination = derivation.address
+                        } else {
+                            let spendKey = try await resolveSpendKey()
+                            privateKey = try deriveBitcoinPrivateKey(spendKey: spendKey, path: path)
                             destination = try Bitcoin.segwitAddress(privateKey: privateKey)
-                            let crossCheckDestination = try await {
-                                let spendKey = try await TIP.spendPriv(pin: pin).hexEncodedString()
+                            let crossCheckDestination = try {
                                 var error: NSError?
-                                let address = BlockchainGenerateBitcoinSegwitAddress(spendKey, path.string, &error)
+                                let address = BlockchainGenerateBitcoinSegwitAddress(spendKey.hexEncodedString(), path.string, &error)
                                 if let error {
                                     throw error
                                 }
@@ -241,21 +326,6 @@ extension TIP {
                                 Logger.web3.error(category: "TIP+Web3", message: "Update Bitcoin Address: \(destination), \(crossCheckDestination)")
                                 throw GenerationError.bitcoinMismatched
                             }
-                        case .importedMnemonic:
-                            let encryptedMnemonics = AppGroupKeychain.importedMnemonics(
-                                walletID: wallet.walletID
-                            )
-                            if let encryptedMnemonics {
-                                let key = try await TIP.importedWalletEncryptionKey(pin: pin)
-                                let mnemonics = try encryptedMnemonics.decrypt(with: key)
-                                let derivation = try mnemonics.checkedDerivationForBitcoin(path: path)
-                                privateKey = derivation.privateKey
-                                destination = derivation.address
-                            } else {
-                                continue
-                            }
-                        case .importedPrivateKey, .watchAddress, .none:
-                            continue
                         }
                         
                         let address = try CreateSigningWalletRequest.SignedAddress(
@@ -273,14 +343,17 @@ extension TIP {
                         let path = try DerivationPath.pearl(index: index)
                         let privateKey: Data
                         let destination: String
-                        switch wallet.category.knownCase {
-                        case .classic:
-                            privateKey = try await derivePearlPrivateKey(pin: pin, path: path)
+                        if let mnemonics = walletMnemonics {
+                            let derivation = try mnemonics.checkedDerivationForPearl(path: path)
+                            privateKey = derivation.privateKey
+                            destination = derivation.address
+                        } else {
+                            let spendKey = try await resolveSpendKey()
+                            privateKey = try derivePearlPrivateKey(spendKey: spendKey, path: path)
                             destination = try Pearl.address(privateKey: privateKey)
-                            let crossCheckDestination = try await {
-                                let spendKey = try await TIP.spendPriv(pin: pin).hexEncodedString()
+                            let crossCheckDestination = try {
                                 var error: NSError?
-                                let address = BlockchainGeneratePearlAddress(spendKey, path.string, &error)
+                                let address = BlockchainGeneratePearlAddress(spendKey.hexEncodedString(), path.string, &error)
                                 if let error {
                                     throw error
                                 }
@@ -290,21 +363,6 @@ extension TIP {
                                 Logger.web3.error(category: "TIP+Web3", message: "Update Pearl Address: \(destination), \(crossCheckDestination)")
                                 throw GenerationError.pearlMismatched
                             }
-                        case .importedMnemonic:
-                            let encryptedMnemonics = AppGroupKeychain.importedMnemonics(
-                                walletID: wallet.walletID
-                            )
-                            if let encryptedMnemonics {
-                                let key = try await TIP.importedWalletEncryptionKey(pin: pin)
-                                let mnemonics = try encryptedMnemonics.decrypt(with: key)
-                                let derivation = try mnemonics.checkedDerivationForPearl(path: path)
-                                privateKey = derivation.privateKey
-                                destination = derivation.address
-                            } else {
-                                continue
-                            }
-                        case .importedPrivateKey, .watchAddress, .none:
-                            continue
                         }
                         
                         let address = try CreateSigningWalletRequest.SignedAddress(
@@ -314,6 +372,43 @@ extension TIP {
                             userID: myUserId
                         ) { message in
                             try Pearl.sign(message: message, with: privateKey)
+                        }
+                        newAddresses.append(address)
+                    }
+                    
+                    if !hasTronAddress {
+                        let path = try DerivationPath.tron(index: index)
+                        let privateKey: Data
+                        let destination: String
+                        if let mnemonics = walletMnemonics {
+                            let derivation = try mnemonics.checkedDerivationForTron(path: path)
+                            privateKey = derivation.privateKey
+                            destination = derivation.address
+                        } else {
+                            let spendKey = try await resolveSpendKey()
+                            privateKey = try deriveTronPrivateKey(spendKey: spendKey, path: path)
+                            destination = try Tron.address(privateKey: privateKey)
+                            let crossCheckDestination = try {
+                                var error: NSError?
+                                let address = BlockchainGenerateTronAddress(spendKey.hexEncodedString(), path.string, &error)
+                                if let error {
+                                    throw error
+                                }
+                                return address
+                            }()
+                            guard destination == crossCheckDestination else {
+                                Logger.web3.error(category: "TIP+Web3", message: "Update Tron Address: \(destination), \(crossCheckDestination)")
+                                throw GenerationError.tronMismatched
+                            }
+                        }
+                        
+                        let address = try CreateSigningWalletRequest.SignedAddress(
+                            destination: destination,
+                            chainID: ChainID.tron,
+                            path: path.string,
+                            userID: myUserId
+                        ) { (message: String) in
+                            try Tron.signMessageV2(message, privateKey: privateKey)
                         }
                         newAddresses.append(address)
                     }
@@ -383,6 +478,15 @@ extension TIP {
     }
     
     private static func deriveSolanaPrivateKey(
+        spendKey: Data,
+        path: DerivationPath
+    ) throws -> Data {
+        let masterKey = try ExtendedKey(seed: spendKey, curve: .secp256k1)
+        let derivation = try masterKey.deriveUsingSecp256k1(path: path)
+        return derivation.key
+    }
+    
+    private static func deriveTronPrivateKey(
         spendKey: Data,
         path: DerivationPath
     ) throws -> Data {

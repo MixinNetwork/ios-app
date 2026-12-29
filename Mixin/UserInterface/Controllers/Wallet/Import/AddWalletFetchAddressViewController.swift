@@ -100,6 +100,7 @@ final class AddWalletFetchAddressViewController: IntroductionViewController {
                     wallet.pearl.address,
                     wallet.evm.address,
                     wallet.solana.address,
+                    wallet.tron.address,
                 ]
             }
             switch behavior {
@@ -126,12 +127,14 @@ final class AddWalletFetchAddressViewController: IntroductionViewController {
                         let pearlTokens = tokens[wallet.pearl.address] ?? []
                         let evmTokens = tokens[wallet.evm.address] ?? []
                         let solanaTokens = tokens[wallet.solana.address] ?? []
-                        let allTokens = bitcoinTokens + pearlTokens + evmTokens + solanaTokens
+                        let tronTokens = tokens[wallet.tron.address] ?? []
+                        let allTokens = bitcoinTokens + pearlTokens + evmTokens + solanaTokens + tronTokens
                         
                         let name = walletNames[wallet.bitcoin.address]
                         ?? walletNames[wallet.pearl.address]
                         ?? walletNames[wallet.evm.address]
                         ?? walletNames[wallet.solana.address]
+                        ?? walletNames[wallet.tron.address]
                         
                         if allTokens.isEmpty && name == nil {
                             return nil
@@ -141,6 +144,7 @@ final class AddWalletFetchAddressViewController: IntroductionViewController {
                                 pearlWallet: wallet.pearl,
                                 evmWallet: wallet.evm,
                                 solanaWallet: wallet.solana,
+                                tronWallet: wallet.tron,
                                 tokens: allTokens,
                                 importedAsName: name
                             )
@@ -152,12 +156,14 @@ final class AddWalletFetchAddressViewController: IntroductionViewController {
                         ?? walletNames[wallet.pearl.address]
                         ?? walletNames[wallet.evm.address]
                         ?? walletNames[wallet.solana.address]
+                        ?? walletNames[wallet.tron.address]
                         candidates = [
                             .empty(
                                 bitcoinWallet: wallet.bitcoin,
                                 pearlWallet: wallet.pearl,
                                 evmWallet: wallet.evm,
                                 solanaWallet: wallet.solana,
+                                tronWallet: wallet.tron,
                                 importedAsName: name
                             )
                         ]

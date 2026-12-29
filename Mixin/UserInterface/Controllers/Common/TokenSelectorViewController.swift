@@ -6,10 +6,13 @@ class TokenSelectorViewController: UIViewController {
     @IBOutlet weak var cancelButton: UIButton!
     @IBOutlet weak var collectionView: UICollectionView!
     
-    var trimmedKeyword: String {
+    var rawTrimmedKeyword: String {
         (searchBoxView.textField.text ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+    }
+    
+    var trimmedKeyword: String {
+        rawTrimmedKeyword.lowercased()
     }
     
     init() {

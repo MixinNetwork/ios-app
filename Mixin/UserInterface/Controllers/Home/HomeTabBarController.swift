@@ -38,17 +38,32 @@ final class HomeTabBarController: UITabBarController {
     }
     
     private lazy var unlockableWalletChain: UnlockableCommonWalletChain? = {
+        func isUnlockable(_ wallet: Web3Wallet) -> Bool {
+            guard wallet.hasSecret() else {
+                return false
+            }
+            let paths = Web3AddressDAO.shared
+                .addresses(walletID: wallet.walletID)
+                .compactMap(\.path)
+            return (try? SequentialWalletPathGenerator.walletIndex(paths: paths)) != nil
+        }
         if Web3WalletDAO.shared
             .chainUnavailableWallets(chainID: ChainID.bitcoin)
-            .contains(where: { $0.hasSecret() })
+            .contains(where: isUnlockable)
         {
             return .bitcoin
         }
         if Web3WalletDAO.shared
             .chainUnavailableWallets(chainID: ChainID.pearl)
-            .contains(where: { $0.hasSecret() })
+            .contains(where: isUnlockable)
         {
             return .pearl
+        }
+        if Web3WalletDAO.shared
+            .chainUnavailableWallets(chainID: ChainID.tron)
+            .contains(where: isUnlockable)
+        {
+            return .tron
         }
         return nil
     }()

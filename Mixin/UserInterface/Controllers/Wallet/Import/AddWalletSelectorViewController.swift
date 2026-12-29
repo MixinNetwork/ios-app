@@ -224,6 +224,7 @@ final class AddWalletSelectorViewController: UIViewController {
                     wallet.pearl.address,
                     wallet.evm.address,
                     wallet.solana.address,
+                    wallet.tron.address,
                 ]
             }
             RouteAPI.assets(searchAddresses: addresses, queue: .global()) { result in
@@ -238,12 +239,14 @@ final class AddWalletSelectorViewController: UIViewController {
                         let pearlTokens = tokens[wallet.pearl.address] ?? []
                         let evmTokens = tokens[wallet.evm.address] ?? []
                         let solanaTokens = tokens[wallet.solana.address] ?? []
-                        let allTokens = bitcoinTokens + pearlTokens + evmTokens + solanaTokens
+                        let tronTokens = tokens[wallet.tron.address] ?? []
+                        let allTokens = bitcoinTokens + pearlTokens + evmTokens + solanaTokens + tronTokens
                         
                         let name = walletNames[wallet.bitcoin.address]
                         ?? walletNames[wallet.pearl.address]
                         ?? walletNames[wallet.evm.address]
                         ?? walletNames[wallet.solana.address]
+                        ?? walletNames[wallet.tron.address]
                         
                         if allTokens.isEmpty && name == nil  {
                             return nil
@@ -253,6 +256,7 @@ final class AddWalletSelectorViewController: UIViewController {
                                 pearlWallet: wallet.pearl,
                                 evmWallet: wallet.evm,
                                 solanaWallet: wallet.solana,
+                                tronWallet: wallet.tron,
                                 tokens: allTokens,
                                 importedAsName: name
                             )

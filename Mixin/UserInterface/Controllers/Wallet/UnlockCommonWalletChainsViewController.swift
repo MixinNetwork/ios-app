@@ -29,6 +29,9 @@ final class UnlockCommonWalletChainsViewController: UIViewController {
         case .pearl:
             iconImageView.image = R.image.pearl_chain()
             mainTitleLabel.text = R.string.localizable.common_wallet_now_supports_chain("Pearl")
+        case .tron:
+            iconImageView.image = R.image.tron_chain()
+            mainTitleLabel.text = R.string.localizable.common_wallet_now_supports_chain("TRON")
         }
         
         let featureItemViews = [

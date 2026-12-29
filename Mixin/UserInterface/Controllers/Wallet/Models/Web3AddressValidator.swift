@@ -50,11 +50,17 @@ enum Web3AddressValidator {
                 guard payment.chain.chainID == link.chainID else {
                     throw ValidationError.invalidFormat
                 }
+                guard payment.token.isTronTransferSupported else {
+                    throw ValidationError.invalidFormat
+                }
                 let chain = payment.chain
                 
                 let linkToken: Web3TokenItem
                 switch link.tokenID {
                 case .assetID(let id):
+                    if link.chainID == ChainID.tron && id != payment.token.assetID {
+                        throw ValidationError.invalidFormat
+                    }
                     if let localToken = Web3TokenDAO.shared.token(walletID: walletID, assetID: id) {
                         linkToken = localToken
                     } else {
@@ -67,11 +73,27 @@ enum Web3AddressValidator {
                         linkToken = Web3TokenItem(token: remoteToken, hidden: false, chain: chain)
                     }
                 case .assetKey(let key):
-                    if let localToken = Web3TokenDAO.shared.token(walletID: walletID, assetKey: key) {
+                    if let localToken = Web3TokenDAO.shared.token(
+                        walletID: walletID,
+                        chainID: link.chainID,
+                        assetKey: key,
+                    ) {
+                        if link.chainID == ChainID.tron {
+                            guard localToken.assetID != AssetID.trx,
+                                  localToken.chainID == ChainID.tron,
+                                  localToken.tronTokenType == .trc20
+                            else {
+                                throw ValidationError.invalidFormat
+                            }
+                        }
                         linkToken = localToken
                     } else {
                         throw ValidationError.unknownAssetKey
                     }
+                }
+                
+                if link.chainID == ChainID.tron && linkToken.assetID != payment.token.assetID {
+                    throw ValidationError.invalidFormat
                 }
                 
                 let amount = try await link.decimalAmount {
@@ -93,29 +115,40 @@ enum Web3AddressValidator {
                         toAddress: address,
                         toAddressLabel: label
                     )
-                    let operation: Web3TransferOperation = switch chain.specification {
+                    let operation: Web3TransferOperation
+                    switch chain.specification {
                     case .bitcoin:
-                        try BitcoinTransferToAddressOperation(
+                        operation = try BitcoinTransferToAddressOperation(
                             payment: addressPayment,
                             decimalAmount: amount
                         )
                     case .pearl:
-                        try PearlTransferToAddressOperation(
+                        operation = try PearlTransferToAddressOperation(
                             payment: addressPayment,
                             decimalAmount: amount
                         )
                     case let .evm(chainID):
-                        try EVMTransferToAddressOperation(
+                        operation = try EVMTransferToAddressOperation(
                             evmChainID: chainID,
                             payment: addressPayment,
                             decimalAmount: amount,
                             feePolicy: .alwaysNative,
                         )
                     case .solana:
-                        try SolanaTransferToAddressOperation(
+                        operation = try SolanaTransferToAddressOperation(
                             payment: addressPayment,
                             decimalAmount: amount,
                             feePolicy: .alwaysNative,
+                        )
+                    case .tron:
+                        let feeToken = try await TronTransferToAddressOperation.resolveFeeToken(
+                            walletID: walletID,
+                            paymentToken: addressPayment.token,
+                        )
+                        operation = try TronTransferToAddressOperation(
+                            payment: addressPayment,
+                            decimalAmount: amount,
+                            feeToken: feeToken,
                         )
                     }
                     let fee = try await operation.reloadFee().selected
@@ -171,6 +204,9 @@ enum Web3AddressValidator {
                 }
             } catch TransferLinkError.notTransferLink {
                 do {
+                    guard payment.token.isTronTransferSupported else {
+                        throw ValidationError.invalidFormat
+                    }
                     let (address, label) = try await validate(
                         chainID: payment.chain.chainID,
                         assetID: payment.token.assetID,
@@ -203,7 +239,12 @@ enum Web3AddressValidator {
             destination: destination,
             tag: nil
         )
-        guard destination.lowercased() == response.destination.lowercased() else {
+        let matchesDestination = if chainID == ChainID.tron {
+            destination == response.destination
+        } else {
+            destination.lowercased() == response.destination.lowercased()
+        }
+        guard matchesDestination else {
             throw ValidationError.mismatchedDestination
         }
         guard response.tag.isNilOrEmpty else {
@@ -214,7 +255,8 @@ enum Web3AddressValidator {
         {
             return (address: entry.destination, label: .wallet(.privacy))
         } else if let wallet = Web3WalletDAO.shared.wallet(destination: response.destination),
-                  let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chainID)
+                  let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chainID),
+                  chainID != ChainID.tron || address.destination == response.destination
         {
             return (address: address.destination, label: .wallet(.common(wallet)))
         } else if let wallet = SafeWalletDAO.shared.wallet(safeAddress: response.destination) {

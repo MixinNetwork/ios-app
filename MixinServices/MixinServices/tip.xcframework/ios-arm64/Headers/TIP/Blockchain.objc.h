@@ -84,11 +84,37 @@ FOUNDATION_EXPORT NSData* _Nullable BlockchainAesEncrypt(NSData* _Nullable secre
 // skipped function Derived with unsupported parameter or return types
 
 
+/**
+ * EncodeTrc20TransferData returns transfer(address,uint256) calldata without 0x.
+amount is an unsigned decimal integer in token base units. The result includes
+the selector for TriggerSmartContract.data, unlike the HTTP API's parameter field.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainEncodeTrc20TransferData(NSString* _Nullable toAddress, NSString* _Nullable amount, NSError* _Nullable* _Nullable error);
+
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainExportBitcoinPrivateKey(NSString* _Nullable mnemonic, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
 
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainExportEvmPrivateKey(NSString* _Nullable mnemonic, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
 
+/**
+ * ExportLitecoinPrivateKey derives the private key at path from a BIP39
+mnemonic and encodes it as a compressed Litecoin mainnet WIF. An empty path
+falls back to Litecoin's default derivation path.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainExportLitecoinPrivateKey(NSString* _Nullable mnemonic, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
+
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainExportSolanaPrivateKey(NSString* _Nullable mnemonic, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
+
+/**
+ * ExportTronPrivateKey uses an empty BIP39 passphrase. For a nonempty passphrase,
+derive the BIP39 seed first and use ExportTronPrivateKeyFromSeed instead.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainExportTronPrivateKey(NSString* _Nullable mnemonic, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
+
+/**
+ * ExportTronPrivateKeyFromSeed derives a private key from a hex-encoded seed.
+An empty path uses m/44'/195'/0'/0/0. The result is 0x-prefixed 32-byte hex.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainExportTronPrivateKeyFromSeed(NSString* _Nullable seed, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
 
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateBitcoinSegwitAddress(NSString* _Nullable seed, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
 
@@ -106,7 +132,26 @@ FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateEvmAddressFromMnemonic(NS
 
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateEvmAddressFromPrivateKey(NSString* _Nullable privateKey, NSError* _Nullable* _Nullable error);
 
-FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateLitecoinAddress(NSString* _Nullable seed, NSError* _Nullable* _Nullable error);
+/**
+ * GenerateLitecoinAddress derives a Litecoin native SegWit (P2WPKH) address
+from a hexadecimal seed. An empty path falls back to Litecoin's default
+derivation path.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateLitecoinAddress(NSString* _Nullable seed, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
+
+/**
+ * GenerateLitecoinAddressFromMnemonic derives a Litecoin native SegWit address
+from a BIP39 mnemonic. An empty path falls back to Litecoin's default
+derivation path.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateLitecoinAddressFromMnemonic(NSString* _Nullable mnemonic, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
+
+/**
+ * GenerateLitecoinAddressFromPrivateKey derives the Litecoin native SegWit
+address a private key controls. privateKey accepts a hexadecimal private key
+or a Litecoin mainnet WIF.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateLitecoinAddressFromPrivateKey(NSString* _Nullable privateKey, NSError* _Nullable* _Nullable error);
 
 /**
  * GeneratePearlAddress derives a Pearl Taproot address from a hexadecimal seed.
@@ -127,16 +172,51 @@ BuildPearlTransaction signs with.
  */
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainGeneratePearlAddressFromPrivateKey(NSString* _Nullable privateKey, NSError* _Nullable* _Nullable error);
 
+/**
+ * GenerateSolanaAddress uses the legacy secp256k1-based derivation scheme.
+Its addresses are preserved for existing wallets. For SLIP-0010 derivation
+compatible with the mnemonic helpers, use GenerateSolanaAddressFromSeed.
+ */
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateSolanaAddress(NSString* _Nullable seed, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
 
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateSolanaAddressFromMnemonic(NSString* _Nullable mnemonic, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
 
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateSolanaAddressFromPrivateKey(NSString* _Nullable privateKey, NSError* _Nullable* _Nullable error);
 
+/**
+ * GenerateSolanaAddressFromSeed derives a Solana address from a hexadecimal
+seed using SLIP-0010 Ed25519 derivation. An empty path uses m/44'/501'/0'/0'.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateSolanaAddressFromSeed(NSString* _Nullable seed, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
+
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateTronAddress(NSString* _Nullable seed, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
 
+/**
+ * GenerateTronAddressFromMnemonic uses an empty BIP39 passphrase. For a nonempty
+passphrase, derive the BIP39 seed first and use GenerateTronAddress instead.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateTronAddressFromMnemonic(NSString* _Nullable mnemonic, NSString* _Nullable path, NSError* _Nullable* _Nullable error);
+
+/**
+ * GenerateTronAddressFromPrivateKey accepts a 32-byte hex key with optional 0x.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainGenerateTronAddressFromPrivateKey(NSString* _Nullable privateKey, NSError* _Nullable* _Nullable error);
+
+/**
+ * IsMnemonicValid requires words separated by single ASCII spaces, without
+leading or trailing whitespace, matching the derivation helpers.
+ */
 FOUNDATION_EXPORT BOOL BlockchainIsMnemonicValid(NSString* _Nullable mnemonic);
 
+/**
+ * IsTronAddressValid checks a case-sensitive Base58Check address, not a hex address.
+ */
+FOUNDATION_EXPORT BOOL BlockchainIsTronAddressValid(NSString* _Nullable address);
+
+/**
+ * MnemonicChecksumWord returns the checksum word, or an empty string if
+prefixLen is negative.
+ */
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainMnemonicChecksumWord(NSString* _Nullable words, long prefixLen);
 
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainMnemonicToMasterKey(NSString* _Nullable mnemonic, NSError* _Nullable* _Nullable error);
@@ -147,6 +227,34 @@ FOUNDATION_EXPORT NSString* _Nonnull BlockchainMnemonicToMasterKey(NSString* _Nu
 FOUNDATION_EXPORT id<BlockchainKeccakState> _Nullable BlockchainNewKeccakState(void);
 
 FOUNDATION_EXPORT NSString* _Nonnull BlockchainNewMnemonic(NSData* _Nullable entropy, NSError* _Nullable* _Nullable error);
+
+/**
+ * RecoverTronMessageV2Address returns the Base58 signer address for UTF-8 text.
+The caller must compare it exactly with the expected address.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainRecoverTronMessageV2Address(NSString* _Nullable message, NSString* _Nullable signature, NSError* _Nullable* _Nullable error);
+
+/**
+ * SignTronMessageV2 signs UTF-8 text using the TronWeb V2 message prefix.
+The result is 0x-prefixed r/s/v hex with v equal to 27 or 28.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainSignTronMessageV2(NSString* _Nullable privateKey, NSString* _Nullable message, NSError* _Nullable* _Nullable error);
+
+/**
+ * TronAddressFromHex requires the 41 prefix and accepts an optional 0x prefix.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainTronAddressFromHex(NSString* _Nullable addressHex, NSError* _Nullable* _Nullable error);
+
+/**
+ * TronAddressToHex returns a 21-byte lowercase hex address including 41, without 0x.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainTronAddressToHex(NSString* _Nullable address, NSError* _Nullable* _Nullable error);
+
+/**
+ * TronTransactionID hashes serialized raw_data bytes, not JSON, a full
+Transaction, or an existing txID. It does not parse or validate the transaction.
+ */
+FOUNDATION_EXPORT NSString* _Nonnull BlockchainTronTransactionID(NSString* _Nullable rawDataHex, NSError* _Nullable* _Nullable error);
 
 @class BlockchainKeccakState;
 

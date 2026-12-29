@@ -7,6 +7,7 @@ struct WalletCandidate {
     let pearlWallet: BIP39Mnemonics.Derivation
     let evmWallet: BIP39Mnemonics.Derivation
     let solanaWallet: BIP39Mnemonics.Derivation
+    let tronWallet: BIP39Mnemonics.Derivation
     let usdBalanceSum: Decimal
     let value: NSAttributedString
     let tokens: [TokenDigest]
@@ -21,6 +22,7 @@ struct WalletCandidate {
         pearlWallet: BIP39Mnemonics.Derivation,
         evmWallet: BIP39Mnemonics.Derivation,
         solanaWallet: BIP39Mnemonics.Derivation,
+        tronWallet: BIP39Mnemonics.Derivation,
         tokens: [Web3Token],
         importedAsName: String?
     ) {
@@ -39,6 +41,7 @@ struct WalletCandidate {
             pearlWallet: pearlWallet,
             evmWallet: evmWallet,
             solanaWallet: solanaWallet,
+            tronWallet: tronWallet,
             usdBalanceSum: usdBalanceSum,
             value: value,
             tokens: tokenDigests,
@@ -51,6 +54,7 @@ struct WalletCandidate {
         pearlWallet: BIP39Mnemonics.Derivation,
         evmWallet: BIP39Mnemonics.Derivation,
         solanaWallet: BIP39Mnemonics.Derivation,
+        tronWallet: BIP39Mnemonics.Derivation,
         usdBalanceSum: Decimal,
         value: NSAttributedString,
         tokens: [TokenDigest],
@@ -60,6 +64,7 @@ struct WalletCandidate {
         self.pearlWallet = pearlWallet
         self.evmWallet = evmWallet
         self.solanaWallet = solanaWallet
+        self.tronWallet = tronWallet
         self.usdBalanceSum = usdBalanceSum
         self.value = value
         self.tokens = tokens
@@ -71,6 +76,7 @@ struct WalletCandidate {
         pearlWallet: BIP39Mnemonics.Derivation,
         evmWallet: BIP39Mnemonics.Derivation,
         solanaWallet: BIP39Mnemonics.Derivation,
+        tronWallet: BIP39Mnemonics.Derivation,
         importedAsName: String?,
     ) -> WalletCandidate {
         let value = FiatMoneyValueAttributedStringBuilder.attributedString(
@@ -82,6 +88,7 @@ struct WalletCandidate {
             pearlWallet: pearlWallet,
             evmWallet: evmWallet,
             solanaWallet: solanaWallet,
+            tronWallet: tronWallet,
             usdBalanceSum: 0,
             value: value,
             tokens: [],

@@ -80,6 +80,7 @@ final class Web3TokenViewController: TokenViewController<Web3TokenItem, Web3Tran
     
     override func send() {
         guard
+            token.isTronTransferSupported,
             let chain = Web3Chain.chain(chainID: token.chainID),
             let wallet = Web3WalletDAO.shared.wallet(id: token.walletID),
             let address = Web3AddressDAO.shared.address(walletID: token.walletID, chainID: chain.chainID)
@@ -113,8 +114,21 @@ final class Web3TokenViewController: TokenViewController<Web3TokenItem, Web3Tran
         cell.reloadData(web3Token: token)
         switch availability {
         case .always, .afterImportingMnemonics, .afterImportingPrivateKey:
-            cell.showActionView()
-            cell.actionView.delegate = self
+            if token.chainID == ChainID.tron {
+                let hasTronAddress = Web3AddressDAO.shared.address(
+                    walletID: wallet.walletID,
+                    chainID: ChainID.tron,
+                ) != nil
+                if hasTronAddress && token.isTronTransferSupported {
+                    cell.showActionView()
+                    cell.actionView.delegate = self
+                } else {
+                    cell.hideActionView()
+                }
+            } else {
+                cell.showActionView()
+                cell.actionView.delegate = self
+            }
         case .never:
             cell.hideActionView()
         }
@@ -249,6 +263,11 @@ extension Web3TokenViewController: TokenActionView.Delegate {
         }
         switch action {
         case .receive:
+            guard token.isTronTransferSupported,
+                  token.chainID != ChainID.tron || Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.tron) != nil
+            else {
+                return
+            }
             withAccountRecoveryChecked { [weak self, wallet, token] in
                 let selector = Web3TokenSenderSelectorViewController(
                     receivingWallet: wallet,
@@ -261,6 +280,11 @@ extension Web3TokenViewController: TokenActionView.Delegate {
                 self?.send()
             }
         case .trade:
+            guard token.isTronTransferSupported,
+                  token.chainID != ChainID.tron || Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.tron) != nil
+            else {
+                return
+            }
             UserOperationAnalytics.tradeSource = .assetDetail
             let trade = TradeViewController(
                 wallet: .common(wallet),

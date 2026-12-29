@@ -12,6 +12,7 @@ struct WatchingAddresses {
         var pearlAddress: String?
         var evmAddress: String?
         var solanaAddress: String?
+        var tronAddress: String?
         for address in addresses {
             guard let chain = Web3Chain.chain(chainID: address.chainID) else {
                 continue
@@ -33,8 +34,12 @@ struct WatchingAddresses {
                 if solanaAddress == nil {
                     solanaAddress = address.destination
                 }
+            case .tron:
+                if tronAddress == nil {
+                    tronAddress = address.destination
+                }
             }
-            if bitcoinAddress != nil && pearlAddress != nil && evmAddress != nil && solanaAddress != nil {
+            if bitcoinAddress != nil && pearlAddress != nil && evmAddress != nil && solanaAddress != nil && tronAddress != nil {
                 break
             }
         }
@@ -51,6 +56,9 @@ struct WatchingAddresses {
         }
         if let solanaAddress {
             orderedAddresses[.solana] = solanaAddress
+        }
+        if let tronAddress {
+            orderedAddresses[.tron] = tronAddress
         }
         
         self.addresses = orderedAddresses

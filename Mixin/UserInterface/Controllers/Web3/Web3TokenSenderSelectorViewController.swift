@@ -141,6 +141,9 @@ extension Web3TokenSenderSelectorViewController: WalletSelectorViewController.De
             )
             navigationController?.pushViewController(input, animated: true)
         case .common(let sendingWallet):
+            guard receivingToken.isTronTransferSupported else {
+                return
+            }
             guard let chain = Web3Chain.chain(chainID: receivingToken.chainID) else {
                 return
             }

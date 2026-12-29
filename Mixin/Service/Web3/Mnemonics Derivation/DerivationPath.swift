@@ -74,4 +74,16 @@ extension DerivationPath {
         try NSRegularExpression(pattern: #"^m\/44'\/501'\/(\d+)'\/0'$"#, options: [])
     }
     
+    static func tron<Integer: FixedWidthInteger>(index: Integer) throws -> DerivationPath {
+        try DerivationPath(string: "m/44'/195'/0'/0/\(index)")
+    }
+    
+    static func tronPathRegex() throws -> NSRegularExpression {
+        try NSRegularExpression(pattern: #"^m\/44'\/195'\/0'\/0\/(\d+)$"#, options: [])
+    }
+    
+    static func litecoinPathRegex() throws -> NSRegularExpression {
+        try NSRegularExpression(pattern: #"^m\/84'\/2'\/0'\/0\/(\d+)$"#, options: [])
+    }
+    
 }

@@ -87,6 +87,7 @@ extension BIP39Mnemonics {
         let pearl: Derivation
         let evm: Derivation
         let solana: Derivation
+        let tron: Derivation
     }
     
     enum DerivationError: Error {
@@ -94,6 +95,7 @@ extension BIP39Mnemonics {
         case mismatchedPearlAddress
         case mismatchedEVMAddress
         case mismatchedSolanaAddress
+        case mismatchedTronAddress
     }
     
     func checkedDerivationForBitcoin(path: DerivationPath) throws -> Derivation {
@@ -166,6 +168,23 @@ extension BIP39Mnemonics {
         return Derivation(privateKey: solanaKey.key, address: solanaAddress, path: path)
     }
     
+    func checkedDerivationForTron(path: DerivationPath) throws -> Derivation {
+        var error: NSError?
+        let privateKey = try secp256k1MasterKey.deriveUsingSecp256k1(path: path)
+        let tronAddress = try Tron.address(privateKey: privateKey.key)
+        let crossCheckTronAddress = BlockchainGenerateTronAddressFromMnemonic(
+            joinedPhrases,
+            path.string,
+            &error
+        )
+        if let error {
+            throw error
+        } else if tronAddress != crossCheckTronAddress {
+            throw DerivationError.mismatchedTronAddress
+        }
+        return Derivation(privateKey: privateKey.key, address: tronAddress, path: path)
+    }
+    
     func deriveWallets(indices: ClosedRange<UInt32>) throws -> [DerivedWallet] {
         try indices.map { (index: UInt32) in
             let bitcoinPath = try DerivationPath.bitcoin(index: index)
@@ -180,11 +199,15 @@ extension BIP39Mnemonics {
             let solanaPath = try DerivationPath.solana(index: index)
             let solanaDerivation = try checkedDerivationForSolana(path: solanaPath)
             
+            let tronPath = try DerivationPath.tron(index: index)
+            let tronDerivation = try checkedDerivationForTron(path: tronPath)
+            
             return DerivedWallet(
                 bitcoin: bitcoinDerivation,
                 pearl: pearlDerivation,
                 evm: evmDerivation,
-                solana: solanaDerivation
+                solana: solanaDerivation,
+                tron: tronDerivation,
             )
         }
     }

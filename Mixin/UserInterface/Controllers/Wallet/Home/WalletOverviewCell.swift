@@ -110,14 +110,14 @@ final class WalletOverviewCell: UICollectionViewCell {
                 self.tokenActionView = actionView
             }
             actionView.badgeActions = {
-                var actions: Set<TokenAction> = []
+                var badges: Set<TokenAction> = []
                 if !BadgeManager.shared.hasViewed(identifier: .buy) {
-                    actions.insert(.buy)
+                    badges.insert(.buy)
                 }
                 if !BadgeManager.shared.hasViewed(identifier: .trade) {
-                    actions.insert(.trade)
+                    badges.insert(.trade)
                 }
-                return actions
+                return badges
             }()
         case .none:
             importSecretButton?.removeFromSuperview()

@@ -56,7 +56,7 @@ class Web3SignOperation {
             let signature: String
             do {
                 switch chain.specification {
-                case .bitcoin, .pearl:
+                case .bitcoin, .pearl, .tron:
                     throw SigningError.unsupportedChain
                 case .evm(let chainID):
                     let privateKey = try await wallet.evmPrivateKey(pin: pin, address: address)
@@ -160,7 +160,7 @@ final class Web3SignWithWalletConnectOperation: Web3SignOperation {
     override func send(signature: String) async {
         do {
             let response = switch chain.kind {
-            case .bitcoin, .pearl:
+            case .bitcoin, .pearl, .tron:
                 throw SigningError.unsupportedChain
             case .evm:
                 RPCResult.response(AnyCodable(signature))
@@ -230,7 +230,7 @@ final class Web3SignWithBrowserWalletOperation: Web3SignOperation {
     override func send(signature: String) async {
         do {
             switch chain.kind {
-            case .bitcoin, .pearl:
+            case .bitcoin, .pearl, .tron:
                 throw SigningError.unsupportedChain
             case .evm:
                 try await sendImpl?(signature)

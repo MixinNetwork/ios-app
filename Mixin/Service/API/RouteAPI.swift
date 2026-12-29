@@ -804,6 +804,50 @@ extension RouteAPI {
         )
     }
     
+    static func simulateTronTransaction(
+        from: String,
+        to: String?,
+        rawTransaction: String,
+    ) async throws -> TransactionSimulation {
+        var parameters: [String: Any] = [
+            "chain_id": ChainID.tron,
+            "from": from,
+            "raw_transaction": rawTransaction,
+        ]
+        if let to {
+            parameters["to"] = to
+        }
+        return try await request(
+            method: .post,
+            path: "/web3/transactions/simulate",
+            with: parameters
+        )
+    }
+    
+    static func postTronTransaction(
+        from: String,
+        to: String?,
+        rawTransaction: String,
+        feeType: FeeType?,
+    ) async throws -> RichWeb3RawTransaction {
+        var parameters: [String: Any] = [
+            "chain_id": ChainID.tron,
+            "from": from,
+            "raw_transaction": rawTransaction,
+        ]
+        if let to {
+            parameters["to"] = to
+        }
+        if let feeType {
+            parameters["fee_type"] = feeType.rawValue
+        }
+        return try await request(
+            method: .post,
+            path: "/web3/transactions",
+            with: parameters
+        )
+    }
+    
     static func postTransaction(
         chainID: String,
         from: String,
@@ -998,6 +1042,135 @@ extension RouteAPI {
         let owner: String
     }
     
+    struct TronFee: Decodable {
+        
+        enum CodingKeys: String, CodingKey {
+            case estimatedFee = "estimated_fee"
+            case feeLimit = "fee_limit"
+        }
+        
+        let estimatedFeeSun: Int64
+        let feeLimitSun: Int64?
+        
+        var estimatedFeeTRX: Decimal {
+            Decimal(estimatedFeeSun) * .sun
+        }
+        
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let estimatedFeeString = try container.decode(String.self, forKey: .estimatedFee)
+            guard let estimatedFeeSun = Int64(estimatedFeeString), estimatedFeeSun >= 0 else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: CodingKeys.estimatedFee,
+                    in: container,
+                    debugDescription: "Invalid TRON estimated_fee"
+                )
+            }
+            let feeLimitSun: Int64?
+            if let feeLimitString = try container.decodeIfPresent(String.self, forKey: .feeLimit),
+               let parsed = Int64(feeLimitString),
+               parsed > 0
+            {
+                feeLimitSun = parsed
+            } else {
+                feeLimitSun = nil
+            }
+            self.estimatedFeeSun = estimatedFeeSun
+            self.feeLimitSun = feeLimitSun
+        }
+        
+    }
+    
+    struct TronBlockReferenceResponse: Decodable {
+        
+        private struct BlockHeader: Decodable {
+            struct RawData: Decodable {
+                enum CodingKeys: String, CodingKey {
+                    case number
+                    case timestamp
+                }
+                
+                let number: Int64
+                let timestamp: Int64
+                
+                init(from decoder: any Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.number = try Self.decodeInt64(from: container, forKey: .number)
+                    self.timestamp = try Self.decodeInt64(from: container, forKey: .timestamp)
+                }
+                
+                private static func decodeInt64(
+                    from container: KeyedDecodingContainer<CodingKeys>,
+                    forKey key: CodingKeys,
+                ) throws -> Int64 {
+                    if let value = try? container.decode(Int64.self, forKey: key) {
+                        return value
+                    }
+                    if let string = try? container.decode(String.self, forKey: key),
+                       let value = Int64(string)
+                    {
+                        return value
+                    }
+                    throw DecodingError.dataCorruptedError(
+                        forKey: key,
+                        in: container,
+                        debugDescription: "Invalid TRON block integer"
+                    )
+                }
+            }
+            let rawData: RawData
+            
+            enum CodingKeys: String, CodingKey {
+                case rawData = "raw_data"
+            }
+        }
+        
+        private enum CodingKeys: String, CodingKey {
+            case blockID
+            case blockHeader = "block_header"
+        }
+        
+        let reference: Tron.BlockReference
+        
+        init(from decoder: any Decoder) throws {
+            if let singleValue = try? decoder.singleValueContainer(),
+               let rawJSON = try? singleValue.decode(String.self)
+            {
+                do {
+                    self.reference = try Tron.BlockReference.parse(jsonString: rawJSON)
+                    return
+                } catch {
+                    throw DecodingError.dataCorruptedError(
+                        in: singleValue,
+                        debugDescription: "Invalid TRON block JSON string"
+                    )
+                }
+            }
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let blockIDRaw = try container.decode(String.self, forKey: .blockID)
+            let blockHeader = try container.decode(BlockHeader.self, forKey: .blockHeader)
+            let object: [String: Any] = [
+                "blockID": blockIDRaw,
+                "block_header": [
+                    "raw_data": [
+                        "number": blockHeader.rawData.number,
+                        "timestamp": blockHeader.rawData.timestamp,
+                    ],
+                ],
+            ]
+            do {
+                self.reference = try Tron.BlockReference.parse(jsonObject: object)
+            } catch {
+                throw DecodingError.dataCorruptedError(
+                    forKey: CodingKeys.blockID,
+                    in: container,
+                    debugDescription: "Invalid TRON block reference"
+                )
+            }
+        }
+        
+    }
+    
     static func bitcoinNetworkInfo(feeRate: String?) async throws -> BitcoinNetworkInfo {
         var parameters = [
             "chain_id": ChainID.bitcoin,
@@ -1075,6 +1248,38 @@ extension RouteAPI {
                 "raw_transaction": base64Transaction,
             ]
         )
+    }
+    
+    static func estimatedTronFee(
+        from: String,
+        to: String,
+        data: String?,
+    ) async throws -> TronFee {
+        var parameters: [String: Any] = [
+            "chain_id": ChainID.tron,
+            "from": from,
+            "to": to,
+        ]
+        if let data {
+            parameters["data"] = data
+        }
+        return try await request(
+            method: .post,
+            path: "/web3/estimate-fee",
+            with: parameters
+        )
+    }
+    
+    static func tronLatestBlockReference() async throws -> Tron.BlockReference {
+        let response: TronBlockReferenceResponse = try await request(
+            method: .post,
+            path: "/web3/rpc?chain_id=\(ChainID.tron)",
+            with: [
+                "method": "wallet/getblock",
+                "params": [["detail": false]],
+            ]
+        )
+        return response.reference
     }
     
     static func solanaLatestBlockhash() async throws -> String {

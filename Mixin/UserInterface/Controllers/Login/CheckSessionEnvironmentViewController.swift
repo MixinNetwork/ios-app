@@ -401,6 +401,8 @@ extension CheckSessionEnvironmentViewController {
                         derivation = try mnemonics.plain.checkedDerivationForEVM(path: path)
                     case ChainID.solana:
                         derivation = try mnemonics.plain.checkedDerivationForSolana(path: path)
+                    case ChainID.tron:
+                        derivation = try mnemonics.plain.checkedDerivationForTron(path: path)
                     default:
                         continue
                     }

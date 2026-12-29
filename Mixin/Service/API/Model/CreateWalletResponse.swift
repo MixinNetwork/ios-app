@@ -15,6 +15,12 @@ struct CreateWalletResponse: Codable {
         case unavailable
     }
     
+    enum TronAvailability {
+        case notInvolved
+        case available
+        case unavailable
+    }
+    
     let wallet: Web3Wallet
     let addresses: [Web3Address]
     
@@ -37,6 +43,18 @@ struct CreateWalletResponse: Codable {
                 address.chainID == ChainID.pearl
             }
             return hasPearlAddress ? .available : .unavailable
+        case .importedPrivateKey, .watchAddress, .none:
+            return .notInvolved
+        }
+    }
+    
+    var tronAvailability: TronAvailability {
+        switch wallet.category.knownCase {
+        case .classic, .importedMnemonic:
+            let hasTronAddress = addresses.contains { address in
+                address.chainID == ChainID.tron
+            }
+            return hasTronAddress ? .available : .unavailable
         case .importedPrivateKey, .watchAddress, .none:
             return .notInvolved
         }

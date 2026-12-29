@@ -47,6 +47,8 @@ final class ReimportPrivateKeyViewController: InputOnChainInfoViewController {
             selectedChain = .ethereum
         case .solana:
             selectedChain = .solana
+        case .tron:
+            selectedChain = .tron
         }
         networkSelectorView.isEnabled = false
         let descriptionLabel = InsetLabel()
@@ -82,7 +84,7 @@ final class ReimportPrivateKeyViewController: InputOnChainInfoViewController {
         inputPlaceholderLabel.text = switch kind {
         case .bitcoin, .pearl:
             R.string.localizable.bitcoin_private_key_hint()
-        case .evm:
+        case .evm, .tron:
             R.string.localizable.ethereum_private_key_hint()
         case .solana:
             R.string.localizable.solana_private_key_hint()
@@ -244,6 +246,16 @@ final class ReimportPrivateKeyViewController: InputOnChainInfoViewController {
                 }
                 
                 guard addresses.allSatisfy({ $0.destination == publicKey }) else {
+                    throw LoadKeyError.mismatchedWallet
+                }
+                encryptedPrivateKey = try EncryptedPrivateKey(
+                    privateKey: privateKey,
+                    key: encryptionKey
+                )
+            case .tron:
+                let privateKey = try Tron.parsePrivateKey(input)
+                let address = try Tron.address(privateKey: privateKey)
+                guard addresses.allSatisfy({ $0.destination == address }) else {
                     throw LoadKeyError.mismatchedWallet
                 }
                 encryptedPrivateKey = try EncryptedPrivateKey(

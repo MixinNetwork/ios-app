@@ -127,6 +127,7 @@ final class AddWalletImportingViewController: IntroductionViewController, CheckS
                     let pearlWallet = wallet.candidate.pearlWallet
                     let evmWallet = wallet.candidate.evmWallet
                     let solanaWallet = wallet.candidate.solanaWallet
+                    let tronWallet = wallet.candidate.tronWallet
                     let request = try CreateSigningWalletRequest(
                         name: wallet.name,
                         category: .importedMnemonic,
@@ -174,6 +175,17 @@ final class AddWalletImportingViewController: IntroductionViewController, CheckS
                                     message: message,
                                     withPrivateKeyFrom: solanaWallet.privateKey,
                                     format: .hex,
+                                )
+                            },
+                            .init(
+                                destination: tronWallet.address,
+                                chainID: ChainID.tron,
+                                path: tronWallet.path.string,
+                                userID: userID
+                            ) { (message: String) in
+                                try Tron.signMessageV2(
+                                    message,
+                                    privateKey: tronWallet.privateKey
                                 )
                             },
                         ]

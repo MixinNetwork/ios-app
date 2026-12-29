@@ -10,6 +10,7 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
     private var bitcoinFeeCalculator: Bitcoin.P2WPKHFeeCalculator?
     private var pearlFeeCalculator: Pearl.TaprootFeeCalculator?
     private var solanaFeeCalculatingOperation: SolanaTransferToAddressOperation?
+    private var tronFeeLimitSun: Int64?
     
     init(payment: Web3SendingTokenToAddressPayment) {
         self.payment = payment
@@ -67,9 +68,33 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
         case .bitcoin, .pearl:
             // Will reload later in `reloadviews(inputAmount:)`
             break
-        case .evm, .solana:
+        case .evm, .solana, .tron:
             reloadFee(payment: payment, transferAmount: 0)
         }
+    }
+    
+    override func paste(_ sender: Any?) {
+        guard payment.chain == .tron && amountIntent == .byToken else {
+            super.paste(sender)
+            return
+        }
+        guard let raw = UIPasteboard.general.string,
+              let tokenType = payment.token.tronTokenType,
+              let amount = TronAmountParser.parsePastedDecimal(
+                  raw,
+                  tokenType: tokenType,
+                  precision: Int(payment.token.precision),
+                  locale: .current,
+              )
+        else {
+            return
+        }
+        var candidate = accumulator
+        candidate.decimal = amount
+        guard candidate.decimal == amount else {
+            return
+        }
+        accumulator = candidate
     }
     
     override func viewDidDisappear(_ animated: Bool) {
@@ -83,7 +108,7 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
         case .bitcoin, .pearl:
             feeCalculatingTask?.cancel()
             reloadFee(payment: payment, transferAmount: inputAmount)
-        case .evm, .solana:
+        case .evm, .solana, .tron:
             break
         }
     }
@@ -92,7 +117,7 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
         let amount = tokenAmount
         reviewButton.isEnabled = false
         reviewButton.isBusy = true
-        Task { [payment, solanaFeeCalculatingOperation, fee] in
+        Task { [payment, solanaFeeCalculatingOperation, tronFeeLimitSun, fee] in
             let initError: Error?
             do {
                 let operation: Web3TransferOperation
@@ -133,6 +158,17 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
                         receiverAccountExists: solanaFeeCalculatingOperation.receiverAccountExists,
                         nativeTransferContext: solanaFeeCalculatingOperation.nativeTransferContext,
                     )
+                    operation = op
+                case .tron:
+                    guard let fee else {
+                        throw ReviewError.feeNotReady
+                    }
+                    let op = try TronTransferToAddressOperation(
+                        payment: payment,
+                        decimalAmount: amount,
+                        feeToken: fee.selected.token,
+                    )
+                    op.load(fee: fee, feeLimitSun: tronFeeLimitSun)
                     operation = op
                 }
                 await MainActor.run {
@@ -179,7 +215,24 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
             replaceAmount(maxAmount)
         } else {
             let availableBalance = availableBalance(fee: fee)
-            replaceAmount(availableBalance * multiplier)
+            let multipliedAmount: Decimal
+            if payment.chain == .tron, multiplier < 1 {
+                let scale = min(max(payment.token.precision, 0), MixinToken.internalPrecision)
+                let handler = NSDecimalNumberHandler(
+                    roundingMode: .down,
+                    scale: scale,
+                    raiseOnExactness: false,
+                    raiseOnOverflow: false,
+                    raiseOnUnderflow: false,
+                    raiseOnDivideByZero: false,
+                )
+                multipliedAmount = NSDecimalNumber(decimal: availableBalance * multiplier)
+                    .rounding(accordingToBehavior: handler)
+                    .decimalValue
+            } else {
+                multipliedAmount = availableBalance * multiplier
+            }
+            replaceAmount(multipliedAmount)
         }
     }
     
@@ -465,6 +518,19 @@ extension Web3TransferInputAmountViewController {
                         self.bitcoinFeeCalculator = nil
                         self.pearlFeeCalculator = nil
                         self.solanaFeeCalculatingOperation = operation
+                        self.tronFeeLimitSun = nil
+                    }
+                case .tron:
+                    let estimated = try await TronTransferToAddressOperation.estimateFee(
+                        payment: payment,
+                        amount: payment.token.decimalBalance,
+                    )
+                    fee = estimated.fee
+                    await MainActor.run {
+                        self.bitcoinFeeCalculator = nil
+                        self.pearlFeeCalculator = nil
+                        self.solanaFeeCalculatingOperation = nil
+                        self.tronFeeLimitSun = estimated.feeLimitSun
                     }
                 }
                 let isFeeWaived = payment.toAddressLabel?.isFeeWaived() ?? false

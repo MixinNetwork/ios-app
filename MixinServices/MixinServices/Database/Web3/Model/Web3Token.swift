@@ -60,6 +60,15 @@ public class Web3Token: Codable, Token, ValuableToken, ChangeReportingToken {
             "Solana"
         case ChainID.ethereum where assetKey != AssetKey.eth:
             "ERC-20"
+        case ChainID.tron:
+            switch TronTokenType.resolve(assetID: assetID, chainID: chainID, assetKey: assetKey) {
+            case .trc10:
+                "TRC-10"
+            case .trc20:
+                "TRC-20"
+            case .nativeTRX, .none:
+                nil
+            }
         default:
             nil
         }

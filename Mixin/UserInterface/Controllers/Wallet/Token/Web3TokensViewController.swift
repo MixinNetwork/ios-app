@@ -159,6 +159,8 @@ final class Web3TokensViewController: TokensViewController {
                         importedSecret = .privateKey(privateKey, .evm)
                     case .solana:
                         importedSecret = .privateKey(privateKey, .solana)
+                    case .tron:
+                        importedSecret = .privateKey(privateKey, .tron)
                     case .none:
                         importedSecret = nil
                     }

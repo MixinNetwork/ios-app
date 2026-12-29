@@ -22,7 +22,10 @@ struct WalletConnectDecodedSigningRequest {
     let humanReadable: String
     
     static func ethPersonalSign(request: WalletConnectSign.Request) throws -> WalletConnectDecodedSigningRequest {
-        guard let chain = Web3Chain.chain(caip2: request.chainId) else {
+        guard let chain = Web3Chain.chain(caip2: request.chainId),
+              chain.supportsWalletConnect,
+              chain.kind == .evm
+        else {
             throw Error.chainNotSupported
         }
         let params = try request.params.get([String].self)
@@ -45,7 +48,7 @@ struct WalletConnectDecodedSigningRequest {
     }
     
     static func ethSignTypedData(request: WalletConnectSign.Request) throws -> WalletConnectDecodedSigningRequest {
-        guard let chain = Web3Chain.chain(caip2: request.chainId) else {
+        guard let chain = Web3Chain.chain(caip2: request.chainId), chain.supportsWalletConnect else {
             throw Error.chainNotSupported
         }
         guard case .evm(let chainID) = chain.specification else {
@@ -72,7 +75,10 @@ struct WalletConnectDecodedSigningRequest {
     }
     
     static func solanaSignMessage(request: WalletConnectSign.Request) throws -> WalletConnectDecodedSigningRequest {
-        guard let chain = Web3Chain.chain(caip2: request.chainId) else {
+        guard let chain = Web3Chain.chain(caip2: request.chainId),
+              chain.supportsWalletConnect,
+              chain.kind == .solana
+        else {
             throw Error.chainNotSupported
         }
         let params = try request.params.get([String: String].self)

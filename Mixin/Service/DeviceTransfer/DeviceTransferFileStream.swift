@@ -137,7 +137,7 @@ fileprivate final class DeviceTransferFileStreamImpl: DeviceTransferFileStream {
             localHMAC.update(data: encryptedFileData)
             
             let decryptedFileData = try decryptor.update(encryptedFileData)
-            handle.write(decryptedFileData)
+            try handle.write(contentsOf: decryptedFileData)
             
             let hmacSliceCount = data.count - remainingDataCount
             if hmacSliceCount > 0 {
@@ -150,7 +150,7 @@ fileprivate final class DeviceTransferFileStreamImpl: DeviceTransferFileStream {
             localHMAC.update(data: data)
             
             let decrypted = try decryptor.update(data)
-            handle.write(decrypted)
+            try handle.write(contentsOf: decrypted)
             
             remainingDataCount -= data.count
         }
@@ -163,10 +163,12 @@ fileprivate final class DeviceTransferFileStreamImpl: DeviceTransferFileStream {
         
         do {
             let finalData = try decryptor.finalize()
-            handle.write(finalData)
+            try handle.write(contentsOf: finalData)
             try handle.close()
         } catch {
+            // The file is incomplete even if the HMAC matches
             logger.error(category: "DeviceTransferFileStream", message: "\(id) Close: \(error)")
+            return
         }
         
         guard remoteHMAC.count == DeviceTransferProtocol.hmacDataCount else {

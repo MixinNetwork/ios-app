@@ -44,9 +44,19 @@ extension DeviceTransferHeader: RawBufferInitializable {
         guard let type = ContentType(rawValue: buffer[buffer.startIndex]) else {
             return nil
         }
-        let length = buffer.loadUnaligned(fromByteOffset: 1, as: Int32.self)
+        let length = Int32(bigEndian: buffer.loadUnaligned(fromByteOffset: 1, as: Int32.self))
+        // The header comes from the network and isn't covered by the HMAC
+        let minimumLength = switch type {
+        case .command, .message:
+            DeviceTransferProtocol.ivDataCount
+        case .file:
+            DeviceTransferProtocol.FileHeader.bufferCount
+        }
+        guard length >= minimumLength else {
+            return nil
+        }
         self.type = type
-        self.length = Int32(bigEndian: length)
+        self.length = length
     }
     
 }

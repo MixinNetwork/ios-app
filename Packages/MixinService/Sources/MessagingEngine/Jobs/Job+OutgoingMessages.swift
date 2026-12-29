@@ -46,6 +46,7 @@ extension Job {
             blazeMessage: try JSONEncoder.default.encode(envelope),
             action: Job.Action.sendMessage.rawValue,
             category: Job.Category.webSocket.rawValue,
+            messageID: messageID,
         )
     }
     
@@ -81,6 +82,7 @@ extension Job {
             action: .createMessage,
             params: params,
         )
+        // No message ID here, or deleting that message locally removes this job before it's sent.
         return Job(
             jobID: UUID().uuidString.lowercased(),
             priority: Job.Priority.sendMessage.rawValue,
@@ -88,7 +90,6 @@ extension Job {
             action: Job.Action.sendMessage.rawValue,
             category: Job.Category.webSocket.rawValue,
             conversationID: conversationID,
-            messageID: messageID,
         )
     }
     
@@ -115,6 +116,7 @@ extension Job {
             action: .createMessage,
             params: params,
         )
+        // No message ID here, or deleting that message locally removes this job before it's sent.
         return Job(
             jobID: UUID().uuidString.lowercased(),
             priority: Job.Priority.sendMessage.rawValue,
@@ -122,7 +124,6 @@ extension Job {
             action: Job.Action.sendMessage.rawValue,
             category: Job.Category.webSocket.rawValue,
             conversationID: conversationID,
-            messageID: messageID,
         )
     }
     

@@ -1330,6 +1330,8 @@ final class ConversationViewController: UIViewController {
             pinnedMessageIds.subtract(ids)
             if pinnedMessageIds.isEmpty {
                 pinMessageBannerViewIfLoaded?.isHidden = true
+            } else if client.userDefaults.user[.pinMessageBanners][conversationId] == nil {
+                hidePinMessagePreview()
             }
             for id in ids {
                 if let index = dataSource.indexPath(where: { $0.messageId == id }) {

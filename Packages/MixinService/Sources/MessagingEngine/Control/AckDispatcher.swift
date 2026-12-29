@@ -13,6 +13,7 @@ actor AckDispatcher {
     private let logger: MixinLogger
     
     private var worker: (task: Task<Void, Never>, wake: AsyncStream<Void>.Continuation)?
+    private var isStopped = false
     private var isAuthPaused = false
     private var pendingFlushes: [UUID: AsyncStream<Void>.Continuation] = [:]
     
@@ -31,6 +32,58 @@ actor AckDispatcher {
     }
     
     func start() {
+        isStopped = false
+        startWorkerIfNeeded()
+    }
+    
+    func stop() async {
+        isStopped = true
+        guard let worker else {
+            return
+        }
+        worker.task.cancel()
+        worker.wake.finish()
+        await worker.task.value
+        if self.worker?.task == worker.task {
+            finishWorker()
+        }
+    }
+    
+    func wake(resumeAfterAuthenticationFailure: Bool) {
+        if resumeAfterAuthenticationFailure {
+            isAuthPaused = false
+        }
+        worker?.wake.yield(())
+    }
+    
+    /// Best-effort bounded flush used by Notification Service Extension before teardown.
+    func flush(deadline: ContinuousClock.Instant) async {
+        guard !Task.isCancelled, !isStopped, ContinuousClock.now < deadline else {
+            return
+        }
+        // A notification already in local storage can reach flush before the engine starts.
+        startWorkerIfNeeded()
+        guard let worker, !worker.task.isCancelled else {
+            return
+        }
+        let id = UUID()
+        let (completion, reply) = AsyncStream<Void>.makeStream()
+        pendingFlushes[id] = reply
+        defer { pendingFlushes.removeValue(forKey: id) }
+        worker.wake.yield(())
+        try? await MessagingDeadline.run(until: deadline) {
+            for await _ in completion {}
+        }
+    }
+    
+    private enum BatchOutcome: Sendable {
+        case waitForWake
+        case drainedMore
+        case transientFailure
+        case stopLoop
+    }
+    
+    private func startWorkerIfNeeded() {
         guard worker == nil else {
             return
         }
@@ -63,52 +116,6 @@ actor AckDispatcher {
         worker = (task, wake)
     }
     
-    func stop() async {
-        guard let worker else {
-            return
-        }
-        worker.task.cancel()
-        worker.wake.finish()
-        await worker.task.value
-        if self.worker?.task == worker.task {
-            finishWorker()
-        }
-    }
-    
-    func wake(resumeAfterAuthenticationFailure: Bool) {
-        if resumeAfterAuthenticationFailure {
-            isAuthPaused = false
-        }
-        worker?.wake.yield(())
-    }
-    
-    /// Best-effort bounded flush used by Notification Service Extension before teardown.
-    func flush(deadline: ContinuousClock.Instant) async {
-        guard !Task.isCancelled, ContinuousClock.now < deadline else {
-            return
-        }
-        // A notification already in local storage can reach flush before the engine starts.
-        start()
-        guard let worker, !worker.task.isCancelled else {
-            return
-        }
-        let id = UUID()
-        let (completion, reply) = AsyncStream<Void>.makeStream()
-        pendingFlushes[id] = reply
-        defer { pendingFlushes.removeValue(forKey: id) }
-        worker.wake.yield(())
-        try? await MessagingDeadline.run(until: deadline) {
-            for await _ in completion {}
-        }
-    }
-    
-    private enum BatchOutcome: Sendable {
-        case waitForWake
-        case drainedMore
-        case transientFailure
-        case stopLoop
-    }
-    
     private func finishWorker() {
         worker = nil
         pendingFlushes.values.forEach { $0.finish() }
@@ -120,6 +127,8 @@ actor AckDispatcher {
             return .stopLoop
         }
         guard !isAuthPaused else {
+            // Nothing can be sent until the session is valid again, so don't hold flushes until their deadline.
+            pendingFlushes.values.forEach { $0.finish() }
             return .waitForWake
         }
         // A flush arriving during this read needs its own, later observation of an empty queue.
@@ -195,6 +204,7 @@ actor AckDispatcher {
             return .drainedMore
         } catch HTTPClient.HTTPClientError.unauthorized {
             isAuthPaused = true
+            pendingFlushes.values.forEach { $0.finish() }
             return .waitForWake
         } catch {
             if MessagingEngineError.isLifecycleInterruption(error) {

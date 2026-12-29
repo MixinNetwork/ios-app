@@ -757,8 +757,10 @@ actor ConversationSynchronizer {
         conversationID: String,
         onlyIfPending: Bool,
     ) async throws -> @Sendable () async throws -> ConversationRefreshResult {
-        try await managedTasks.enqueueOrJoin(
-            key: "\(taskKeyPrefix)conversation:\(conversationID)",
+        // A refresh limited to pending conversations may discard its response, so others must not join it.
+        let keyName = onlyIfPending ? "pending-conversation" : "conversation"
+        return try await managedTasks.enqueueOrJoin(
+            key: "\(taskKeyPrefix)\(keyName):\(conversationID)",
             priority: .medium,
             retryPolicy: process.isAppExtension ? .none : Self.backgroundRefreshRetryPolicy,
         ) {

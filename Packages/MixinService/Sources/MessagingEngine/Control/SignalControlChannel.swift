@@ -372,7 +372,7 @@ actor SignalControlChannel {
                 action: .sendNoKey,
                 conversationID: conversationID,
                 recipientID: userID,
-                sessionID: sessionID,
+                sessionID: sessionID.isEmpty ? nil : sessionID,
                 payload: PlainJSONMessagePayload(
                     action: PlainDataAction.noKey.rawValue,
                     messages: nil,

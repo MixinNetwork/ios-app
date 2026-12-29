@@ -31,8 +31,16 @@ enum PinBannerSupport {
         guard let bannerMessageID = userDefaults.user[.pinMessageBanners][conversationID] else {
             return
         }
-        let quotedID = try await userStore.messages.fetchQuoteMessageID(messageID: bannerMessageID)
-        if let quotedID, referencedMessageIDs.contains(quotedID) {
+        // The notice shown in the banner may have been deleted along with the pinned message.
+        let isReferenced: Bool
+        if referencedMessageIDs.contains(bannerMessageID) {
+            isReferenced = true
+        } else if let quotedID = try await userStore.messages.fetchQuoteMessageID(messageID: bannerMessageID) {
+            isReferenced = referencedMessageIDs.contains(quotedID)
+        } else {
+            isReferenced = false
+        }
+        if isReferenced {
             lock.withLock {
                 var banners = userDefaults.user[.pinMessageBanners]
                 guard banners[conversationID] == bannerMessageID else {

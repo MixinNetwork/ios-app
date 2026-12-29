@@ -573,27 +573,38 @@ extension UserStore {
             }
         }
         
-        package func resolveOutgoingExpireIn(messageID: String, fallback: Int64) async throws(Executor.DatabaseFailure) -> Int64 {
-            try await database.write { db in
-                if let duration = try Int64.fetchOne(
+        /// Messages without a queued duration, like attachments that have just been uploaded, take the
+        /// current duration of the conversation, which may have changed since they were created.
+        package func resolveOutgoingExpireIn(
+            messageID: String,
+            queuedDuration: Int64,
+            conversationDuration: Int64,
+        ) async throws(Executor.DatabaseFailure) -> Int64 {
+            guard queuedDuration <= 0 else {
+                return queuedDuration
+            }
+            guard conversationDuration > 0 else {
+                return 0
+            }
+            return try await database.write { db in
+                let savedDuration = try Int64.fetchOne(
                     db,
                     sql: "SELECT expire_in FROM expired_messages WHERE message_id = ?",
                     arguments: [messageID],
-                ), duration > 0 {
-                    return duration
-                }
-                guard fallback > 0 else {
-                    return 0
+                )
+                // Keep a countdown that has already started when the same message is sent again.
+                guard savedDuration != conversationDuration else {
+                    return conversationDuration
                 }
                 guard try Int.fetchOne(db, sql: "SELECT 1 FROM messages WHERE id = ?", arguments: [messageID]) != nil else {
-                    return fallback
+                    return conversationDuration
                 }
                 try ExpiredMessage(
                     messageID: messageID,
-                    expireIn: fallback,
+                    expireIn: conversationDuration,
                     expireAt: nil,
                 ).save(db)
-                return fallback
+                return conversationDuration
             }
         }
         

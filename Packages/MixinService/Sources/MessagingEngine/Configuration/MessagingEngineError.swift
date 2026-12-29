@@ -83,6 +83,25 @@ public enum MessagingEngineError: Error, Sendable, Equatable {
         }
     }
     
+    /// False for errors that fail every message, like an interruption or a full disk.
+    static func isSpecificToMessage(_ error: any Error) -> Bool {
+        if isLifecycleInterruption(error) {
+            return false
+        }
+        let storageError = switch error as? SignalProtocolError {
+        case let .storageFailed(underlying):
+            underlying
+        default:
+            error as? StorageError
+        }
+        return switch storageError {
+        case nil, .queryFailed:
+            true
+        default:
+            false
+        }
+    }
+    
     public static func map(_ error: any Error) -> MessagingEngineError {
         if isLifecycleInterruption(error) {
             return .lifecycleInterrupted
@@ -113,7 +132,7 @@ public enum MessagingEngineError: Error, Sendable, Equatable {
     
     private static func isLifecycleStorageError(_ error: StorageError) -> Bool {
         switch error {
-        case .sessionClosed, .databaseSuspended, .databaseCorrupted:
+        case .sessionClosed, .databaseSuspended:
             true
         default:
             false

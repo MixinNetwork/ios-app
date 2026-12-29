@@ -989,7 +989,8 @@ extension CallService {
                 client.logs.call.info(category: "CallService", message: "[\(signal.conversationID)] Drop invitation, call has ended")
                 return
             }
-            if isListPendingMessage && isTimedOut {
+            // The notification extension may have received the invitation long before the app gets it
+            if isTimedOut && (isListPendingMessage || signal.fromPendingHandoff) {
                 let draft = LocalCallHistoryDraft(
                     messageID: UUID().uuidString.lowercased(),
                     conversationID: signal.conversationID,

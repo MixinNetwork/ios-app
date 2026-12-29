@@ -706,7 +706,79 @@ actor ReceivePipeline {
             try await stagingStore.delete(messageID: staged.messageID)
             return
         }
-        
+        do {
+            try await process(blazeData)
+        } catch {
+            guard lease.isActive, MessagingEngineError.isSpecificToMessage(error) else {
+                throw error
+            }
+            // Same as Android: show a message that can't be processed as UNKNOWN instead of holding back the
+            // ones behind it. If that can't be saved either, the consumer retries in place.
+            let precheck = try await userStore.precheckIncomingMessage(
+                messageID: blazeData.messageID,
+                conversationID: blazeData.conversationID,
+                userID: blazeData.userID,
+                sessionID: blazeData.sessionID,
+                shouldCheckParticipantSession: false,
+            )
+            guard !precheck.isDuplicate else {
+                // It's saved already, and only the cleanup is left for the next attempt.
+                throw error
+            }
+            let context = IncomingMessageContext(
+                blazeData: blazeData,
+                account: account,
+                needsConversationSync: false,
+                shouldEnsureParticipantSession: false,
+            )
+            let isSignalControl = blazeData.category == MessageCategory.signalKey.rawValue
+                || blazeData.category.hasPrefix("SIGNAL_") && SignalProtocolEngine.peekResendMessageID(from: blazeData.dataBase64) != nil
+            let isCall = MessageCategory(rawValue: blazeData.category)?.isCall ?? false
+            let isUserConversation = blazeData.conversationID != Self.systemUserID && blazeData.conversationID != account.userID
+            let outcome: IncomingHandleOutcome
+            if isSignalControl {
+                outcome = try await signalHandler.handleDecryptionFailure(error: error, context: context)
+            } else if isCall || !isUserConversation {
+                // These have no place in a chat.
+                outcome = IncomingHandleOutcome(
+                    transaction: IncomingHandleOutcome.emptyTransaction(
+                        participantSessionToEnsure: nil,
+                        historyMessageID: blazeData.messageID,
+                        ackMessageID: blazeData.messageID,
+                        ackStatus: .delivered,
+                    ),
+                    events: [],
+                )
+            } else {
+                outcome = makeUnknownOutcome(context: context)
+            }
+            try await commit(outcome, of: blazeData)
+            reporter.report(error: error)
+            logger.error(
+                category: "ReceivePipeline",
+                message: "Failed to process message",
+                metadata: [
+                    "category": blazeData.category,
+                    "messageID": blazeData.messageID,
+                    "error": "\(error)",
+                ],
+            )
+        }
+    }
+    
+    private func makeUnknownOutcome(context: IncomingMessageContext) -> IncomingHandleOutcome {
+        let unknown = IncomingContentMessageBuilder.makeUnknownMessage(
+            context: context,
+            targetMessageID: context.blazeData.messageID,
+            senderID: context.blazeData.senderID,
+        )
+        return IncomingContentMessageBuilder.makeOutcome(
+            context: context,
+            result: .message(unknown, transcriptMessages: [], mentions: nil, postCommitSyncs: []),
+        )
+    }
+    
+    private func process(_ blazeData: BlazeMessageData) async throws {
         let isSignal = blazeData.category.hasPrefix("SIGNAL_")
         let isUserConversation = blazeData.conversationID != Self.systemUserID
             && blazeData.conversationID != account.userID
@@ -727,10 +799,10 @@ actor ReceivePipeline {
                 // History already covers this message ID, so cleanup can resume without decryption.
                 try await signalStore.clearPendingSenderKeyReceipt(
                     groupID: blazeData.conversationID,
-                    messageID: staged.messageID,
+                    messageID: blazeData.messageID,
                 )
             }
-            try await stagingStore.delete(messageID: staged.messageID)
+            try await stagingStore.delete(messageID: blazeData.messageID)
             return
         }
         
@@ -780,15 +852,7 @@ actor ReceivePipeline {
                     "messageID": blazeData.messageID,
                 ],
             )
-            let unknown = IncomingContentMessageBuilder.makeUnknownMessage(
-                context: context,
-                targetMessageID: blazeData.messageID,
-                senderID: blazeData.senderID,
-            )
-            outcome = IncomingContentMessageBuilder.makeOutcome(
-                context: context,
-                result: .message(unknown, transcriptMessages: [], mentions: nil, postCommitSyncs: []),
-            )
+            outcome = makeUnknownOutcome(context: context)
         } else if isSignal {
             outcome = try await signalHandler.handle(context: context)
         } else if let handler = categoryRegistry.handler(for: blazeData.category) {
@@ -816,6 +880,10 @@ actor ReceivePipeline {
             )
         }
         
+        try await commit(outcome, of: blazeData)
+    }
+    
+    private func commit(_ outcome: IncomingHandleOutcome, of blazeData: BlazeMessageData) async throws {
         var events = outcome.events
         var didCommitMessage = true
         if let transaction = outcome.transaction {
@@ -824,7 +892,8 @@ actor ReceivePipeline {
                 didCommitMessage = false
                 events.removeAll { event in
                     switch event {
-                    case .conversationExpireInChanged:
+                    case .conversationExpireInChanged, .legacySnapshotReceived:
+                        // Their records are saved even if the message has already expired.
                         false
                     default:
                         true
@@ -837,10 +906,10 @@ actor ReceivePipeline {
             // envelope so an interruption during cleanup leaves a row for the consumer to revisit.
             try await signalStore.clearPendingSenderKeyReceipt(
                 groupID: blazeData.conversationID,
-                messageID: staged.messageID,
+                messageID: blazeData.messageID,
             )
         }
-        try await stagingStore.delete(messageID: staged.messageID)
+        try await stagingStore.delete(messageID: blazeData.messageID)
         
         if didCommitMessage {
             for action in outcome.postCommitActions {

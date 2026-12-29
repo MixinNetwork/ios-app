@@ -75,15 +75,10 @@ struct SignalIncomingHandler: Sendable {
                         )
                     }
                 } catch let error as SignalProtocolError {
-                    if case .storageFailed = error {
+                    guard MessagingEngineError.isSpecificToMessage(error) else {
                         throw error
                     }
-                    return try await handleDecryptionFailure(
-                        error: error,
-                        context: context,
-                        sessionID: sessionID,
-                        senderAddress: senderAddress,
-                    )
+                    return try await handleDecryptionFailure(error: error, context: context)
                 }
             }
             var transaction = IncomingHandleOutcome.emptyTransaction(
@@ -146,18 +141,10 @@ struct SignalIncomingHandler: Sendable {
                 committed.withLock { $0 = (saved, built.transaction.jobs, built.postCommitSyncs) }
             }
         } catch let signalError as SignalProtocolError {
-            if MessagingEngineError.isLifecycleInterruption(signalError) {
+            guard MessagingEngineError.isSpecificToMessage(signalError) else {
                 throw signalError
             }
-            if case .storageFailed = signalError {
-                throw signalError
-            }
-            return try await handleDecryptionFailure(
-                error: signalError,
-                context: context,
-                sessionID: sessionID,
-                senderAddress: senderAddress,
-            )
+            return try await handleDecryptionFailure(error: signalError, context: context)
         } catch {
             throw error
         }
@@ -257,13 +244,14 @@ struct SignalIncomingHandler: Sendable {
         )
     }
     
-    private func handleDecryptionFailure(
-        error: SignalProtocolError,
+    func handleDecryptionFailure(
+        error: any Error,
         context: IncomingMessageContext,
-        sessionID: String?,
-        senderAddress: String,
     ) async throws -> IncomingHandleOutcome {
         let data = context.blazeData
+        let sessionID: String? = data.sessionID.isEmpty ? nil : data.sessionID
+        let deviceID = SignalProtocolEngine.convertSessionIDToDeviceID(sessionID)
+        let senderAddress = SignalAddress(name: data.userID, deviceID: deviceID).storageIdentifier
         logger.warning(
             category: "SignalIncomingHandler",
             message: "Signal decryption failed",
@@ -422,6 +410,7 @@ struct SignalIncomingHandler: Sendable {
                     origin: context.eventOrigin,
                 ),
             ] : [],
+            postCommitActions: saved && data.expireIn > 0 ? [.checkExpiredMessages] : [],
         )
     }
     

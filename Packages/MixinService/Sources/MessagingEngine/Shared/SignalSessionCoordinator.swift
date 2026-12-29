@@ -377,13 +377,16 @@ actor SignalSessionCoordinator {
                 deadline: nil,
             )
             guard let key = consumed.first else {
-                try await userStore.participantSessions.upsertSentToServer(
-                    conversationID: conversationID,
-                    userID: recipientID,
-                    sessionID: sessionID,
-                    status: SenderKeyStatus.unknown.rawValue,
-                    createdAt: Date().rfc3339String(),
-                )
+                // A row with an empty session ID would break the conversation checksum.
+                if !sessionID.isEmpty {
+                    try await userStore.participantSessions.upsertSentToServer(
+                        conversationID: conversationID,
+                        userID: recipientID,
+                        sessionID: sessionID,
+                        status: SenderKeyStatus.unknown.rawValue,
+                        createdAt: Date().rfc3339String(),
+                    )
+                }
                 return false
             }
             let bundle = try key.makePreKeyBundle()
@@ -473,14 +476,21 @@ actor SignalSessionCoordinator {
         }
         let requested = Set(sessions.map { SessionKey(userID: $0.userID, sessionID: $0.sessionID ?? "") })
         var seen: Set<SessionKey> = []
-        return try keys.filter { key in
+        return keys.filter { key in
             // Older single-recipient responses may omit the user ID. Never infer a device ID.
-            guard let userID = key.userID ?? (sessions.count == 1 ? sessions[0].userID : nil) else {
-                throw BlazeFramingError.decodingFailed
-            }
+            let userID = key.userID ?? (sessions.count == 1 ? sessions[0].userID : "")
             let target = SessionKey(userID: userID, sessionID: key.sessionID ?? "")
             guard requested.contains(target) else {
-                throw BlazeFramingError.decodingFailed
+                // Requesting again gives the same keys. Go on as if there were no key for the session.
+                logger.warning(
+                    category: "SignalSessionCoordinator",
+                    message: "Ignoring Signal key of a session not requested",
+                    metadata: [
+                        "userID": userID,
+                        "sessionID": target.sessionID,
+                    ],
+                )
+                return false
             }
             return seen.insert(target).inserted
         }

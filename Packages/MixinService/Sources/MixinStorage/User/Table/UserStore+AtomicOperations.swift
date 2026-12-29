@@ -555,10 +555,26 @@ extension UserStore {
                     }
                     try message.save(db)
                     didSavePrimaryMessage = true
-                    if !transaction.isRedecrypt {
+                    if transaction.isRedecrypt {
+                        // Older versions saved my undecryptable messages without a countdown.
+                        if message.userID == transaction.accountUserID {
+                            try db.execute(
+                                sql: """
+                                UPDATE expired_messages
+                                SET expire_at = CAST(? + expire_in AS INTEGER)
+                                WHERE message_id = ? AND expire_at IS NULL
+                                """,
+                                arguments: [
+                                    Int64(Self.creationDate(of: message).timeIntervalSince1970),
+                                    message.messageID,
+                                ],
+                            )
+                        }
+                    } else {
                         // A delivery receipt that came first must not hold back the countdown of a sent message.
                         try Self.saveExpiredMessage(
                             for: message.status == "READ" ? message : original,
+                            accountUserID: transaction.accountUserID,
                             expireIn: transaction.expireIn,
                             in: db,
                         )
@@ -1023,7 +1039,13 @@ extension UserStore {
                 arguments: [outgoing.conversationID],
             ) ?? false
             if !pendingContact {
-                try Self.saveExpiredMessage(for: outgoing, expireIn: expireIn, in: db)
+                // The countdown starts when the server confirms the message.
+                try Self.saveExpiredMessage(
+                    for: outgoing,
+                    accountUserID: nil,
+                    expireIn: expireIn,
+                    in: db,
+                )
             }
             try Self.updateConversationOnInsertMessage(
                 message: outgoing,
@@ -1477,7 +1499,12 @@ extension UserStore {
                 expireIn = 0
             }
             try message.save(db)
-            try Self.saveExpiredMessage(for: message, expireIn: expireIn, in: db)
+            try Self.saveExpiredMessage(
+                for: message,
+                accountUserID: accountUserID,
+                expireIn: expireIn,
+                in: db,
+            )
             try Self.updateConversationOnInsertMessage(
                 message: message,
                 accountUserID: accountUserID,
@@ -1623,10 +1650,7 @@ extension UserStore {
             sql: "DELETE FROM transcript_messages WHERE transcript_id = ?",
             arguments: [messageID],
         )
-        try db.execute(
-            sql: "DELETE FROM expired_messages WHERE message_id = ?",
-            arguments: [messageID],
-        )
+        // Leave expired_messages alone, a recalled message disappears on time too.
         try db.execute(
             sql: """
             DELETE FROM jobs
@@ -1936,8 +1960,11 @@ extension UserStore {
         Date(rfc3339: message.createdAt) ?? Date()
     }
     
+    /// Messages of `accountUserID` are never marked as read here, so they count from creation in any
+    /// status, even if they can't be decrypted. Pass nil for a message that is yet to be sent.
     private static func saveExpiredMessage(
         for message: Message,
+        accountUserID: String?,
         expireIn: Int64,
         in db: Database,
     ) throws {
@@ -1945,7 +1972,7 @@ extension UserStore {
             return
         }
         let expireAt: Int64?
-        if message.status == "SENT" || message.status == "READ" {
+        if message.status == "SENT" || message.status == "READ" || message.userID == accountUserID {
             expireAt = expirationTimestamp(
                 start: Int64(creationDate(of: message).timeIntervalSince1970),
                 duration: expireIn,

@@ -145,6 +145,7 @@ Mixin uses Class C protection (`NSFileProtectionCompleteUntilFirstUserAuthentica
 * **HTTP-then-persist separation**: Never execute network I/O inside a `SignalStore` or `UserStore` transaction. Run HTTP first, verify task cancellation and client validity, then perform a short atomic SQLite write.
 * **Signal lock ordering & 1v1 Sender Keys**: Both 1v1 and group `SIGNAL_*` messages use Sender Key (`encryptGroupMessage`); pairwise sessions are used only for `SIGNAL_KEY` distribution and `RESEND_MESSAGE` recovery. When combining Signal decryption with message persistence, always keep lock order `SignalStore -> UserStore`.
 * **Lifecycle interruptions**: Treat `CancellationError`, `MixinClientError.lifecycleInterrupted`, `MixinClientError.clientInvalidated`, `AuthError.sessionInactive`, `StorageError.sessionClosed`, and `StorageError.databaseSuspended` as normal lifecycle interruptions—never mark messages `FAILED`, never drop `StagingStore` rows, and never cache cross-process shared state across a lock release/reacquisition cycle.
+* **Failing staged messages**: Same as Android. `ReceivePipeline` never retries a message that can't be processed. It saves the message as `UNKNOWN`, acknowledges it as `DELIVERED` and moves on. If that can't be saved either, or the failure affects every message, like a full disk, it retries in place and keeps the order.
 
 ---
 

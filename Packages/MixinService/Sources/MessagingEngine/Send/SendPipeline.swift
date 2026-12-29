@@ -1042,10 +1042,10 @@ actor SendPipeline {
             guard conversation.status == ConversationStatus.success.rawValue else {
                 throw MessagingEngineError.invalidConversation(conversation.conversationID)
             }
-            let queuedDuration = target.storedParams?.expireIn ?? 0
             let expireIn = try await userStore.messages.resolveOutgoingExpireIn(
                 messageID: messageID,
-                fallback: queuedDuration > 0 ? queuedDuration : (conversation.expireIn ?? 0),
+                queuedDuration: target.storedParams?.expireIn ?? 0,
+                conversationDuration: conversation.expireIn ?? 0,
             )
             let rawContent = try await Self.resolveOutgoingPayloadContent(
                 message: effectiveMessage,
@@ -1350,8 +1350,8 @@ actor SendPipeline {
                 try await userStore.jobs.delete(id: job.jobID)
                 return
             }
-            // FIXME: Android's SIGNAL_TRANSCRIPT redecrypt path expects Base64. Legacy iOS
-            // decodes the decrypted UTF-8 JSON array directly, just like the initial send.
+            // Resend SIGNAL_TRANSCRIPT as a plain JSON array, just like the initial send. Legacy iOS and
+            // Android decode it directly. Android releases before that fix expect Base64 and keep it FAILED.
             let resendContent = try await Self.resolveOutgoingPayloadContent(
                 message: message,
                 storedData: nil,

@@ -20,7 +20,7 @@ final class BackupJobQueue {
         guard task == nil else {
             return
         }
-        let backupJob = BackupJob(client: client)
+        let backupJob = BackupJob(client: client, immediatelyBackup: immediately)
         let restoreJob: RestoreJob?
         if client.userDefaults.account[.canRestoreMedia] {
             restoreJob = RestoreJob(client: client)
@@ -46,7 +46,7 @@ final class BackupJobQueue {
                 NotificationCenter.default.post(name: BackupJob.backupDidChangeNotification, object: self)
             }
             do {
-                try await backupJob.run(immediately: immediately)
+                try await backupJob.run()
             } catch {
                 if !MixinClientError.isLifecycleInterruption(error) {
                     ErrorReporting.report(error: error)

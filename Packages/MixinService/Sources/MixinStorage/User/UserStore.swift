@@ -103,7 +103,7 @@ public final class UserStore: Sendable {
     public enum Maintenance: Sendable {
         case vacuum
         case analyze
-        case backup(URL)
+        case checkpoint
     }
     
     public func performMaintenance(_ operation: Maintenance) async throws(StorageError) {
@@ -114,8 +114,8 @@ public final class UserStore: Sendable {
                 try db.execute(sql: "VACUUM")
             case .analyze:
                 try db.execute(sql: "ANALYZE")
-            case let .backup(destination):
-                try db.execute(sql: "VACUUM INTO ?", arguments: [destination.path])
+            case .checkpoint:
+                break
             }
         }
     }

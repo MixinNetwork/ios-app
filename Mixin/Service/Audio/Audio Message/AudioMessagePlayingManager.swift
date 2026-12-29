@@ -338,7 +338,8 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
     
     nonisolated func audioSessionMediaServicesWereReset(_ audioSession: AudioSession) {
         DispatchQueue.main.async {
-            self.player = nil
+            // Stop before releasing the player, so the status change also cleans up display awakening and playing info.
+            self.stop()
         }
     }
     

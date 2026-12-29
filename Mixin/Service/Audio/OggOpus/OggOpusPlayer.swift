@@ -113,6 +113,8 @@ final class OggOpusPlayer {
     }
     
     deinit {
+        // The callback may retain `self` beyond deinit, which is a fatal error.
+        onStatusChanged = nil
         if status == .playing || status == .paused {
             stop()
         }

@@ -14,7 +14,7 @@ extension Web3Store {
             chainID: String,
             address: String,
             in db: GRDB.Database,
-        ) throws -> Web3Transaction? {
+        ) throws {
             try db.execute(
                 sql: """
                 UPDATE transactions
@@ -32,7 +32,7 @@ extension Web3Store {
                     Web3RawTransaction.State.pending.rawValue,
                 ],
             )
-            return try Web3Transaction.fetchOne(
+            let transaction = try Web3Transaction.fetchOne(
                 db,
                 sql: """
                 SELECT *
@@ -43,6 +43,17 @@ extension Web3Store {
                 """,
                 arguments: [hash, chainID, address],
             )
+            if let transaction {
+                db.afterNextTransaction { _ in
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(
+                            name: Web3TransactionDAO.transactionDidUpdateNotification,
+                            object: nil,
+                            userInfo: [Web3TransactionDAO.UserInfoKey.transactions: [transaction]],
+                        )
+                    }
+                }
+            }
         }
         
         func transaction(
@@ -517,16 +528,16 @@ extension Web3Store {
             }
         }
         
-        func deleteRawTransaction<T: Sendable>(
+        func deleteRawTransaction(
             hash: String,
-            alongsideTransaction change: (@Sendable (GRDB.Database) throws -> T),
-        ) async throws -> T {
+            alongsideTransaction change: @Sendable (GRDB.Database) throws -> Void,
+        ) async throws {
             try await database.write { db in
                 try db.execute(
                     sql: "DELETE FROM raw_transactions WHERE hash = ?",
                     arguments: [hash],
                 )
-                return try change(db)
+                try change(db)
             }
         }
         

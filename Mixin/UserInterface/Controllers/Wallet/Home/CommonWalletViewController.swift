@@ -67,7 +67,7 @@ final class CommonWalletViewController: WalletViewController {
         
         let pendingTransactionLoader = CommonWalletPendingTransactionLoader(
             session: session,
-            walletID: wallet.walletID
+            wallet: wallet
         )
         self.pendingTransactionObserver = pendingTransactionLoader
         

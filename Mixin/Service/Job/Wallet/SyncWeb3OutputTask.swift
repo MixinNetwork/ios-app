@@ -12,6 +12,17 @@ struct SyncWeb3OutputTask: WalletTask {
     
     func run(in session: SignedInSession) async throws {
         let store = session.web3Store
+        guard let wallet = try await store.wallets.wallet(id: walletID) else {
+            // The wallet may be deleted before this task runs
+            return
+        }
+        switch wallet.category.knownCase {
+        case .classic, .importedMnemonic, .importedPrivateKey:
+            break
+        case .watchAddress, .none:
+            assertionFailure("Check wallet category before submitting this task")
+            return
+        }
         let chainID = assetID == AssetID.btc ? ChainID.bitcoin : ChainID.pearl
         guard let address = try await store.addresses.address(walletID: walletID, chainID: chainID) else {
             return

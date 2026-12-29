@@ -120,14 +120,12 @@ final class Web3TokenViewController: TokenViewController<Web3TokenItem, Web3Tran
                     chainID: ChainID.tron,
                 ) != nil
                 if hasTronAddress && token.isTronTransferSupported {
-                    cell.actionView.actions = [.receive, .send]
                     cell.showActionView()
                     cell.actionView.delegate = self
                 } else {
                     cell.hideActionView()
                 }
             } else {
-                cell.actionView.actions = [.receive, .send, .trade]
                 cell.showActionView()
                 cell.actionView.delegate = self
             }
@@ -282,7 +280,9 @@ extension Web3TokenViewController: TokenActionView.Delegate {
                 self?.send()
             }
         case .trade:
-            guard Web3Chain.isWeb3SwapSupported(chainID: token.chainID) else {
+            guard token.isTronTransferSupported,
+                  token.chainID != ChainID.tron || Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.tron) != nil
+            else {
                 return
             }
             UserOperationAnalytics.tradeSource = .assetDetail

@@ -105,14 +105,10 @@ extension CommonWalletOverviewActionHandler: WalletOverviewCell.Delegate {
         case .receive:
             receive()
         case .trade:
-            let swapChainIDs = Set(supportedChainIDs.filter(Web3Chain.isWeb3SwapSupported(chainID:)))
-            guard !swapChainIDs.isEmpty else {
-                return
-            }
             UserOperationAnalytics.tradeSource = .walletHome
             let trade = TradeViewController(
                 wallet: .common(wallet),
-                supportedChainIDs: swapChainIDs,
+                supportedChainIDs: supportedChainIDs,
                 trading: nil,
                 sendAssetID: nil,
                 receiveAssetID: nil,

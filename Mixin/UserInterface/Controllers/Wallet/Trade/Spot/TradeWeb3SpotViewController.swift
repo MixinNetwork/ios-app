@@ -4,10 +4,6 @@ import MixinServices
 
 final class TradeWeb3SpotViewController: TradeSpotViewController {
     
-    private enum TradeError: Error {
-        case unsupportedChain
-    }
-    
     private let wallet: Web3Wallet
     private let supportedChainIDs: Set<String>
     private let slippage: Decimal = 0.01
@@ -30,9 +26,8 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
         focusOnInput: Bool,
     ) {
         self.wallet = wallet
-        let candidateChainIDs = supportedChainIDs
+        self.supportedChainIDs = supportedChainIDs
             ?? Web3AddressDAO.shared.chainIDs(walletID: wallet.walletID)
-        self.supportedChainIDs = Set(candidateChainIDs.filter(Web3Chain.isWeb3SwapSupported(chainID:)))
         super.init(
             mode: mode,
             wallet: .common(wallet),
@@ -121,6 +116,7 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
     override func balancedSwapToken(assetID: String) -> BalancedSwapToken? {
         if let item = Web3TokenDAO.shared.token(walletID: walletID, assetID: assetID),
            supportedChainIDs.contains(item.chainID), // This could be redundant, no token with unsupported chain should exists in db
+           item.isTronTransferSupported,
            let token = BalancedSwapToken(tokenItem: item)
         {
             return token
@@ -141,6 +137,25 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
         return swappableTokens.reduce(into: OrderedDictionary()) { result, token in
             guard let chainID = token.chain.chainID, supportedChainIDs.contains(chainID) else {
                 return
+            }
+            if chainID == ChainID.tron {
+                if let item = availableTokens[token.assetID] {
+                    switch TronTokenType.resolve(
+                        assetID: item.assetID,
+                        chainID: item.chainID,
+                        assetKey: item.assetKey,
+                    ) {
+                    case .nativeTRX, .trc20:
+                        break
+                    case .trc10, .none:
+                        return
+                    }
+                } else if token.assetID != AssetID.trx,
+                          !token.address.isEmpty,
+                          !TronAddress.isValid(token.address)
+                {
+                    return
+                }
             }
             let marketPrice: Decimal? = if let value = prices[token.assetID] {
                 Decimal(string: value, locale: .enUSPOSIX)
@@ -205,6 +220,7 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
             let quote,
             let sendToken = Web3TokenDAO.shared.token(walletID: walletID, assetID: quote.sendToken.assetID),
             supportedChainIDs.contains(sendToken.chainID),
+            sendToken.isTronTransferSupported,
             let sendChain = Web3Chain.chain(chainID: sendToken.chainID),
             let sendingAddress = Web3AddressDAO.shared.address(walletID: walletID, chainID: sendToken.chainID),
             let receiveToken,
@@ -279,6 +295,7 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
             let sendAssetID = sendToken?.assetID,
             let sendToken = Web3TokenDAO.shared.token(walletID: walletID, assetID: sendAssetID),
             supportedChainIDs.contains(sendToken.chainID),
+            sendToken.isTronTransferSupported,
             let sendChain: Web3Chain = .chain(chainID: sendToken.chainID),
             let sendAmount = pricingModel.sendAmount,
             let sendTokenAddress = Web3AddressDAO.shared.address(walletID: walletID, chainID: sendToken.chainID),
@@ -353,32 +370,41 @@ final class TradeWeb3SpotViewController: TradeSpotViewController {
                 displayReceiver = UserItem.createUser(from: response)
             }
             
-            let operation = switch payment.chain.specification {
+            let operation: Web3TransferOperation
+            switch payment.chain.specification {
             case .bitcoin:
-                try BitcoinTransferToAddressOperation(
+                operation = try BitcoinTransferToAddressOperation(
                     payment: payment,
                     decimalAmount: sendAmount
                 )
             case .pearl:
-                try PearlTransferToAddressOperation(
+                operation = try PearlTransferToAddressOperation(
                     payment: payment,
                     decimalAmount: sendAmount
                 )
             case .evm(let id):
-                try EVMTransferToAddressOperation(
+                operation = try EVMTransferToAddressOperation(
                     evmChainID: id,
                     payment: payment,
                     decimalAmount: sendAmount,
                     feePolicy: .prefersGaslessTrade,
                 )
             case .solana:
-                try SolanaTransferToAddressOperation(
+                operation = try SolanaTransferToAddressOperation(
                     payment: payment,
                     decimalAmount: sendAmount,
                     feePolicy: .prefersGaslessTrade,
                 )
             case .tron:
-                throw TradeError.unsupportedChain
+                let feeToken = try await TronTransferToAddressOperation.resolveFeeToken(
+                    walletID: walletID,
+                    paymentToken: payment.token,
+                )
+                operation = try TronTransferToAddressOperation(
+                    payment: payment,
+                    decimalAmount: sendAmount,
+                    feeToken: feeToken,
+                )
             }
             
             let fee = try await operation.reloadFee().selected

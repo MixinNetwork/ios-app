@@ -192,14 +192,6 @@ extension Web3Chain {
         }
     }
     
-    var supportsWeb3Swap: Bool {
-        kind != .tron
-    }
-    
-    static func isWeb3SwapSupported(chainID: String) -> Bool {
-        chain(chainID: chainID)?.supportsWeb3Swap ?? false
-    }
-    
     func feeToken(walletID: String) throws -> Web3TokenItem? {
         Web3TokenDAO.shared.token(walletID: walletID, assetID: feeTokenAssetID)
     }

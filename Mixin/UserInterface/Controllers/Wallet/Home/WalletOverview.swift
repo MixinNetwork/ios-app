@@ -74,7 +74,6 @@ extension WalletOverview {
     enum Action {
         case importSecret(ImportSecretAction)
         case general
-        case generalWithoutTrade
     }
     
     enum ImportSecretAction {

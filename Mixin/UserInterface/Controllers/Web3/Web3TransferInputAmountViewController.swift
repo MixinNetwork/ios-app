@@ -197,15 +197,6 @@ final class Web3TransferInputAmountViewController: FeeRequiredInputAmountViewCon
         guard let feeToken = fee?.selected.token else {
             return
         }
-        guard Web3Chain.isWeb3SwapSupported(chainID: feeToken.chainID) else {
-            let deposit = DepositViewController(
-                wallet: payment.wallet,
-                token: feeToken,
-                switchingBetweenNetworks: false,
-            )
-            navigationController?.pushViewController(deposit, animated: true)
-            return
-        }
         let selector = AddTokenMethodSelectorViewController(token: feeToken)
         selector.delegate = self
         present(selector, animated: true)
@@ -382,9 +373,6 @@ extension Web3TransferInputAmountViewController: AddTokenMethodSelectorViewContr
         let next: UIViewController?
         switch method {
         case .trade:
-            guard Web3Chain.isWeb3SwapSupported(chainID: feeToken.chainID) else {
-                return
-            }
             UserOperationAnalytics.tradeSource = .transfer
             next = TradeViewController(
                 wallet: .common(payment.wallet),

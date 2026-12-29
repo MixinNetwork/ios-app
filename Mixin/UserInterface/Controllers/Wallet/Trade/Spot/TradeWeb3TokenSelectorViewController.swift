@@ -5,6 +5,10 @@ import MixinServices
 
 final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewController {
     
+    override var searchKeyword: String {
+        rawTrimmedKeyword
+    }
+    
     private let wallet: Web3Wallet
     private let supportedChainIDs: Set<String>
     
@@ -16,23 +20,22 @@ final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewControll
         defaultTokens: [BalancedSwapToken],
         stockTokens: [BalancedSwapToken],
     ) {
-        let swapSupportedChainIDs = Set(supportedChainIDs.filter(Web3Chain.isWeb3SwapSupported(chainID:)))
         let supportedDefaultTokens = defaultTokens.filter { token in
             if let chainID = token.chain.chainID {
-                swapSupportedChainIDs.contains(chainID)
+                supportedChainIDs.contains(chainID)
             } else {
                 false
             }
         }
         let supportedStockTokens = stockTokens.filter { token in
             if let chainID = token.chain.chainID {
-                swapSupportedChainIDs.contains(chainID)
+                supportedChainIDs.contains(chainID)
             } else {
                 false
             }
         }
         self.wallet = wallet
-        self.supportedChainIDs = swapSupportedChainIDs
+        self.supportedChainIDs = supportedChainIDs
         super.init(
             intent: intent,
             selectedAssetID: selectedAssetID,
@@ -62,7 +65,7 @@ final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewControll
                     includesZeroBalanceItems: true,
                     limit: nil
                 )
-                .filter { supportedChainIDs.contains($0.chainID) }
+                .filter { supportedChainIDs.contains($0.chainID) && $0.isTronTransferSupported }
                 .compactMap(BalancedSwapToken.init(tokenItem:))
             var tokensMap = tokens.reduce(into: [:]) { results, token in
                 results[token.assetID] = token
@@ -130,7 +133,7 @@ final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewControll
                     includesZeroBalanceItems: true,
                     limit: nil
                 )
-                .filter { supportedChainIDs.contains($0.chainID) }
+                .filter { supportedChainIDs.contains($0.chainID) && $0.isTronTransferSupported }
                 .compactMap(BalancedSwapToken.init(tokenItem:))
                 .sorted(using: comparator)
             let chainIDs = Set(localResults.compactMap(\.chain.chainID))
@@ -140,7 +143,7 @@ final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewControll
                 return
             }
             DispatchQueue.main.async {
-                guard let self, self.trimmedKeyword == keyword else {
+                guard let self, self.searchKeyword == keyword else {
                     return
                 }
                 let groupBeforeSearch = self.selectedGroup
@@ -209,6 +212,13 @@ final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewControll
                 guard let chainID = token.chain.chainID, supportedChainIDs.contains(chainID) else {
                     return
                 }
+                if chainID == ChainID.tron,
+                   token.assetID != AssetID.trx,
+                   !token.address.isEmpty,
+                   !TronAddress.isValid(token.address)
+                {
+                    return
+                }
                 let assetID = token.assetID
                 let localResult = localResultsMap[assetID]
                 let balance = localResult?.decimalBalance ?? {
@@ -238,7 +248,7 @@ final class TradeWeb3TokenSelectorViewController: TradeTokenSelectorViewControll
             mixedSearchResults = (sortedAllItems, groups)
         }
         DispatchQueue.main.async {
-            guard self.trimmedKeyword == keyword else {
+            guard self.searchKeyword == keyword else {
                 return
             }
             if let mixedSearchResults {

@@ -94,25 +94,14 @@ final class WalletOverviewCell: UICollectionViewCell {
             case .importMnemonics:
                 button.addTarget(self, action: #selector(importMnemonicPhrases(_:)), for: .touchUpInside)
             }
-        case .general, .generalWithoutTrade:
+        case .general:
             importSecretButton?.removeFromSuperview()
-            let actions: [TokenAction] = switch action {
-            case .general:
-                [.buy, .receive, .send, .trade]
-            case .generalWithoutTrade:
-                [.buy, .receive, .send]
-            default:
-                []
-            }
             let actionView: TokenActionView
             if let view = tokenActionView, view.superview != nil {
                 actionView = view
-                if actionView.actions != actions {
-                    actionView.actions = actions
-                }
             } else {
                 actionView = TokenActionView()
-                actionView.actions = actions
+                actionView.actions = [.buy, .receive, .send, .trade]
                 actionView.delegate = self
                 actionStackView.insertArrangedSubview(actionView, at: 0)
                 actionView.snp.makeConstraints { make in
@@ -122,10 +111,10 @@ final class WalletOverviewCell: UICollectionViewCell {
             }
             actionView.badgeActions = {
                 var badges: Set<TokenAction> = []
-                if actions.contains(.buy), !BadgeManager.shared.hasViewed(identifier: .buy) {
+                if !BadgeManager.shared.hasViewed(identifier: .buy) {
                     badges.insert(.buy)
                 }
-                if actions.contains(.trade), !BadgeManager.shared.hasViewed(identifier: .trade) {
+                if !BadgeManager.shared.hasViewed(identifier: .trade) {
                     badges.insert(.trade)
                 }
                 return badges

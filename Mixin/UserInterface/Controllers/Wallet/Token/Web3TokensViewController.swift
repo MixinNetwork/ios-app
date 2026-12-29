@@ -131,18 +131,13 @@ final class Web3TokensViewController: TokensViewController {
             let walletID = wallet.walletID
             let addresses = Web3AddressDAO.shared.addresses(walletID: walletID)
             let chainIDs = Set(addresses.map(\.chainID))
-            let generalAction: WalletOverview.Action = if chainIDs.contains(where: Web3Chain.isWeb3SwapSupported(chainID:)) {
-                .general
-            } else {
-                .generalWithoutTrade
-            }
             let importedSecret: CommonWalletImportedSecret?
             let action: WalletOverview.Action?
             let watchingAddresses: WatchingAddresses?
             switch wallet.category.knownCase {
             case .classic:
                 importedSecret = nil
-                action = generalAction
+                action = .general
                 watchingAddresses = nil
             case .importedMnemonic:
                 if let mnemonics = AppGroupKeychain.importedMnemonics(walletID: walletID) {
@@ -150,7 +145,7 @@ final class Web3TokensViewController: TokensViewController {
                 } else {
                     importedSecret = nil
                 }
-                action = importedSecret == nil ? .importSecret(.importMnemonics) : generalAction
+                action = importedSecret == nil ? .importSecret(.importMnemonics) : .general
                 watchingAddresses = nil
             case .importedPrivateKey:
                 if let privateKey = AppGroupKeychain.importedPrivateKey(walletID: walletID) {
@@ -172,7 +167,7 @@ final class Web3TokensViewController: TokensViewController {
                 } else {
                     importedSecret = nil
                 }
-                action = importedSecret == nil ? .importSecret(.importPrivateKey) : generalAction
+                action = importedSecret == nil ? .importSecret(.importPrivateKey) : .general
                 watchingAddresses = nil
             case .watchAddress, .none:
                 importedSecret = nil

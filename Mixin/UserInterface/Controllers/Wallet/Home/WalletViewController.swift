@@ -468,7 +468,7 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
                     ) as! WalletOverviewFooterView
                     footer.action = action
                     return footer
-                case .general, .generalWithoutTrade, .none:
+                case .general, .none:
                     return nil
                 }
             case .banners:

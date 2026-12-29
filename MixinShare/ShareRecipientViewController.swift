@@ -18,6 +18,7 @@ final class ShareRecipientViewController: UIViewController {
     @IBOutlet weak var searchTextField: UITextField!
     @IBOutlet weak var cancelButton: UIButton!
     @IBOutlet weak var loadingView: UIView!
+    @IBOutlet weak var sendingLabel: UILabel!
     @IBOutlet weak var searchView: UIView!
 
     private let headerReuseID = "header"
@@ -38,6 +39,7 @@ final class ShareRecipientViewController: UIViewController {
     
     override func viewDidLoad() {
         super.viewDidLoad()
+        sendingLabel.text = R.string.localizable.sending()
         SDImageCodersManager.shared.addCoder(SDImageLottieCoder.shared)
         NotificationCenter.default.addObserver(
             self,

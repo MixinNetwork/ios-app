@@ -1,6 +1,7 @@
 
 "action_cancel" = "Cancelar";
 "done" = "Hecho";
+"sending" = "Enviando";
 
 "chat_forward_chats" = "CHATS";
 "chat_forward_contacts" = "CONTACTOS";

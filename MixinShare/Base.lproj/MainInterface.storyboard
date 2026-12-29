@@ -122,13 +122,24 @@
                                     <rect key="frame" x="0.0" y="0.0" width="414" height="896"/>
                                     <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                                     <subviews>
-                                        <activityIndicatorView opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" hidesWhenStopped="YES" animating="YES" style="large" translatesAutoresizingMaskIntoConstraints="NO" id="a62-GQ-p1U">
-                                            <rect key="frame" x="188.5" y="409.5" width="37" height="37"/>
-                                        </activityIndicatorView>
+                                        <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" alignment="center" spacing="20" translatesAutoresizingMaskIntoConstraints="NO" id="dPI-Pa-52W">
+                                            <rect key="frame" x="176" y="409.5" width="62.5" height="77.5"/>
+                                            <subviews>
+                                                <activityIndicatorView opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" hidesWhenStopped="YES" animating="YES" style="large" translatesAutoresizingMaskIntoConstraints="NO" id="a62-GQ-p1U">
+                                                    <rect key="frame" x="12.5" y="0.0" width="37" height="37"/>
+                                                </activityIndicatorView>
+                                                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Sending" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontForContentSizeCategory="YES" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="zgt-Eo-rKa">
+                                                    <rect key="frame" x="0.0" y="57" width="62.5" height="20.5"/>
+                                                    <fontDescription key="fontDescription" style="UICTFontTextStyleBody"/>
+                                                    <color key="textColor" name="text"/>
+                                                    <nil key="highlightedColor"/>
+                                                </label>
+                                            </subviews>
+                                        </stackView>
                                     </subviews>
                                     <constraints>
-                                        <constraint firstItem="a62-GQ-p1U" firstAttribute="centerX" secondItem="KBY-dG-OwJ" secondAttribute="centerX" id="OvG-of-l5c"/>
-                                        <constraint firstItem="a62-GQ-p1U" firstAttribute="centerY" secondItem="KBY-dG-OwJ" secondAttribute="centerY" id="SBo-Qg-o45"/>
+                                        <constraint firstItem="dPI-Pa-52W" firstAttribute="centerX" secondItem="KBY-dG-OwJ" secondAttribute="centerX" id="BAv-cJ-DY6"/>
+                                        <constraint firstItem="dPI-Pa-52W" firstAttribute="centerY" secondItem="KBY-dG-OwJ" secondAttribute="centerY" id="lUr-uy-SKj"/>
                                     </constraints>
                                 </view>
                                 <blurEffect style="regular"/>
@@ -155,6 +166,7 @@
                         <outlet property="loadingView" destination="HA7-xa-bEL" id="cki-xu-Fav"/>
                         <outlet property="searchTextField" destination="BaI-l9-VZZ" id="ZBD-VD-WCN"/>
                         <outlet property="searchView" destination="Rq4-GG-Kfb" id="rhp-ts-SBr"/>
+                        <outlet property="sendingLabel" destination="zgt-Eo-rKa" id="Rcr-bs-AjF"/>
                         <outlet property="tableView" destination="ZfZ-Lr-drD" id="koT-pc-8kq"/>
                     </connections>
                 </viewController>

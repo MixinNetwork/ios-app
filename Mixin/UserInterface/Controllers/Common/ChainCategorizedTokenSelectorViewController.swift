@@ -22,6 +22,10 @@ class ChainCategorizedTokenSelectorViewController<SelectableToken: Token>: Token
     var searchResults: [SelectableToken]?
     var searchResultGroups: OrderedSet<Group>?
     
+    var searchKeyword: String {
+        trimmedKeyword
+    }
+    
     private let maxNumberOfRecents = 6
     private let recentGroupHorizontalMargin: CGFloat = 20
     private let searchDebounceInterval: TimeInterval
@@ -62,7 +66,7 @@ class ChainCategorizedTokenSelectorViewController<SelectableToken: Token>: Token
                 guard let self else {
                     return
                 }
-                let keyword = self.trimmedKeyword
+                let keyword = self.searchKeyword
                 if !keyword.isEmpty && keyword != self.searchResultsKeyword {
                     self.search(keyword: keyword)
                 } else {
@@ -126,7 +130,7 @@ class ChainCategorizedTokenSelectorViewController<SelectableToken: Token>: Token
     }
     
     @objc func prepareForSearch(_ textField: UITextField) {
-        let keyword = self.trimmedKeyword
+        let keyword = self.searchKeyword
         if keyword.isEmpty {
             searchResultsKeyword = nil
             searchResults = nil

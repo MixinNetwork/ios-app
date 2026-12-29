@@ -7,6 +7,10 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
     
     var onSelected: ((Web3TokenItem) -> Void)?
     
+    override var searchKeyword: String {
+        rawTrimmedKeyword
+    }
+    
     private let wallet: Web3Wallet
     private let intent: TokenSelectorIntent
     private let displayZeroBalanceItems: Bool
@@ -100,7 +104,6 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
     
     override func search(keyword: String) {
         let walletID = wallet.walletID
-        let rawKeyword = rawTrimmedKeyword
         let op = BlockOperation()
         op.addExecutionBlock { [unowned op, weak self, intent, displayZeroBalanceItems] in
             guard !op.isCancelled else {
@@ -114,7 +117,7 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
             let localResults = Web3TokenDAO.shared
                 .search(
                     walletID: walletID,
-                    keyword: rawKeyword,
+                    keyword: keyword,
                     includesZeroBalanceItems: displayZeroBalanceItems,
                     limit: nil
                 )
@@ -129,7 +132,7 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
                 return
             }
             DispatchQueue.main.async {
-                guard let self, self.trimmedKeyword == keyword else {
+                guard let self, self.searchKeyword == keyword else {
                     return
                 }
                 self.searchResultsKeyword = keyword
@@ -157,7 +160,7 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
                     return
                 }
                 self.searchRequest = AssetAPI.search(
-                    keyword: rawKeyword,
+                    keyword: keyword,
                     queue: self.queue
                 ) { [weak self] result in
                     switch result {
@@ -305,7 +308,7 @@ final class Web3TokenSelectorViewController: ChainCategorizedTokenSelectorViewCo
             mixedSearchResults = (sortedAllItems, groups)
         }
         DispatchQueue.main.async {
-            guard self.trimmedKeyword == keyword else {
+            guard self.searchKeyword == keyword else {
                 return
             }
             if let mixedSearchResults {

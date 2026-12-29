@@ -77,7 +77,7 @@ actor MessageStatusSynchronizer {
     }
     
     @discardableResult
-    func applyReceipt(_ data: BlazeMessageData) async throws(StorageError) -> Int64 {
+    func applyReceipt(_ data: BlazeMessageData) async throws(StorageError) -> Int64? {
         let didUpdateStatus = try await userStore.messages.updateStatus(
             id: data.messageID,
             status: data.status,
@@ -90,7 +90,7 @@ actor MessageStatusSynchronizer {
             let scheduler = expiredMessageSchedulerBox.withLock { $0.scheduler }
             await scheduler?.scheduleCheck()
         }
-        return data.updatedAt.toUTCDate().nanosecond()
+        return Date(rfc3339: data.updatedAt)?.nanosecond()
     }
     
     private func refreshStatusPages(retryTransientErrors: Bool) async {
@@ -104,7 +104,7 @@ actor MessageStatusSynchronizer {
                 for data in statuses {
                     try Task.checkCancellation()
                     let offset = try await applyReceipt(data)
-                    if offset > (lastOffset ?? statusOffset) {
+                    if let offset, offset > (lastOffset ?? statusOffset) {
                         userDefaults.crypto[.statusOffset] = offset
                         lastOffset = offset
                     }

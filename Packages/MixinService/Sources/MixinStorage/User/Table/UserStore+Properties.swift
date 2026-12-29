@@ -165,7 +165,7 @@ extension UserStore {
         }
         
         private static func property(_ value: some LosslessStringConvertible, forKey key: String) -> Property {
-            Property(key: key, value: value.description, updatedAt: DateFormatter.iso8601Full.string(from: Date()))
+            Property(key: key, value: value.description, updatedAt: Date().rfc3339String())
         }
         
         private static func delete(key: String, in db: Database) throws {

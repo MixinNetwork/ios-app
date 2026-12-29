@@ -275,7 +275,7 @@ extension UserStore {
         }
         
         package func restoreMobileSessions(_ sessions: [String: String]) async throws(Executor.DatabaseFailure) {
-            let createdAt = DateFormatter.iso8601Full.string(from: Date())
+            let createdAt = Date().rfc3339String()
             try await database.write { db in
                 for (userID, sessionID) in sessions {
                     try db.execute(

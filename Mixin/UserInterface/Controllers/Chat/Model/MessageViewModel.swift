@@ -88,7 +88,7 @@ class MessageViewModel: CustomDebugStringConvertible {
         self.fonts = fonts
         self.isEncrypted = message.category.hasPrefix("SIGNAL_") || message.category.hasPrefix("ENCRYPTED_")
         self.isPinned = message.isPinned ?? false
-        self.time = message.createdAt.toUTCDate().timeHoursAndMinutes()
+        self.time = Date(rfc3339: message.createdAt)?.timeHoursAndMinutes() ?? ""
         thumbnail = UIImage(thumbnailString: message.thumbImage)
     }
     

@@ -582,7 +582,7 @@ actor SendPipeline {
                 sharedUserID: sharedUserID,
                 quoteMessageID: quoteMessageID,
                 quoteContent: nil,
-                createdAt: request.createdAt ?? DateFormatter.iso8601Full.string(from: Date()),
+                createdAt: request.createdAt ?? Date().rfc3339String(),
                 albumID: nil,
                 caption: caption,
             )
@@ -672,7 +672,7 @@ actor SendPipeline {
                 throw MessagingEngineError.invalidConversation(conversationID)
             }
             let noticeMessageID = UUID().uuidString.lowercased()
-            let createdAt = DateFormatter.iso8601Full.string(from: Date())
+            let createdAt = Date().rfc3339String()
             let notices = try await PinMessageNotices(
                 messageIDs: messageIDs,
                 firstNoticeID: noticeMessageID,

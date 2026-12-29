@@ -90,11 +90,8 @@ final class ConversationMessageComposer {
         let expireIn = self.expireIn
         let createdAt: Date = {
             var date = Date()
-            if let quote = quote {
-                let quoteDate = quote.createdAt.toUTCDate()
-                if quoteDate > date {
-                    date = quoteDate.addingTimeInterval(0.001)
-                }
+            if let quote, let quoteDate = Date(rfc3339: quote.createdAt), quoteDate > date {
+                date = quoteDate.addingTimeInterval(0.001)
             }
             return date
         }()
@@ -104,7 +101,7 @@ final class ConversationMessageComposer {
             userID: client.userID,
             category: type.rawValue,
             content: nil,
-            createdAt: createdAt.toUTCString(),
+            createdAt: createdAt.rfc3339String(),
         )
         message.quoteMessageID = quote?.messageId
         if type == .signalText || type == .signalPost, let text = value as? String {
@@ -208,7 +205,7 @@ final class ConversationMessageComposer {
                     userID: client.userID,
                     category: MessageCategory.signalContact.rawValue,
                     content: nil,
-                    createdAt: Date().toUTCString(),
+                    createdAt: Date().rfc3339String(),
                 )
                 message.sharedUserID = id
                 message.quoteMessageID = index == 0 ? quoteID : nil
@@ -227,7 +224,7 @@ final class ConversationMessageComposer {
                 userID: client.userID,
                 category: MessageCategory.signalLocation.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             message.content = content
             message.quoteMessageID = quoteID
@@ -247,7 +244,7 @@ final class ConversationMessageComposer {
                 userID: client.userID,
                 category: MessageCategory.signalImage.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             message.mediaStatus = MediaStatus.pending.rawValue
             message.mediaURL = image.fullsizedUrl.absoluteString
@@ -273,7 +270,7 @@ final class ConversationMessageComposer {
                 userID: client.userID,
                 category: MessageCategory.signalImage.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             try? FileManager.default.createDirectory(at: client.attachments.directoryURL(for: .photos), withIntermediateDirectories: true)
             guard let url = client.attachments.fileURL(for: .photos, filename: message.messageID + ExtensionName.jpeg.withDot) else {
@@ -306,7 +303,7 @@ final class ConversationMessageComposer {
                 userID: client.userID,
                 category: MessageCategory.signalVideo.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             try? FileManager.default.createDirectory(at: client.attachments.directoryURL(for: .videos), withIntermediateDirectories: true)
             guard let url = client.attachments.fileURL(for: .videos, filename: message.messageID + "." + source.pathExtension) else {
@@ -358,7 +355,7 @@ final class ConversationMessageComposer {
                 userID: client.userID,
                 category: MessageCategory.signalImage.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             let filename = message.messageID + ".gif"
             try? FileManager.default.createDirectory(at: client.attachments.directoryURL(for: .photos), withIntermediateDirectories: true)

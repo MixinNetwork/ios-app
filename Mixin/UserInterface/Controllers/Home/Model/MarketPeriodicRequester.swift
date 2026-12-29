@@ -111,7 +111,7 @@ final class MarketPeriodicRequester {
                 let records = try markets.map {
                     try UserStore.MarketRecord(record: $0, coinID: $0.coinID, assetIDs: $0.assetIDs ?? [])
                 }
-                try await session.client.saveMarkets(records, list: list, createdAt: Date().toUTCString())
+                try await session.client.saveMarkets(records, list: list, createdAt: Date().rfc3339String())
                 NotificationCenter.default.post(
                     name: MarketDAO.didUpdateNotification,
                     object: self,

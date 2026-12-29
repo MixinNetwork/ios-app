@@ -76,10 +76,6 @@ public extension String {
         return String(suffix(from: index(suffixIndex, offsetBy: 1)))
     }
     
-    func toUTCDate() -> Date {
-        DateFormatter.iso8601Full.date(from: self) ?? Date()
-    }
-    
     subscript(i: Int) -> String {
         guard i < count else {
             return ""

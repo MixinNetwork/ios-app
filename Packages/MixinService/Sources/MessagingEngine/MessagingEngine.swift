@@ -452,7 +452,7 @@ public actor MessagingEngine {
             throw .invalidMessage("Unsupported call history category: \(draft.category.rawValue)")
         }
         let createdAt = draft.createdAt.flatMap { $0.isEmpty ? nil : $0 }
-            ?? DateFormatter.iso8601Full.string(from: Date())
+            ?? Date().rfc3339String()
         let message = Message(
             messageID: draft.messageID,
             conversationID: draft.conversationID,

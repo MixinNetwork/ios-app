@@ -243,7 +243,7 @@ final class AtomicInvoicePaymentOperation: InvoicePaymentOperation {
                 result[response.requestID] = response
             }
         
-        let now = Date().toUTCString()
+        let now = Date().rfc3339String()
         let signedTransactions: [SignedTransaction] = try verifyTransactions.enumerated().map { (index, transaction) in
             let entry = transaction.entry
             let token = transaction.token

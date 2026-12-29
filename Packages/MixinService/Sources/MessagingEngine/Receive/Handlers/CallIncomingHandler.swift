@@ -64,7 +64,7 @@ struct CallIncomingHandler: IncomingCategoryHandler {
         case .notificationService:
             if category == .webRTCAudioCancel, !data.quoteMessageID.isEmpty {
                 let createdAt = data.createdAt.isEmpty
-                    ? DateFormatter.iso8601Full.string(from: Date())
+                    ? Date().rfc3339String()
                     : data.createdAt
                 let message = Message(
                     messageID: data.quoteMessageID,

@@ -225,7 +225,7 @@ extension UserStore {
         }
         
         public func unreadMessageCountWithoutMuted(now: Date) async throws(Executor.DatabaseFailure) -> Int {
-            let timestamp = DateFormatter.iso8601Full.string(from: now)
+            let timestamp = now.rfc3339String()
             return try await database.read { db in
                 try Int.fetchOne(
                     db,

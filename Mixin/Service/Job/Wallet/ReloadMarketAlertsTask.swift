@@ -24,7 +24,7 @@ struct ReloadMarketAlertsTask: WalletTask {
                 try UserStore.MarketRecord(record: $0, coinID: $0.coinID, assetIDs: $0.assetIDs ?? [])
             }
             try Task.checkCancellation()
-            try await client.saveMarkets(records, list: .other, createdAt: Date().toUTCString())
+            try await client.saveMarkets(records, list: .other, createdAt: Date().rfc3339String())
         }
         try Task.checkCancellation()
         try await client.write { db in

@@ -394,7 +394,7 @@ final class Web3Worker {
         let issuedAt: Date?
         if let iat = input["issuedAt"] as? String {
             guard 
-                let iatDate = DateFormatter.iso8601Full.date(from: iat),
+                let iatDate = Date(rfc3339: iat),
                 abs(iatDate.timeIntervalSinceNow) < siwsIssuedAtThreshold
             else {
                 send(error: "Invalid issuedAt", to: request)
@@ -408,7 +408,7 @@ final class Web3Worker {
         let expirationTime: Date?
         if let exp = input["expirationTime"] as? String {
             guard
-                let expDate = DateFormatter.iso8601Full.date(from: exp),
+                let expDate = Date(rfc3339: exp),
                 expDate.timeIntervalSinceNow <= 0
             else {
                 send(error: "Invalid expirationTime", to: request)
@@ -424,7 +424,7 @@ final class Web3Worker {
             expirationTime = nil
         }
         if let notBefore = input["notBefore"] as? String {
-            guard let nbf = DateFormatter.iso8601Full.date(from: notBefore) else {
+            guard let nbf = Date(rfc3339: notBefore) else {
                 send(error: "Invalid notBefore", to: request)
                 return
             }

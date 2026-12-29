@@ -222,7 +222,7 @@ extension MembershipOrderViewController {
         default:
             order.amount
         }
-        let time = if let date = DateFormatter.iso8601Full.date(from: order.createdAt) {
+        let time = if let date = Date(rfc3339: order.createdAt) {
             DateFormatter.dateFull.string(from: date)
         } else {
             order.createdAt

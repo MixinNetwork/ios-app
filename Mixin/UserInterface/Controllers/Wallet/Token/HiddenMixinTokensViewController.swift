@@ -84,7 +84,7 @@ extension HiddenMixinTokensViewController: UITableViewDelegate {
                         kernelAssetID: token.kernelAssetID,
                         isHidden: false,
                         balance: token.balance,
-                        updatedAt: Date().toUTCString()
+                        updatedAt: Date().rfc3339String()
                     )
                     try await session.client.setTokenHidden(extra)
                 } catch {

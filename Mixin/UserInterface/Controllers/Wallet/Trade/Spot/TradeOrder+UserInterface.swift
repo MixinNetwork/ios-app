@@ -142,10 +142,10 @@ extension TradeOrder {
                 })
             }
             if let startDate {
-                isIncluded = isIncluded && order.createdAt.toUTCDate() >= startDate
+                isIncluded = isIncluded && Date(rfc3339: order.createdAt).map({ $0 >= startDate }) ?? false
             }
             if let endDate {
-                isIncluded = isIncluded && order.createdAt.toUTCDate() <= endDate
+                isIncluded = isIncluded && Date(rfc3339: order.createdAt).map({ $0 <= endDate }) ?? false
             }
             return isIncluded
         }

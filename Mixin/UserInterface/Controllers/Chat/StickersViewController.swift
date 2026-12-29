@@ -29,7 +29,7 @@ class StickersViewController: StickersCollectionViewController, ConversationInpu
             return
         }
         client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [self] in
-            let newUsedAt = Date().toUTCString()
+            let newUsedAt = Date().rfc3339String()
             try await client.stickers.markUsed(id: sticker.stickerID, at: newUsedAt)
             var newSticker = sticker
             newSticker.lastUseAt = newUsedAt

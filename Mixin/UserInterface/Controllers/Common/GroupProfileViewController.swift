@@ -505,7 +505,7 @@ extension GroupProfileViewController {
         if isMember {
             if conversation.isMuted {
                 let subtitle: String?
-                if let date = conversation.muteUntil?.toUTCDate() {
+                if let date = conversation.muteUntil.flatMap(Date.init(rfc3339:)) {
                     let rep = DateFormatter.log.string(from: date)
                     subtitle = R.string.localizable.mute_until(rep)
                 } else {

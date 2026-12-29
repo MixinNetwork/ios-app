@@ -254,12 +254,13 @@ actor ReceivePipeline {
                     }
                     
                     let isOffer = category == .webRTCAudioOffer
+                    let offerCreatedAt = Date(rfc3339: data.createdAt)
                     let isTimedOut = isOffer
-                        && abs(now.timeIntervalSince(data.createdAt.toUTCDate())) >= callTimeout
+                        && offerCreatedAt.map({ abs(now.timeIntervalSince($0)) >= callTimeout }) ?? true
                     
                     if isOffer && isTimedOut {
-                        let createdAt = data.createdAt.isEmpty
-                            ? DateFormatter.iso8601Full.string(from: now)
+                        let createdAt = offerCreatedAt == nil
+                            ? now.rfc3339String()
                             : data.createdAt
                         let missedCall = Message(
                             messageID: data.messageID,

@@ -451,7 +451,7 @@ struct URLRouter {
                 try await session.client.saveMarkets(
                     [record],
                     list: .other,
-                    createdAt: Date().toUTCString(),
+                    createdAt: Date().rfc3339String(),
                 )
                 market = try await session.client.userStore { store in
                     try await store.market(coinID: remote.coinID)

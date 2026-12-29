@@ -254,7 +254,7 @@ extension UserDatabaseExecutor {
     }
     
     func favoriteMarkets(coinIDs: [String]) async throws(DatabaseFailure) {
-        let now = Date().toUTCString()
+        let now = Date().rfc3339String()
         let favorites = coinIDs.map { coinID in
             Market.FavoriteStorage(
                 coinID: coinID,

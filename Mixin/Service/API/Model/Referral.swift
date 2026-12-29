@@ -41,7 +41,7 @@ extension Referral {
     }
     
     var availableRebatingCode: RebatingCode? {
-        guard let expiration = DateFormatter.iso8601Full.date(from: expiredAt),
+        guard let expiration = Date(rfc3339: expiredAt),
               expiration.timeIntervalSinceNow > 0,
               let code = codes.first(where: \.isDefault)
         else {

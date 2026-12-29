@@ -171,7 +171,10 @@ final class NotificationManager: NSObject {
             return
         }
         let isPendingMessage = source == BlazeMessage.Action.listPendingMessages.rawValue
-        guard !isPendingMessage || abs(message.createdAt.toUTCDate().timeIntervalSinceNow) < 60 else {
+        if isPendingMessage,
+           let createdAt = Date(rfc3339: message.createdAt),
+           abs(createdAt.timeIntervalSinceNow) >= 60
+        {
             return
         }
         guard message.status == MessageStatus.delivered.rawValue else {

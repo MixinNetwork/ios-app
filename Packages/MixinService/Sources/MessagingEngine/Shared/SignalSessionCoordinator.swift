@@ -382,7 +382,7 @@ actor SignalSessionCoordinator {
                     userID: recipientID,
                     sessionID: sessionID,
                     status: SenderKeyStatus.unknown.rawValue,
-                    createdAt: DateFormatter.iso8601Full.string(from: Date()),
+                    createdAt: Date().rfc3339String(),
                 )
                 return false
             }
@@ -422,7 +422,7 @@ actor SignalSessionCoordinator {
                     userID: recipientID,
                     sessionID: sessionID,
                     status: SenderKeyStatus.sent.rawValue,
-                    createdAt: DateFormatter.iso8601Full.string(from: Date()),
+                    createdAt: Date().rfc3339String(),
                 )
                 return true
             } catch WebSocketClient.RequestError.response(let apiError)

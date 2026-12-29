@@ -30,8 +30,10 @@ public enum UserDatabaseFunctions {
         return String(decoding: bytes, as: UTF8.self)
     }
     
-    static func unixTimeInMilliseconds(iso8601: String) -> String {
-        String(Int(iso8601.toUTCDate().timeIntervalSince1970 * 1000))
+    static func unixTimeInMilliseconds(rfc3339: String) -> String? {
+        Date(rfc3339: rfc3339).map { date in
+            String(date.nanosecond() / Int64(NSEC_PER_MSEC))
+        }
     }
     
     static func ftsContent(
@@ -85,7 +87,7 @@ public enum UserDatabaseFunctions {
     ) { values -> String? in
         switch values.first?.storage {
         case let .string(text):
-            return unixTimeInMilliseconds(iso8601: text)
+            return unixTimeInMilliseconds(rfc3339: text)
         default:
             return nil
         }

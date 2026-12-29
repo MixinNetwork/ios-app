@@ -617,7 +617,7 @@ extension UserProfileViewController {
             }
             menuStackView.insertArrangedSubview(favoriteAppMenuItemViewIfLoaded!, at: 0)
             
-            if let createdAt = user.createdAt?.toUTCDate() {
+            if let createdAt = user.createdAt.flatMap(Date.init(rfc3339:)) {
                 let rep = DateFormatter.dateSimple.string(from: createdAt)
                 footerLabel.text = R.string.localizable.joined_in(rep)
                 menuStackView.addArrangedSubview(footerLabel)
@@ -654,7 +654,7 @@ extension UserProfileViewController {
                 var group: [ProfileMenuItem]
                 if user.isMuted {
                     let subtitle: String?
-                    if let date = user.muteUntil?.toUTCDate() {
+                    if let date = user.muteUntil.flatMap(Date.init(rfc3339:)) {
                         let rep = DateFormatter.log.string(from: date)
                         subtitle = R.string.localizable.mute_until(rep)
                     } else {

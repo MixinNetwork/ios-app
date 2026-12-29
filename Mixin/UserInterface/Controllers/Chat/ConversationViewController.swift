@@ -1521,7 +1521,7 @@ final class ConversationViewController: UIViewController {
             self.lastMentionCandidate = keyword
             let conversationId = conversationId
             Task { [weak self, client] in
-                let since = Date().addingTimeInterval(-7 * TimeInterval.day).toUTCString()
+                let since = Date().addingTimeInterval(-7 * TimeInterval.day).rfc3339String()
                 guard let users = try? await client.users.fetchMentionCandidates(
                     conversationID: conversationId,
                     userID: client.userID,
@@ -3010,7 +3010,7 @@ extension ConversationViewController {
                 userID: client.userID,
                 category: MessageCategory.plainData.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             message.name = url.lastPathComponent
             message.mediaSize = FileManager.default.fileSize(targetUrl.path)

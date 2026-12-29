@@ -64,7 +64,7 @@ extension UserDatabaseExecutor {
     }
     
     func saveTrace(_ trace: Trace) async throws {
-        let cutoff = Date().addingTimeInterval(-6 * .hour).toUTCString()
+        let cutoff = Date().addingTimeInterval(-6 * .hour).rfc3339String()
         try await write { db in
             try db.execute(sql: "DELETE FROM traces WHERE created_at < ?", arguments: [cutoff])
             try trace.save(db)

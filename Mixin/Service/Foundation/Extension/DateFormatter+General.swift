@@ -1,4 +1,5 @@
 import Foundation
+import MixinFoundation
 
 extension DateFormatter {
     
@@ -44,6 +45,10 @@ extension DateFormatter {
         formatter.timeStyle = .short
         return formatter
     }()
+    
+    func string(fromRFC3339 string: String) -> String? {
+        Date(rfc3339: string).map(self.string(from:))
+    }
     
     // Returns nil if `from` `to` are both nil
     static func shortDatePeriod(from start: Date?, to end: Date?) -> String? {

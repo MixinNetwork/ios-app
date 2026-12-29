@@ -56,7 +56,7 @@ class MessageSearchResult: SearchResult {
             isVerified: isVerified,
             identityNumber: identityNumber
         )
-        let superscript = createdAt.toUTCDate().timeAgo()
+        let superscript = Date(rfc3339: createdAt)?.timeAgo() ?? ""
         super.init(
             iconUrl: avatarUrl,
             badgeImage: badgeImage,

@@ -88,8 +88,8 @@ final class AddressBookCell: UICollectionViewListCell {
         }
         networkLabel.text = network?.name ?? AddressBookNetwork.name(chainID: address.chainId, chain: nil)
         addressLabel.text = address.fullRepresentation
-        if let lastUsedAt = address.lastUsedAt {
-            dateLabel.text = R.string.localizable.last_used_at(DateFormatter.dateFull.string(from: lastUsedAt.toUTCDate()))
+        if let lastUsedAt = address.lastUsedAt, let date = DateFormatter.dateFull.string(fromRFC3339: lastUsedAt) {
+            dateLabel.text = R.string.localizable.last_used_at(date)
             dateLabel.isHidden = false
         } else {
             dateLabel.text = nil

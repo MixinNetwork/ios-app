@@ -6,7 +6,7 @@ extension Account {
     
     var isPhoneVerificationValid: Bool {
         if let verifiedAt = phoneVerifiedAt,
-           let date = DateFormatter.iso8601Full.date(from: verifiedAt)
+           let date = Date(rfc3339: verifiedAt)
         {
             -date.timeIntervalSinceNow <= 60 * .day
         } else {

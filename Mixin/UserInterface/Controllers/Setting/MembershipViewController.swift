@@ -179,8 +179,8 @@ extension MembershipViewController: UITableViewDataSource {
                 let order = orders[indexPath.row - 1]
                 cell.load(order: order)
                 let index = indexPath.row - 1
-                let date = DateFormatter.iso8601Full.date(from: order.createdAt)
-                let previousDate = index > 0 ? DateFormatter.iso8601Full.date(from: orders[index - 1].createdAt) : nil
+                let date = Date(rfc3339: order.createdAt)
+                let previousDate = index > 0 ? Date(rfc3339: orders[index - 1].createdAt) : nil
                 if let date, previousDate.map({ Calendar.current.isDate($0, inSameDayAs: date) }) != true {
                     cell.dateLabel.text = DateFormatter.dateSimple.string(from: date)
                     cell.dateLabel.isHidden = false

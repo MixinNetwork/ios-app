@@ -57,10 +57,10 @@ extension Web3Store.Orders {
             conditions.append("(pay_asset_id IN \(assetIDs)) OR (receive_asset_id IN \(assetIDs))")
         }
         
-        if let startDate = filter.startDate?.toUTCString() {
+        if let startDate = filter.startDate?.rfc3339String() {
             conditions.append("created_at >= \(startDate)")
         }
-        if let endDate = filter.endDate?.toUTCString() {
+        if let endDate = filter.endDate?.rfc3339String() {
             conditions.append("created_at <= \(endDate)")
         }
         

@@ -686,7 +686,7 @@ extension TradeOrdersViewController {
                 switch offset {
                 case .before:
                     for viewModel in viewModels.reversed() {
-                        let date = if let date = DateFormatter.iso8601Full.date(from: viewModel.createdAt) {
+                        let date = if let date = Date(rfc3339: viewModel.createdAt) {
                             DateFormatter.dateSimple.string(from: date)
                         } else {
                             viewModel.createdAt
@@ -708,7 +708,7 @@ extension TradeOrdersViewController {
                     }
                 case .after, .none:
                     for viewModel in viewModels {
-                        let date = if let date = DateFormatter.iso8601Full.date(from: viewModel.createdAt) {
+                        let date = if let date = Date(rfc3339: viewModel.createdAt) {
                             DateFormatter.dateSimple.string(from: date)
                         } else {
                             viewModel.createdAt

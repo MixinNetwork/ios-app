@@ -22,7 +22,7 @@ class PreviewWallpaperViewController: UIViewController {
                         category: MessageCategory.plainText.rawValue,
                         content: content,
                         status: MessageStatus.delivered.rawValue,
-                        createdAt: Date().toUTCString())
+                        createdAt: Date().rfc3339String())
         }
         let factory = MessageViewModelFactory(client: session.client, messageFonts: session.messageFonts)
         return factory.viewModels(with: messages, fits: UIScreen.main.bounds.width).viewModels

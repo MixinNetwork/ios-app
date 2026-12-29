@@ -101,7 +101,7 @@ extension PerpsStore {
             dataSource: PerpetualMarket.RequestCategory,
         ) async throws {
             let featuredCategory = Market.DatabaseCategory.featured.rawValue
-            let now = DateFormatter.iso8601Full.string(from: Date())
+            let now = Date().rfc3339String()
             try await database.write { db in
                 switch dataSource {
                 case .all:
@@ -167,7 +167,7 @@ extension PerpsStore {
         }
         
         func favorite(marketIDs: [String]) async throws {
-            let now = DateFormatter.iso8601Full.string(from: Date())
+            let now = Date().rfc3339String()
             let favorites = marketIDs.map { marketID in
                 PerpetualMarket.FavoriteStorage(
                     marketID: marketID,

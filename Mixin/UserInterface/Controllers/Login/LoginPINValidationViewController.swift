@@ -60,7 +60,7 @@ final class LoginPINValidationViewController: FullscreenPINValidationViewControl
                             path: "/logs?category=PIN_INCORRECT&limit=5",
                         )
                         let attempts = logs.compactMap {
-                            DateFormatter.iso8601Full.date(from: $0.createdAt)
+                            Date(rfc3339: $0.createdAt)
                         }.filter { -$0.timeIntervalSinceNow < 86400 }.count
                         if attempts >= 5 {
                             alert(R.string.localizable.error_pin_check_too_many_request())

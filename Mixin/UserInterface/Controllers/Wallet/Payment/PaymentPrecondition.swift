@@ -197,7 +197,7 @@ struct DuplicationPrecondition: PaymentPrecondition {
             return .passed([])
         }
         
-        let createdAt = Date().addingTimeInterval(-6 * .hour).toUTCString()
+        let createdAt = Date().addingTimeInterval(-6 * .hour).rfc3339String()
         let trace: Trace? = switch self.operation {
         case .transfer(let opponent):
             try await session.client.recentTrace(
@@ -222,14 +222,15 @@ struct DuplicationPrecondition: PaymentPrecondition {
             return .passed([])
         }
         
+        // The duplication warning must be shown even if the date is unreadable
         let traceCreatedAt: Date
         if let id = trace.snapshotId, !id.isEmpty {
-            traceCreatedAt = trace.createdAt.toUTCDate()
+            traceCreatedAt = Date(rfc3339: trace.createdAt) ?? Date()
         } else {
             do {
                 let response = try await session.client.http.transaction(id: trace.traceId)
                 try await session.client.updateTrace(id: trace.traceId, snapshotID: response.snapshotID)
-                traceCreatedAt = response.createdAt.toUTCDate()
+                traceCreatedAt = Date(rfc3339: response.createdAt) ?? Date()
             } catch HTTPClient.HTTPClientError.response(.notFound) {
                 return .passed([])
             } catch where MixinClientError.isLifecycleInterruption(error) {
@@ -323,7 +324,7 @@ struct InactiveAddressPrecondition: PaymentPrecondition {
     
     func check(session: SignedInSession) async throws -> PaymentPreconditionCheckingResult {
         let createdAt = try await session.client.latestPaymentDate(receiverID: address.fullRepresentation)
-        guard let date = createdAt?.toUTCDate() else {
+        guard let date = createdAt.flatMap(Date.init(rfc3339:)) else {
             return .passed([])
         }
         let isInactive = -date.timeIntervalSinceNow > TimeInterval(maxNumberOfDays) * .day

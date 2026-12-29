@@ -21,7 +21,7 @@ struct PerpetualMarketViewModel {
     let changeColor: MarketColor
     let userDisplayPriceFormatStyle: Decimal.FormatStyle.Currency
     let description: String?
-    let nextFundingAt: Date
+    let nextFundingAt: Date?
     let openInterest: String?
     
     init(market m: PerpetualMarket) {
@@ -56,7 +56,7 @@ struct PerpetualMarketViewModel {
         } else {
             self.description = nil
         }
-        self.nextFundingAt = m.nextFundingAt.toUTCDate()
+        self.nextFundingAt = Date(rfc3339: m.nextFundingAt)
         if let openInterest, let markPrice {
             let value = openInterest * markPrice
             if value == 0 {

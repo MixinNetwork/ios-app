@@ -202,7 +202,7 @@ final class SearchMarketResultsViewController: UIViewController {
                 let records = try remoteMarkets.map {
                     try UserStore.MarketRecord(record: $0, coinID: $0.coinID, assetIDs: $0.assetIDs ?? [])
                 }
-                try await session.client.saveMarkets(records, list: .other, createdAt: Date().toUTCString())
+                try await session.client.saveMarkets(records, list: .other, createdAt: Date().rfc3339String())
                 let combinedResults = try await session.client.markets(keyword: keyword, limit: nil)
                 guard !Task.isCancelled, self.lastKeyword == keyword else {
                     return

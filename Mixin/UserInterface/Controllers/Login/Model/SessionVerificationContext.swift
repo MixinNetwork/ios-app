@@ -30,7 +30,7 @@ final class SessionVerificationContext: Sendable {
                 throw InitError.generateRandomData
             }
             let message = {
-                let createdAt = DateFormatter.iso8601Full.string(from: Date())
+                let createdAt = Date().rfc3339String()
                 let random = thisRandom.hexEncodedString()
                 let publicKey = masterKey.publicKey.rawRepresentation.hexEncodedString()
                 return #"{"created_at":"\#(createdAt)","random":"\#(random)","master_public_hex":"\#(publicKey)"}"#

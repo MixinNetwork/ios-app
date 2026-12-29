@@ -269,7 +269,7 @@ final class TransferPaymentOperation {
         }
         session.client.logs.general.info(category: "Transfer", message: "Tx signed")
         
-        let now = Date().toUTCString()
+        let now = Date().rfc3339String()
         let changeOutput: Output?
         if let change = signedTx.change {
             let output = Output(change: change,

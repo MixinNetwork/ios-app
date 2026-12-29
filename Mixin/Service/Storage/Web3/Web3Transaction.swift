@@ -115,7 +115,7 @@ class Web3Transaction: Codable, Identifiable, @unchecked Sendable {
         }
     }
     
-    var transactionAtDate: Date? { DateFormatter.iso8601Full.date(from: transactionAt) }
+    var transactionAtDate: Date? { Date(rfc3339: transactionAt) }
     
     var allAssetIDs: Set<String> {
         let senderIDs = senders?.map(\.assetID) ?? []

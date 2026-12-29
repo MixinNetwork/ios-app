@@ -273,9 +273,10 @@ class ProfileViewController: ResizablePopupViewController {
                 let toastMessage: String
                 if interval == MuteInterval.none {
                     toastMessage = R.string.localizable.unmuted()
-                } else {
-                    let date = DateFormatter.dateSimple.string(from: response.muteUntil.toUTCDate())
+                } else if let date = DateFormatter.dateSimple.string(fromRFC3339: response.muteUntil) {
                     toastMessage = R.string.localizable.mute_until(date)
+                } else {
+                    toastMessage = R.string.localizable.muted()
                 }
                 hud.set(style: .notification, text: toastMessage)
             } catch {

@@ -137,7 +137,7 @@ struct SystemConversationIncomingHandler: IncomingCategoryHandler {
                     let fetchedSessions = try await conversationSynchronizer.fetchUserSessions(
                         userIDs: [participantID],
                     )
-                    let now = DateFormatter.iso8601Full.string(from: Date())
+                    let now = Date().rfc3339String()
                     let sessions = fetchedSessions.map { session in
                         ParticipantSession(
                             conversationID: data.conversationID,

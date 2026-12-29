@@ -169,7 +169,7 @@ class StaticMessagesViewController: UIViewController {
                       let self, let indexPath = self.indexPath(where: { $0.messageId == messageId }) else {
                     return
                 }
-                let date = DateFormatter.yyyymmdd.string(from: message.createdAt.toUTCDate())
+                let date = DateFormatter.yyyymmdd.string(fromRFC3339: message.createdAt) ?? ""
                 if let style = viewModel(at: indexPath)?.style {
                     viewModels[date]?[indexPath.row] = factory.viewModel(withMessage: message, style: style, fits: view.bounds.width)
                     tableView.reloadData()

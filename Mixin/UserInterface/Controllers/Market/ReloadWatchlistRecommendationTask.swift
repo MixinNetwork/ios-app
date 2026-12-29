@@ -47,7 +47,7 @@ struct ReloadWatchlistRecommendationTask: WalletTask {
             try await session.client.saveMarkets(
                 records,
                 list: .category(Market.DatabaseCategory.featured.rawValue),
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             await MainActor.run {
                 Self.lastReloadingDate[.crypto] = Date()

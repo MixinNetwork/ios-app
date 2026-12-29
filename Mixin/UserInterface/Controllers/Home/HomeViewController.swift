@@ -572,7 +572,7 @@ extension HomeViewController {
         let conversation = conversations[indexPath.row]
         let destinationIndex: Int
         if conversation.pinTime == nil {
-            let pinTime = Date().toUTCString()
+            let pinTime = Date().rfc3339String()
             conversation.pinTime = pinTime
             conversations.remove(at: indexPath.row)
             destinationIndex = 0

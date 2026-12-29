@@ -383,7 +383,7 @@ extension Web3Store {
             let property = MixinStorage.Property(
                 key: address,
                 value: transactionOffset,
-                updatedAt: DateFormatter.iso8601Full.string(from: Date()),
+                updatedAt: Date().rfc3339String(),
             )
             try property.save(db)
         }
@@ -406,7 +406,7 @@ extension Web3Store {
             let property = MixinStorage.Property(
                 key: orderOffsetKey(walletID: walletID),
                 value: orderOffset,
-                updatedAt: DateFormatter.iso8601Full.string(from: Date()),
+                updatedAt: Date().rfc3339String(),
             )
             try property.save(db)
         }

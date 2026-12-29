@@ -221,8 +221,7 @@ class SharedMediaDataSource<ItemType: SharedMediaItem, CategorizerType: SharedMe
             guard let item = await weakSelf.getItem(messageId) else {
                 return
             }
-            let date = item.createdAt.toUTCDate()
-            let title = DateFormatter.dateSimple.string(from: date)
+            let title = DateFormatter.dateSimple.string(fromRFC3339: item.createdAt) ?? ""
             DispatchQueue.main.async {
                 guard let weakSelf = self else {
                     return

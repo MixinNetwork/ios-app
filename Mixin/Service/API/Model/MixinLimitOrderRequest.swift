@@ -23,7 +23,7 @@ struct MixinLimitOrderRequest {
         self.amount = TokenAmountFormatter.string(from: amount)
         self.receiveAssetID = receiveAssetID
         self.expectedReceiveAmount = TokenAmountFormatter.string(from: expectedReceiveAmount)
-        self.expireAt = DateFormatter.iso8601Full.string(from: expireAt)
+        self.expireAt = expireAt.rfc3339String()
     }
     
 }

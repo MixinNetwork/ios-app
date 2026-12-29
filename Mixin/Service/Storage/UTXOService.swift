@@ -53,7 +53,7 @@ final class UTXOService: Sendable {
             kernelAssetID: kernelAssetID,
             isHidden: false,
             balance: TokenAmountFormatter.string(from: totalAmount),
-            updatedAt: DateFormatter.iso8601Full.string(from: Date()),
+            updatedAt: Date().rfc3339String(),
         )
         try UserStore.Tokens.insertOrUpdateBalance(extra: extra, db: db)
         db.afterNextTransaction { [self] _ in

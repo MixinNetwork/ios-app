@@ -103,8 +103,8 @@ struct WithdrawPaymentOperation {
         let spendKey = try await tip.spendPriv(pin: pin).hexEncodedString()
         session.client.logs.general.info(category: "Withdraw", message: "SpendKey ready")
         
-        let trace = Trace(traceId: traceID, assetId: withdrawalToken.assetID, amount: withdrawalAmountString, opponentId: nil, destination: address.destination, tag: address.tag, snapshotId: nil, createdAt: Date().toUTCString())
-        try await session.client.saveTrace(trace, removingBefore: Date().addingTimeInterval(-6 * .hour).toUTCString())
+        let trace = Trace(traceId: traceID, assetId: withdrawalToken.assetID, amount: withdrawalAmountString, opponentId: nil, destination: address.destination, tag: address.tag, snapshotId: nil, createdAt: Date().rfc3339String())
+        try await session.client.saveTrace(trace, removingBefore: Date().addingTimeInterval(-6 * .hour).rfc3339String())
         
         let feeOutputs: UTXOService.OutputCollection?
         if isFeeTokenDifferent {
@@ -210,7 +210,7 @@ struct WithdrawPaymentOperation {
             throw Error.signWithdrawal(error)
         }
         session.client.logs.general.info(category: "Withdraw", message: "Withdrawal signed")
-        let now = Date().toUTCString()
+        let now = Date().rfc3339String()
         let broadcastRequests: [TransactionRequest]
         let withdrawalSnapshotAmount = isFeeTokenDifferent ? withdrawalAmount : withdrawalAmount + feeAmount
         let withdrawalSnapshot = SafeSnapshot(

@@ -1212,7 +1212,7 @@ extension UserStore {
                     continue
                 }
                 let timestamp: String = row["created_at"]
-                if let date = DateFormatter.iso8601Full.date(from: timestamp) ?? (try? Date(timestamp, strategy: .iso8601)) {
+                if let date = Date(rfc3339: timestamp) {
                     latest[key] = max(latest[key] ?? .distantPast, date)
                 }
             }
@@ -1220,7 +1220,7 @@ extension UserStore {
                 if let date = latest[address.key] {
                     try db.execute(
                         sql: "UPDATE addresses SET last_used_at = ? WHERE address_id = ?",
-                        arguments: [DateFormatter.iso8601Full.string(from: date), address.addressID],
+                        arguments: [date.rfc3339String(), address.addressID],
                     )
                 }
             }

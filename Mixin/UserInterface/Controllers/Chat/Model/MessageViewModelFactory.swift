@@ -28,7 +28,7 @@ class MessageViewModelFactory {
         var cataloguedMessages = [String: [MessageItem]]()
         for i in 0..<messages.count {
             let message = messages[i]
-            let date = DateFormatter.yyyymmdd.string(from: message.createdAt.toUTCDate())
+            let date = DateFormatter.yyyymmdd.string(fromRFC3339: message.createdAt) ?? ""
             if cataloguedMessages[date] != nil {
                 cataloguedMessages[date]!.append(message)
             } else {

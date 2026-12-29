@@ -57,7 +57,7 @@ struct SystemSessionIncomingHandler: IncomingCategoryHandler {
                     userID: payload.userID,
                     sessionID: payload.sessionID,
                     publicKey: payload.publicKey,
-                    createdAt: DateFormatter.iso8601Full.string(from: Date()),
+                    createdAt: Date().rfc3339String(),
                 ),
             ]
             _ = try await jobScheduler.submit(transaction)

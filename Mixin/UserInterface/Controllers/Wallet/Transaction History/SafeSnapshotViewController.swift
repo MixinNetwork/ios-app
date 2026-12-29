@@ -510,7 +510,7 @@ extension SafeSnapshotViewController {
             }
             rows.append(Row(key: .memo, value: value))
         }
-        let date = DateFormatter.dateFull.string(from: snapshot.createdAt.toUTCDate())
+        let date = DateFormatter.dateFull.string(fromRFC3339: snapshot.createdAt) ?? ""
         rows.append(Row(key: .createdAt, value: .plain(date)))
         self.rows = rows
         tableView.reloadData()

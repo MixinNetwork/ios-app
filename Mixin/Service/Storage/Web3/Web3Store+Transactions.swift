@@ -126,8 +126,8 @@ extension Web3Store {
             if hasAddressFilter && addresses.isEmpty {
                 return []
             }
-            let startDate = filter.startDate.map { DateFormatter.iso8601Full.string(from: $0) }
-            let endDate = filter.endDate.map { DateFormatter.iso8601Full.string(from: $0) }
+            let startDate = filter.startDate.map { $0.rfc3339String() }
+            let endDate = filter.endDate.map { $0.rfc3339String() }
             let offsetAt: (transactionAt: String, isAfter: Bool, includesOffset: Bool)? = switch offset {
             case .none:
                 nil

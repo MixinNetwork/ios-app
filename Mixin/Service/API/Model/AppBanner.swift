@@ -90,7 +90,7 @@ extension AppBanner {
         return banners.filter { banner in
             guard banner.placement.knownCase == placement,
                   !closedBannerIDs.contains(banner.bannerID),
-                  let endAt = DateFormatter.iso8601Full.date(from: banner.endAt),
+                  let endAt = Date(rfc3339: banner.endAt),
                   endAt.timeIntervalSinceNow >= 0 else {
                 return false
             }

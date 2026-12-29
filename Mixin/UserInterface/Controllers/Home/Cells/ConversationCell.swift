@@ -47,11 +47,7 @@ class ConversationCell: ModernSelectedBackgroundCell {
         }
         disappearingImageView.isHidden = !item.isExpirationResolved || item.expireIn <= 0
         nameLabel.text = item.getConversationName()
-        if item.createdAt.isEmpty {
-            timeLabel.text = ""
-        } else {
-            timeLabel.text = item.createdAt.toUTCDate().timeAgo()
-        }
+        timeLabel.text = Date(rfc3339: item.createdAt)?.timeAgo() ?? ""
         
         if item.messageStatus == MessageStatus.failed.rawValue {
             messageStatusImageView.isHidden = false

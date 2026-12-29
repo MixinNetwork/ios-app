@@ -552,7 +552,7 @@ final class PearlCancelOperation: PearlRBFOperation {
                 fee: fee,
                 myAddress: fromAddress.destination,
             )
-            let now = Date().toUTCString()
+            let now = Date().rfc3339String()
             let receivingOutput = Web3Output(
                 id: Web3Output.pearlOutputID(txid: rawTransaction.hash, vout: 0),
                 assetID: token.assetID,

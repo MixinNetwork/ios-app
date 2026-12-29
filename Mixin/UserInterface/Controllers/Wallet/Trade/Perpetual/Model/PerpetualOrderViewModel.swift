@@ -245,7 +245,7 @@ struct PerpetualOrderViewModel {
         } else {
             order.entryPrice
         }
-        self.date = if let date = DateFormatter.iso8601Full.date(from: order.createdAt) {
+        self.date = if let date = Date(rfc3339: order.createdAt) {
             DateFormatter.dateFull.string(from: date)
         } else {
             order.createdAt

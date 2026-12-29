@@ -215,7 +215,7 @@ actor SignalControlChannel {
                 let fetchedSessions = try await conversationSynchronizer.fetchUserSessions(
                     userIDs: [userID],
                 )
-                let createdAt = DateFormatter.iso8601Full.string(from: Date())
+                let createdAt = Date().rfc3339String()
                 let sessions = fetchedSessions.map { session in
                     ParticipantSession(
                         conversationID: conversationID,

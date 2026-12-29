@@ -156,8 +156,7 @@ enum EventReporting {
         AppsFlyerService.shared.setCustomerUserID(userIDHash)
         updateRecoveryContact(account.hasEmergencyContact)
         let plan = account.membership.flatMap { membership -> String? in
-            let expiration = DateFormatter.iso8601Full.date(from: membership.expiredAt)
-                ?? ISO8601DateFormatter().date(from: membership.expiredAt)
+            let expiration = Date(rfc3339: membership.expiredAt)
             guard let expiration, expiration > Date() else {
                 return nil
             }

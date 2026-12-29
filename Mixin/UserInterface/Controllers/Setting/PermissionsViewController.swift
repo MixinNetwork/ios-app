@@ -107,8 +107,8 @@ final class PermissionsViewController: UIViewController {
                           userId: response.app.appId,
                           name: response.app.name)
         
-        let createDate = DateFormatter.dateFull.string(from: response.createdAt.toUTCDate())
-        let accessedDate = DateFormatter.dateFull.string(from: response.accessedAt.toUTCDate())
+        let createDate = DateFormatter.dateFull.string(fromRFC3339: response.createdAt) ?? ""
+        let accessedDate = DateFormatter.dateFull.string(fromRFC3339: response.accessedAt) ?? ""
         
         app = response.app
         scopes = AuthorizationScopeDataSource(response: response).scopes

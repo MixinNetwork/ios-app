@@ -308,7 +308,7 @@ extension BackupViewController {
                 userID: client.userID,
                 category: MessageCategory.plainData.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             message.name = url.lastPathComponent
             message.mediaSize = targetUrl.fileSize

@@ -115,7 +115,7 @@ extension UserItem {
         guard let muteUntil = self.muteUntil else {
             return false
         }
-        return muteUntil >= DateFormatter.iso8601Full.string(from: Date())
+        return muteUntil >= Date().rfc3339String()
     }
     
     public var isBot: Bool {

@@ -45,8 +45,4 @@ extension Date {
         return DateFormatter.dayDate.string(from: self)
     }
     
-    func toUTCString() -> String {
-        DateFormatter.iso8601Full.string(from: self)
-    }
-    
 }

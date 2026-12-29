@@ -377,13 +377,13 @@ extension MessageReceiverViewController {
             case .message(var message):
                 message.messageID = UUID().uuidString.lowercased()
                 message.conversationID = receiver.conversationId
-                message.createdAt = Date().toUTCString()
+                message.createdAt = Date().rfc3339String()
                 return [ComposedMessage(message: message, children: nil)].compactMap { $0 }
             case .messages(let messages):
                 let date = Date()
                 return messages.enumerated().compactMap({ index, original -> ComposedMessage? in
                     let interval = TimeInterval(index) / millisecondsPerSecond
-                    let createdAt = date.addingTimeInterval(interval).toUTCString()
+                    let createdAt = date.addingTimeInterval(interval).rfc3339String()
                     return makeMessage(message: original, transcriptId: nil, to: receiver, createdAt: createdAt)
                 })
             case .post(let text):
@@ -408,7 +408,7 @@ extension MessageReceiverViewController {
                 return [makeTranscriptMessage(messages: messages, to: receiver.conversationId)]
                     .compactMap { $0 }
             case .transcriptMessage(let transcriptId, let item):
-                if let message = makeMessage(message: item, transcriptId: transcriptId, to: receiver, createdAt: Date().toUTCString()) {
+                if let message = makeMessage(message: item, transcriptId: transcriptId, to: receiver, createdAt: Date().rfc3339String()) {
                     return [message]
                 } else {
                     return []
@@ -574,7 +574,7 @@ extension MessageReceiverViewController {
                     userID: userID,
                     category: message.category,
                     content: message.content,
-                    createdAt: Date().toUTCString(),
+                    createdAt: Date().rfc3339String(),
                 )
                 return ComposedMessage(message: message, children: children)
             } else {
@@ -607,7 +607,7 @@ extension MessageReceiverViewController {
                 userID: userID,
                 category: MessageCategory.signalContact.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             message.sharedUserID = userId
             return message
@@ -620,7 +620,7 @@ extension MessageReceiverViewController {
                 userID: userID,
                 category: MessageCategory.appCard.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             message.content = try! JSONEncoder().encode(appCard).base64EncodedString()
             return message
@@ -633,7 +633,7 @@ extension MessageReceiverViewController {
                 userID: userID,
                 category: MessageCategory.signalImage.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             let filename = message.messageID + ExtensionName.jpeg.withDot
             guard let path = attachments.fileURL(for: .photos, filename: filename) else {
@@ -661,7 +661,7 @@ extension MessageReceiverViewController {
                 userID: userID,
                 category: MessageCategory.signalText.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             message.content = text
             return message
@@ -674,7 +674,7 @@ extension MessageReceiverViewController {
                 userID: userID,
                 category: MessageCategory.signalPost.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             message.content = post
             return message
@@ -691,7 +691,7 @@ extension MessageReceiverViewController {
                 userID: userID,
                 category: MessageCategory.signalVideo.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             if let thumbnail = UIImage(withFirstFrameOfVideoAtURL: videoUrl) {
                 guard let thumbnailURL = attachments.videoThumbnailURL(videoFilename: videoUrl.lastPathComponent) else {
@@ -724,7 +724,7 @@ extension MessageReceiverViewController {
                 userID: userID,
                 category: MessageCategory.signalTranscript.rawValue,
                 content: nil,
-                createdAt: Date().toUTCString(),
+                createdAt: Date().rfc3339String(),
             )
             return ComposedMessage(message: message, children: children)
         }

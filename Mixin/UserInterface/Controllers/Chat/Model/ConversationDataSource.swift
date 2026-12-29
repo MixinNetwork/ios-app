@@ -869,7 +869,7 @@ extension ConversationDataSource {
                         guard let indexPath = self.indexPath(where: { $0.messageId == message.messageId }) else {
                             continue
                         }
-                        let date = DateFormatter.yyyymmdd.string(from: message.createdAt.toUTCDate())
+                        let date = DateFormatter.yyyymmdd.string(fromRFC3339: message.createdAt) ?? ""
                         if let style = self.viewModels[date]?[indexPath.row].style {
                             let viewModel = self.factory.viewModel(withMessage: message, style: style, fits: self.layoutSize.width)
                             self.viewModels[date]?[indexPath.row] = viewModel
@@ -1009,7 +1009,7 @@ extension ConversationDataSource {
                 guard let tableView = self.tableView, !self.messageProcessingIsCancelled else {
                     return
                 }
-                let date = DateFormatter.yyyymmdd.string(from: message.createdAt.toUTCDate())
+                let date = DateFormatter.yyyymmdd.string(fromRFC3339: message.createdAt) ?? ""
                 if let style = self.viewModels[date]?[indexPath.row].style {
                     let viewModel = self.factory.viewModel(withMessage: message, style: style, fits: self.layoutSize.width)
                     self.viewModels[date]?[indexPath.row] = viewModel
@@ -1186,7 +1186,7 @@ extension ConversationDataSource {
     
     private func addMessageAndDisplay(message: MessageItem) {
         let messageIsSentByMe = message.userId == client.userID
-        let date = DateFormatter.yyyymmdd.string(from: message.createdAt.toUTCDate())
+        let date = DateFormatter.yyyymmdd.string(fromRFC3339: message.createdAt) ?? ""
         let shouldRemoveAllHighlights = messageIsSentByMe && highlight != nil
         if shouldRemoveAllHighlights {
             highlight = nil

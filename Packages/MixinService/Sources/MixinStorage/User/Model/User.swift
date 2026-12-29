@@ -156,9 +156,7 @@ extension User {
         }
         
         public init(plan: Plan?, expiredAt: String) {
-            // Account and profile responses may omit fractional seconds.
-            let expiration = DateFormatter.iso8601Full.date(from: expiredAt)
-                ?? (try? Date(expiredAt, strategy: .iso8601))
+            let expiration = Date(rfc3339: expiredAt)
             self.init(plan: plan, expiredAt: expiration ?? .distantPast)
         }
         
@@ -166,13 +164,13 @@ extension User {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             let expiredAt = try container.decode(String.self, forKey: .expiredAt)
             self.plan = try? container.decode(Plan.self, forKey: .plan)
-            self.expiredAt = DateFormatter.iso8601Full.date(from: expiredAt) ?? .distantPast
+            self.expiredAt = Date(rfc3339: expiredAt) ?? .distantPast
         }
         
         public func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(plan?.rawValue ?? "none", forKey: .plan)
-            try container.encode(DateFormatter.iso8601Full.string(from: expiredAt), forKey: .expiredAt)
+            try container.encode(expiredAt.rfc3339String(), forKey: .expiredAt)
         }
         
         public static func fromDatabaseValue(_ dbValue: DatabaseValue) -> Membership? {

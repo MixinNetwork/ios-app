@@ -1014,7 +1014,7 @@ extension MarketViewController {
                             symbol: .currencySymbol(currency)
                         )
                         let date = (
-                            DateFormatter.shortDateOnly.string(from: market.athDate.toUTCDate()),
+                            DateFormatter.shortDateOnly.string(fromRFC3339: market.athDate) ?? "",
                             R.color.text_tertiary()!
                         )
                         infos.append(Info(title: title, primaryContent: price, secondaryContent: date))
@@ -1033,7 +1033,7 @@ extension MarketViewController {
                             symbol: .currencySymbol(currency)
                         )
                         let date = (
-                            DateFormatter.shortDateOnly.string(from: market.atlDate.toUTCDate()),
+                            DateFormatter.shortDateOnly.string(fromRFC3339: market.atlDate) ?? "",
                             R.color.text_tertiary()!
                         )
                         infos.append(Info(title: title, primaryContent: price, secondaryContent: date))
@@ -1220,7 +1220,7 @@ extension MarketViewController {
                         assetIDs: market.assetIDs ?? [],
                     )
                     try Task.checkCancellation()
-                    try await session.client.saveMarkets([record], list: .other, createdAt: Date().toUTCString())
+                    try await session.client.saveMarkets([record], list: .other, createdAt: Date().rfc3339String())
                     NotificationCenter.default.post(
                         name: MarketDAO.didUpdateNotification,
                         object: nil,

@@ -73,7 +73,7 @@ final class MixinTokenViewController: TokenViewController<MixinTokenItem, SafeSn
             kernelAssetID: token.kernelAssetID,
             isHidden: hidden,
             balance: token.balance,
-            updatedAt: Date().toUTCString()
+            updatedAt: Date().rfc3339String()
         )
         Task { [session] in
             do {
@@ -236,7 +236,7 @@ final class MixinTokenViewController: TokenViewController<MixinTokenItem, SafeSn
                     transactions: transactionSnapshots,
                     hasMore: hasMoreSnapshots,
                     dateRepresentation: { item in
-                        DateFormatter.dateSimple.string(from: item.snapshot.createdAt.toUTCDate())
+                        DateFormatter.dateSimple.string(fromRFC3339: item.snapshot.createdAt) ?? ""
                     },
                 )
                 

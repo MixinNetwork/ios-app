@@ -94,7 +94,7 @@ extension PopupTip {
             return .appRating
         }
         
-        let verifiedAt = account.phoneVerifiedAt.flatMap { DateFormatter.iso8601Full.date(from: $0) }
+        let verifiedAt = account.phoneVerifiedAt.flatMap { Date(rfc3339: $0) }
         let isPhoneVerificationValid = verifiedAt.map { -$0.timeIntervalSinceNow <= 60 * .day } ?? false
         if !account.isAnonymous,
            let number = account.phone,

@@ -897,8 +897,8 @@ package actor AttachmentTransferPipeline {
                let extra = AttachmentExtra.decode(from: content),
                UUID(uuidString: extra.attachmentID) != nil,
                let createdAt = extra.createdAt,
-               !createdAt.isEmpty,
-               abs(createdAt.toUTCDate().timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
+               let date = Date(rfc3339: createdAt),
+               abs(date.timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
             {
                 try await finalizeSingleAttachmentUpload(
                     job: job,
@@ -1086,7 +1086,8 @@ package actor AttachmentTransferPipeline {
                    keyDigestReady,
                    child.mediaStatus == MediaStatus.done.rawValue,
                    let createdAt = child.mediaCreatedAt,
-                   abs(createdAt.toUTCDate().timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
+                   let date = Date(rfc3339: createdAt),
+                   abs(date.timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
                 {
                     continue
                 } else if let content = child.content,
@@ -1094,7 +1095,8 @@ package actor AttachmentTransferPipeline {
                           let extra = AttachmentExtra.decode(from: content),
                           UUID(uuidString: extra.attachmentID) != nil,
                           let createdAt = extra.createdAt,
-                          abs(createdAt.toUTCDate().timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
+                          let date = Date(rfc3339: createdAt),
+                          abs(date.timeIntervalSinceNow) < Self.attachmentReuseWindowSeconds
                 {
                     children[index].content = extra.attachmentID
                     continue

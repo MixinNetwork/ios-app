@@ -280,7 +280,7 @@ extension LegacyTransactionViewController {
         if !snapshot.closingBalance.isEmpty {
             contents.append((title: R.string.localizable.closing_balance(), subtitle: "\(formatedBalance(snapshot.closingBalance)) \(asset.symbol)"))
         }
-        contents.append((title: R.string.localizable.date(), subtitle: DateFormatter.dateFull.string(from: snapshot.createdAt.toUTCDate())))
+        contents.append((title: R.string.localizable.date(), subtitle: DateFormatter.dateFull.string(fromRFC3339: snapshot.createdAt) ?? ""))
     }
     
     private func formatedBalance(_ balance: String) -> String {

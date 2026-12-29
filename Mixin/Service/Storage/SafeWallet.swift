@@ -42,7 +42,7 @@ struct SafeWallet: Codable, Sendable {
         self.walletID = account.accountID
         self.name = account.name
         self.createdAt = account.createdAt
-        self.updatedAt = DateFormatter.iso8601Full.string(from: Date())
+        self.updatedAt = Date().rfc3339String()
         self.role = .init(rawValue: account.role)
         self.chainID = chainID
         self.address = account.address

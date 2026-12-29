@@ -708,7 +708,7 @@ final class EVMTransferToAddressOperation: EVMTransferOperation {
             let sponsorTxID = try await signedInSession.route.web3.gaslessSubmit(transaction: signedTransaction)
             signedInSession.client.logs.web3.info(category: "EVMTransfer(Gasless)", message: "Sponsor txid: \(sponsorTxID)")
             await payment.markAddressUsed(client: signedInSession.client)
-            let now = Date().toUTCString()
+            let now = Date().rfc3339String()
             let rawTransaction: Web3RawTransaction = .gaslessSponsorTransaction(
                 sponsorTxID: sponsorTxID,
                 chainID: chainID,

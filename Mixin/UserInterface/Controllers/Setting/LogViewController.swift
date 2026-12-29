@@ -207,7 +207,7 @@ extension LogViewController {
             default:
                 (log.code, log.code)
             }
-            date = DateFormatter.log.string(from: log.createdAt.toUTCDate())
+            date = DateFormatter.log.string(fromRFC3339: log.createdAt) ?? ""
             ipLocation = log.ipLocation.isEmpty ? nil : log.ipLocation
             ipAddress = log.ipAddress
             offset = log.createdAt

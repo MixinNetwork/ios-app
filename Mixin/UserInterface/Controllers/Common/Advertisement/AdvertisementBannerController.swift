@@ -297,7 +297,7 @@ final class AdvertisementBannerController: NSObject {
                     guard banner.placement.knownCase == placement, !closed.contains(banner.bannerID) else {
                         return false
                     }
-                    if let end = DateFormatter.iso8601Full.date(from: banner.endAt), end.timeIntervalSinceNow < 0 {
+                    if let end = Date(rfc3339: banner.endAt), end.timeIntervalSinceNow < 0 {
                         return false
                     }
                     return chainIDs.map { banner.available(to: $0) } ?? true

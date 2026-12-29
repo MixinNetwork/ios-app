@@ -27,7 +27,7 @@ struct IncomingMessageContext: Sendable {
             userID: blazeData.userID,
             sessionID: blazeData.sessionID,
             sentToServer: nil,
-            createdAt: DateFormatter.iso8601Full.string(from: Date()),
+            createdAt: Date().rfc3339String(),
             publicKey: nil,
         )
     }

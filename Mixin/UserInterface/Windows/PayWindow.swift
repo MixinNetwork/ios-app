@@ -704,7 +704,7 @@ extension PayWindow: PinFieldDelegate {
             do {
                 switch pinAction {
                 case let .transfer(trackId, user, _, _):
-                    let newTrace = Trace(traceId: trackId, assetId: assetId, amount: generalizedAmount, opponentId: user.userId, destination: nil, tag: nil, snapshotId: nil, createdAt: Date().toUTCString())
+                    let newTrace = Trace(traceId: trackId, assetId: assetId, amount: generalizedAmount, opponentId: user.userId, destination: nil, tag: nil, snapshotId: nil, createdAt: Date().rfc3339String())
                     trace = newTrace
                     try? await client.saveTrace(newTrace)
                     let formattedAmount = AmountFormatter.formattedAmount(generalizedAmount)
@@ -902,7 +902,7 @@ extension PayWindow {
                    opponentID: opponentId,
                    destination: destination,
                    tag: tag,
-                   createdAt: Date().addingTimeInterval(-6 * .hour).toUTCString(),
+                   createdAt: Date().addingTimeInterval(-6 * .hour).rfc3339String(),
                )
             {
                 let localizedAmount: String

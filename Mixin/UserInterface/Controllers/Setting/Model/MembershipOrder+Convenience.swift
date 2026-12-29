@@ -73,7 +73,7 @@ extension MembershipOrder {
     ) -> OrderedDictionary<String, [MembershipOrder]> {
         var result: OrderedDictionary<String, [MembershipOrder]> = [:]
         for order in orders {
-            let date = DateFormatter.iso8601Full.date(from: order.createdAt) ?? Date()
+            let date = Date(rfc3339: order.createdAt) ?? Date()
             let formattedDate = DateFormatter.dateSimple.string(from: date)
             var orders = result[formattedDate] ?? []
             orders.append(order)

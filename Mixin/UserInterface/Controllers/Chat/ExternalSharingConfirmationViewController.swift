@@ -105,7 +105,7 @@ final class ExternalSharingConfirmationViewController: UIViewController {
     @IBAction func performAction(_ sender: Any) {
         switch action {
         case let .send(conversation, ownerUser):
-            message.createdAt = Date().toUTCString()
+            message.createdAt = Date().rfc3339String()
             let client = session.client
             sendButton.isEnabled = false
             Task {
@@ -494,7 +494,7 @@ extension ExternalSharingConfirmationViewController {
                     userID: client.userID,
                     category: "",
                     content: nil,
-                    createdAt: Date().toUTCString(),
+                    createdAt: Date().rfc3339String(),
                 )
                 switch sharingContext.content {
                 case .text(let text):
@@ -590,7 +590,7 @@ extension ExternalSharingConfirmationViewController {
                 if needsConfirmation {
                     present(action: .send(conversation: conversation, ownerUser: user))
                 } else {
-                    message.createdAt = Date().toUTCString()
+                    message.createdAt = Date().rfc3339String()
                     try await client.enqueueMessage(
                         message,
                         children: nil,

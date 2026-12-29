@@ -387,7 +387,7 @@ class TokenViewController<Token: HideableToken & ValuableToken & MaliciousDistin
                             coinID: market.coinID,
                             assetIDs: market.assetIDs ?? [],
                         )
-                        try await session.client.saveMarkets([record], list: .other, createdAt: Date().toUTCString())
+                        try await session.client.saveMarkets([record], list: .other, createdAt: Date().rfc3339String())
                         self?.reloadMarket(result: .some(market))
                         return
                     } catch BotAPIError.response(.notFound) {

@@ -305,7 +305,7 @@ extension UserStore {
                         arguments: [userID, sessionID, createdAt, publicKey, userID],
                     )
                 case let .destroyExtensionSession(loginID, userID, sessionID):
-                    let lastLogin = userDefaults.account[.lastDesktopLoginDate].map(DateFormatter.iso8601Full.string(from:))
+                    let lastLogin = userDefaults.account[.lastDesktopLoginDate].map { $0.rfc3339String() }
                     try recordDesktopSession(loginID: loginID, value: "", lastLogin: lastLogin ?? "", in: db)
                     try db.execute(
                         sql: """
@@ -664,7 +664,7 @@ extension UserStore {
     }
     
     private func applyDesktopSessionPreferences(_ record: Property) {
-        if let lastLogin = DateFormatter.iso8601Full.date(from: record.updatedAt) {
+        if let lastLogin = Date(rfc3339: record.updatedAt) {
             userDefaults.account[.lastDesktopLoginDate] = lastLogin
         }
         userDefaults.account[.extensionSession] = record.value.isEmpty ? nil : record.value
@@ -1507,7 +1507,7 @@ extension UserStore {
         else {
             return false
         }
-        return abs(createdAt.toUTCDate().timeIntervalSinceNow) < 30 * 24 * 60 * 60
+        return Date(rfc3339: createdAt).map({ abs($0.timeIntervalSinceNow) < 30 * 24 * 60 * 60 }) ?? false
     }
     
     package func recallOutgoingMessage(
@@ -1682,7 +1682,7 @@ extension UserStore {
                 UserDatabaseFunctions.uuidTokenString(uuidString: message.userID),
                 UserDatabaseFunctions.uuidTokenString(uuidString: message.messageID),
                 ftsText,
-                UserDatabaseFunctions.unixTimeInMilliseconds(iso8601: message.createdAt),
+                UserDatabaseFunctions.unixTimeInMilliseconds(rfc3339: message.createdAt),
             ],
         )
     }
@@ -1933,7 +1933,7 @@ extension UserStore {
     }
     
     private static func creationDate(of message: Message) -> Date {
-        DateFormatter.iso8601Full.date(from: message.createdAt) ?? Date()
+        Date(rfc3339: message.createdAt) ?? Date()
     }
     
     private static func saveExpiredMessage(

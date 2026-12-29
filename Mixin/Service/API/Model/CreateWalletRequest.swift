@@ -63,9 +63,7 @@ struct CreateSigningWalletRequest: CreateWalletRequest {
             sign: (String) throws -> String,
         ) throws {
             let timestampInSeconds = floor(Date().timeIntervalSince1970)
-            let timestamp = DateFormatter.iso8601Full.string(
-                from: Date(timeIntervalSince1970: timestampInSeconds)
-            )
+            let timestamp = Date(timeIntervalSince1970: timestampInSeconds).rfc3339String()
             let message = """
             \(destination)
             \(userID)

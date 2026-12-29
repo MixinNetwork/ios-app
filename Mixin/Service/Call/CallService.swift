@@ -1126,7 +1126,8 @@ extension CallService {
     
     private func handleIncomingSignal(_ signal: IncomingCallSignal) async {
         let isListPendingMessage = signal.source == BlazeMessage.Action.listPendingMessages.rawValue
-        let isTimedOut = -signal.createdAt.toUTCDate().timeIntervalSinceNow >= Call.timeoutInterval
+        let createdAt = Date(rfc3339: signal.createdAt)
+        let isTimedOut = createdAt.map({ -$0.timeIntervalSinceNow >= Call.timeoutInterval }) ?? true
         let isEndedByPush = await isCallEndedByPendingPush(signal: signal)
         guard !isInvalidated else {
             return
@@ -1155,7 +1156,7 @@ extension CallService {
                         mediaDuration: 0,
                         status: .delivered,
                         quoteMessageID: nil,
-                        createdAt: signal.createdAt,
+                        createdAt: createdAt == nil ? Date().rfc3339String() : signal.createdAt,
                         isDisappearing: false,
                     )
                     _ = try? await client.recordCallHistoryMessage(draft)
@@ -1247,7 +1248,7 @@ extension CallService {
                     mediaDuration: nil,
                     status: .read,
                     quoteMessageID: nil,
-                    createdAt: signal.createdAt,
+                    createdAt: createdAt == nil ? Date().rfc3339String() : signal.createdAt,
                     isDisappearing: false,
                 )
                 _ = try? await client.recordCallHistoryMessage(draft)

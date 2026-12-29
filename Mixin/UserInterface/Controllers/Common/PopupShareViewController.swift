@@ -245,7 +245,7 @@ extension ModernShareContentViewController {
             userID: session.client.userID,
             category: MessageCategory.appCard.rawValue,
             content: try JSONEncoder.default.encode(cardData).base64EncodedString(),
-            createdAt: Date().toUTCString(),
+            createdAt: Date().rfc3339String(),
         )
         let confirmation = ExternalSharingConfirmationViewController(
             session: session,

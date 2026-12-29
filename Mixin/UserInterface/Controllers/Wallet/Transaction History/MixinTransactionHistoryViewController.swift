@@ -573,8 +573,8 @@ extension MixinTransactionHistoryViewController {
                 assetIDs: filter.tokens.map(\.assetID),
                 userIDs: filter.users.map(\.userId),
                 addresses: filter.addresses,
-                startDate: filter.startDate?.toUTCString(),
-                endDate: filter.endDate?.toUTCString(),
+                startDate: filter.startDate?.rfc3339String(),
+                endDate: filter.endDate?.rfc3339String(),
                 order: order,
                 limit: limit,
             )
@@ -622,7 +622,7 @@ extension MixinTransactionHistoryViewController {
                 switch offset {
                 case .before:
                     for item in items.reversed() {
-                        let date = DateFormatter.dateSimple.string(from: item.snapshot.createdAt.toUTCDate())
+                        let date = DateFormatter.dateSimple.string(fromRFC3339: item.snapshot.createdAt) ?? ""
                         if dataSnapshot.sectionIdentifiers.contains(date) {
                             if let firstItem = dataSnapshot.itemIdentifiers(inSection: date).first {
                                 dataSnapshot.insertItems([item.id], beforeItem: firstItem)
@@ -640,7 +640,7 @@ extension MixinTransactionHistoryViewController {
                     }
                 case .after, .none:
                     for item in items {
-                        let date = DateFormatter.dateSimple.string(from: item.snapshot.createdAt.toUTCDate())
+                        let date = DateFormatter.dateSimple.string(fromRFC3339: item.snapshot.createdAt) ?? ""
                         if !dataSnapshot.sectionIdentifiers.reversed().contains(date) {
                             dataSnapshot.appendSections([date])
                         }

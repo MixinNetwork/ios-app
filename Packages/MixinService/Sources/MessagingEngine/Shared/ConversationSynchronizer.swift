@@ -236,7 +236,7 @@ actor ConversationSynchronizer {
             codeURL: nil,
             pinTime: nil,
             expireIn: 0,
-            createdAt: DateFormatter.iso8601Full.string(from: Date()),
+            createdAt: Date().rfc3339String(),
         )
         try await userStore.conversations.save(placeholder)
         return try await createConversation(placeholder, fallbackRecipientID: fallbackRecipientID)
@@ -1042,7 +1042,7 @@ actor ConversationSynchronizer {
                 createdAt: participant.createdAt,
             )
         }
-        let createdAt = DateFormatter.iso8601Full.string(from: Date())
+        let createdAt = Date().rfc3339String()
         let participantSessions = response.participantSessions?.map { session in
             ParticipantSession(
                 conversationID: response.conversationID,

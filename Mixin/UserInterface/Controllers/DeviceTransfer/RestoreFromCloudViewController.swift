@@ -76,7 +76,7 @@ extension RestoreFromCloudViewController: UITableViewDelegate {
                     return
                 }
                 if let (lastMessageCreatedAt, messageCount) = result {
-                    let createdAt = DateFormatter.dateFull.string(from: lastMessageCreatedAt.toUTCDate())
+                    let createdAt = DateFormatter.dateFull.string(fromRFC3339: lastMessageCreatedAt) ?? lastMessageCreatedAt
                     let title = R.string.localizable.restore_from_icloud_confirmation(messageCount, createdAt)
                     self.alert(title, actionTitle: R.string.localizable.overwrite()) { _ in
                         self.restoreFromCloud()

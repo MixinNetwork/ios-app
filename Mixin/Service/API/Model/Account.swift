@@ -20,7 +20,7 @@ enum AcceptSearchSource: String {
 extension Account {
     
     var hasSaltExported: Bool {
-        if let date = DateFormatter.iso8601Full.date(from: saltExportedAt) {
+        if let date = Date(rfc3339: saltExportedAt) {
             date.timeIntervalSince1970 >= 0
         } else {
             false

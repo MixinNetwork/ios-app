@@ -104,7 +104,7 @@ extension UserDatabaseExecutor {
         tag: String,
         usedAt: Date,
     ) async throws(DatabaseFailure) {
-        let usedAtString = usedAt.toUTCString()
+        let usedAtString = usedAt.rfc3339String()
         let destinationCondition = if ChainID.evmChainIDs.contains(chainID) {
             "destination = ? COLLATE NOCASE"
         } else {

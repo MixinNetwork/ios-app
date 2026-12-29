@@ -36,7 +36,9 @@ enum PINVerificationFailureHandler {
         case .incorrectPIN:
             client.userDefaults.wallet[.lastPINVerifiedDate] = nil
             if let attempts = try? await client.http.recentIncorrectPINAttempts() {
-                let count = attempts.filter { -$0.toUTCDate().timeIntervalSinceNow < 86400 }.count
+                let count = attempts.filter { attempt in
+                    Date(rfc3339: attempt).map({ -$0.timeIntervalSinceNow < 86400 }) ?? true
+                }.count
                 return count >= 5
                     ? R.string.localizable.error_pin_check_too_many_request()
                     : R.string.localizable.transfer_error_pin_incorrect_with_times("\(5 - count)")

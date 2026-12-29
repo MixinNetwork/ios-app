@@ -165,7 +165,7 @@ final class GroupCall: Call {
                             mediaDuration: nil,
                             status: .read,
                             quoteMessageID: nil,
-                            createdAt: Date().toUTCString(),
+                            createdAt: Date().rfc3339String(),
                             isDisappearing: false,
                         )
                         _ = try? await client.recordCallHistoryMessage(draft)

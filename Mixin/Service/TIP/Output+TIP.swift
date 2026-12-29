@@ -18,7 +18,7 @@ extension Output {
                   receiversThreshold: 1,
                   extra: "",
                   state: Output.State.pending.rawValue,
-                  createdAt: Date().toUTCString(),
+                  createdAt: Date().rfc3339String(),
                   updatedAt: "",
                   signedBy: "",
                   signedAt: "",

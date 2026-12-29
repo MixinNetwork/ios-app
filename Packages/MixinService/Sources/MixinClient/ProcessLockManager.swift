@@ -320,11 +320,6 @@ public actor ProcessLockManager {
         acquireKeepAliveWithBackgroundTask(reason: reason, demand: .publicReason(reason))
     }
     
-    /// Retries lock acquisition after a failure or protected-data unavailability while a demand is active.
-    public func retryAcquisition() async {
-        await scheduleReconcile()
-    }
-    
     /// Waits until a genuinely active process lock and lease are held.
     public func waitUntilHeld(
         timeout: Duration?,
@@ -669,31 +664,32 @@ public actor ProcessLockManager {
                     await newClient.invalidate(timeout: configuration.teardownTimeout)
                     nextLease.revoke()
                     
-                    // Independently clear persisted credentials via Authenticator without requiring SignedInRuntime.
+                    // Don't bind this lease to the gate. The gate may have been interrupted, but the credentials
+                    // must be removed anyway. It takes no database access, and the lock is released right after.
                     let rollbackLease = ExclusiveLease(id: UUID(), profile: .mainApp, storageMode: .exclusive)
-                    suspensionGate.setLease(rollbackLease)
-                    if let rollbackResources = try? UnlockedResources(lease: rollbackLease) {
-                        try? await rollbackResources.authenticator.signOut()
+                    let authenticator = Authenticator(
+                        userDefaults: AppGroupUserDefaults.open(
+                            suiteName: MixinClientConfiguration.appGroupIdentifier,
+                        ),
+                        keychain: AppGroupKeychain(
+                            accessGroup: MixinClientConfiguration.appGroupIdentifier,
+                            lease: rollbackLease,
+                        ),
+                        session: nil,
+                    )
+                    do throws(AuthError) {
+                        try await authenticator.rollBackSignIn()
+                    } catch {
+                        reporter.report(error: error)
                     }
                     rollbackLease.revoke()
                     
-                    let recoveryLease = ExclusiveLease(id: UUID(), profile: .mainApp, storageMode: .exclusive)
-                    suspensionGate.setLease(recoveryLease)
-                    current.lease = recoveryLease
-                    heldLock = current
+                    // Release the lock to activate the onboarding client with a new lease, now or
+                    // when the app returns to the foreground.
                     participant = onboardingClient
-                    do throws(MixinClientError) {
-                        try await onboardingClient.activate(lease: recoveryLease, container: container)
-                        await downgradeCurrentLockStorageToSharedIfUnusedInTransition()
-                        publish(.held(leaseID: recoveryLease.id))
-                    } catch {
-                        recoveryLease.revoke()
-                        participant = nil
-                        exclusiveStorageHolderIDs.removeAll()
-                        current.handle.release()
-                        heldLock = nil
-                        suspensionGate.reset()
-                        publish(.failed(error))
+                    await forceTeardownAndReleaseCurrentLock()
+                    if activeDemands.withLock({ !$0.isEmpty }) {
+                        scheduleReconcile()
                     }
                     throw error
                 }
@@ -1116,11 +1112,15 @@ public actor ProcessLockManager {
                 suspensionGate.reset()
                 lockHandle.release()
                 heldLock = nil
-                if !activeDemands.withLock({ !$0.isEmpty }) || error == .lifecycleInterrupted {
+                if activeDemands.withLock({ $0.isEmpty }) {
                     publish(.released)
                     await participant.lockStateDidChange(.released)
                     resumeAllHeldWaiters(with: .failure(MixinClientError.lifecycleInterrupted))
                     resumeAllReleaseWaiters()
+                } else if error == .lifecycleInterrupted {
+                    // Interrupted for a suspension that is no longer needed. Try again with a new lease,
+                    // the demand has been handled and won't trigger another attempt.
+                    return true
                 } else if error == .protectedDataUnavailable {
                     publish(.protectedDataUnavailable)
                     await participant.lockStateDidChange(.protectedDataUnavailable)
@@ -1155,7 +1155,7 @@ public actor ProcessLockManager {
         let bgTask = await lifecycleDriver.beginBackgroundTask(
             name: "MixinProcessLockRelease",
         ) { [weak self] _ in
-            self?.interruptForSuspension()
+            self?.interruptForSuspensionIfNotDemanded()
         }
         defer {
             bgTask.end()

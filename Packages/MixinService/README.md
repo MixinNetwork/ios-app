@@ -566,7 +566,7 @@ The extensions write the same flag and stop on clock skew. They don't start netw
 2. `ProcessLockManager` inspects remaining demands:
    * If any demand remains (e.g. `.activeCall` or `.silentPush`), **do nothing**—keep WS, DB, and process lock open.
    * If demands are now empty:
-     1. Immediately begin a `UIBackgroundTask` whose `expirationHandler` synchronously calls `lockManager.interruptForSuspension()`.
+     1. Immediately begin a `UIBackgroundTask` whose `expirationHandler` synchronously calls `lockManager.interruptForSuspension()` unless a demand has returned.
      2. Enter `.draining` and call `await participant.prepareForSuspension(deadline: now + 15s)` (leaving ~5–10s safety margin before iOS's ~25–30s background task limit).
      3. Inside `MixinClient.prepareForSuspension(deadline:)`:
         * Checks whether `MessagingEngine` is running AND whether `SendPipeline` has pending/in-flight outgoing messages **or** `AttachmentTransferPipeline` has pending/active uploads.

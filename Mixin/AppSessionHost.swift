@@ -70,6 +70,8 @@ final class AppSessionHost {
     
     private var lockObservationTask: Task<Void, Never>?
     private var openClientTask: Task<Void, Never>?
+    private var retryOpeningClientTask: Task<Void, Never>?
+    private var retryOpeningClientDelay: Duration = .seconds(1)
     private var clientLifecycleTask: Task<Void, Never>?
     private var clientEventsTask: Task<Void, Never>?
     private var inAppNotificationTask: Task<Void, Never>?
@@ -100,7 +102,7 @@ final class AppSessionHost {
                     case .held:
                         switch self.sessionState {
                         case .launching, .protectedDataUnavailable, .failed:
-                            self.openInitialClientIfHeld(manager: manager)
+                            self.openInitialClient(manager: manager)
                         case .onboarding, .signedIn, .requiresUpdate:
                             break
                         }
@@ -118,9 +120,9 @@ final class AppSessionHost {
                         return
                     case let .failed(error):
                         switch self.sessionState {
-                        case .launching, .protectedDataUnavailable:
+                        case .launching, .protectedDataUnavailable, .failed:
                             self.updateSessionState(.failed(error))
-                        case .failed, .onboarding, .signedIn, .requiresUpdate:
+                        case .onboarding, .signedIn, .requiresUpdate:
                             break
                         }
                     case .released, .acquiring, .draining, .releasing:
@@ -141,6 +143,7 @@ final class AppSessionHost {
     deinit {
         lockObservationTask?.cancel()
         openClientTask?.cancel()
+        retryOpeningClientTask?.cancel()
         clientLifecycleTask?.cancel()
         clientEventsTask?.cancel()
         inAppNotificationTask?.cancel()
@@ -151,15 +154,6 @@ final class AppSessionHost {
     
     func didSignIn(_ client: MixinClient) {
         attachSignedInClient(client)
-    }
-    
-    func retryLockAcquisition() {
-        guard let lockManager else {
-            return
-        }
-        Task {
-            await lockManager.retryAcquisition()
-        }
     }
     
     nonisolated func acquireKeepAlive(
@@ -519,6 +513,9 @@ final class AppSessionHost {
                 case .invalidated:
                     Keychain.shared.clearPIN()
                     self.signedInSession?.walletConnect.disconnectAllSessions()
+                    // This task is the lifecycle task. Detach it first, otherwise it's cancelled and
+                    // fails to wait for the lock below.
+                    self.clientLifecycleTask = nil
                     self.invalidateSignedInSession()
                     
                     WKWebsiteDataStore.default().removeAuthenticationRelatedData()
@@ -551,17 +548,16 @@ final class AppSessionHost {
                         if MixinClientError.isLifecycleInterruption(error) {
                             self.updateSessionState(.launching)
                             if case .held = lockManager.currentState {
-                                self.openInitialClientIfHeld(manager: lockManager)
+                                self.openInitialClient(manager: lockManager)
                             }
                         } else {
-                            self.reporter.report(error: error)
                             self.updateSessionState(.failed(error))
                         }
                     } catch {
                         if MixinClientError.isLifecycleInterruption(error) {
                             self.updateSessionState(.launching)
                             if case .held = lockManager.currentState {
-                                self.openInitialClientIfHeld(manager: lockManager)
+                                self.openInitialClient(manager: lockManager)
                             }
                         } else {
                             self.reporter.report(error: error)
@@ -671,7 +667,7 @@ final class AppSessionHost {
         }
     }
     
-    private func openInitialClientIfHeld(manager: ProcessLockManager) {
+    private func openInitialClient(manager: ProcessLockManager) {
         guard openClientTask == nil else {
             return
         }
@@ -682,31 +678,45 @@ final class AppSessionHost {
             guard let self else {
                 return
             }
-            do {
-                let initial = try await manager.openInitialClient()
-                guard !Task.isCancelled else {
+            while true {
+                do throws(MixinClientError) {
+                    let initial = try await manager.openInitialClient()
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                    if let metadata = manager.launchMetadata {
+                        self.firstLaunchDate = metadata.firstLaunchDate
+                        self.isFirstLaunch = metadata.isFirstLaunch
+                    }
+                    switch initial {
+                    case let .onboarding(onboarding):
+                        self.updateSessionState(.onboarding(onboarding))
+                    case let .signedIn(client):
+                        self.attachSignedInClient(client)
+                    }
                     return
-                }
-                if let metadata = manager.launchMetadata {
-                    self.firstLaunchDate = metadata.firstLaunchDate
-                    self.isFirstLaunch = metadata.isFirstLaunch
-                }
-                switch initial {
-                case let .onboarding(onboarding):
-                    self.updateSessionState(.onboarding(onboarding))
-                case let .signedIn(client):
-                    self.attachSignedInClient(client)
-                }
-            } catch MixinClientError.protectedDataUnavailable {
-                self.updateSessionState(.protectedDataUnavailable)
-            } catch let error as MixinClientError {
-                if !MixinClientError.isLifecycleInterruption(error) {
-                    self.reporter.report(error: error)
-                    self.updateSessionState(.failed(error))
-                }
-            } catch {
-                if !MixinClientError.isLifecycleInterruption(error) {
-                    self.reporter.report(error: error)
+                } catch .protectedDataUnavailable {
+                    self.updateSessionState(.protectedDataUnavailable)
+                    return
+                } catch .requiresUpdate {
+                    // Handled by lockObservationTask
+                    return
+                } catch {
+                    guard MixinClientError.isLifecycleInterruption(error) else {
+                        self.updateSessionState(.failed(error))
+                        return
+                    }
+                    // The lock may have been acquired again before this task ends, and lockObservationTask
+                    // ignores that because this task is running. Otherwise it opens the client later.
+                    guard !Task.isCancelled, case .held = manager.currentState else {
+                        return
+                    }
+                    switch self.sessionState {
+                    case .launching, .protectedDataUnavailable, .failed:
+                        continue
+                    case .onboarding, .signedIn, .requiresUpdate:
+                        return
+                    }
                 }
             }
         }
@@ -717,7 +727,38 @@ final class AppSessionHost {
         if case .requiresUpdate = sessionState {
             return
         }
+        let previousError: MixinClientError? = switch sessionState {
+        case let .failed(error):
+            error
+        case .launching, .protectedDataUnavailable, .requiresUpdate, .onboarding, .signedIn:
+            nil
+        }
         sessionState = newState
+        retryOpeningClientTask?.cancel()
+        retryOpeningClientTask = nil
+        if case let .failed(error) = newState {
+            // Don't report the same error on every retry
+            if error != previousError {
+                reporter.report(error: error)
+                logs.general.error(
+                    category: "AppSessionHost",
+                    message: "Failed to open client, will retry: \(error)",
+                )
+            }
+            // `ProcessLockManager` keeps waiting for a busy lock by itself. This is for other errors,
+            // e.g. from the keychain or the databases, which may be temporary as well.
+            let delay = retryOpeningClientDelay
+            retryOpeningClientDelay = min(delay * 2, .seconds(30))
+            retryOpeningClientTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: delay)
+                guard let self, !Task.isCancelled, let lockManager = self.lockManager else {
+                    return
+                }
+                self.openInitialClient(manager: lockManager)
+            }
+        } else {
+            retryOpeningClientDelay = .seconds(1)
+        }
         delegate?.sessionHost(self, didChangeState: newState)
     }
     

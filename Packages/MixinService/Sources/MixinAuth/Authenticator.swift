@@ -111,6 +111,19 @@ package actor Authenticator {
         session = nil
     }
     
+    /// Undoes `signIn` when the client can't be opened with the new credentials.
+    package func rollBackSignIn() throws(AuthError) {
+        // Remove the account first. The session can't be restored without it, even if the keychain fails.
+        // The next sign-in removes the remaining items.
+        clearPersistedAccount()
+        userDefaults.signal.clearAll()
+        session = nil
+        // Mnemonics are saved before signing in. An account just created can't be recovered without them.
+        for key in AppGroupKeychain.Key.allCases where key != .mnemonics {
+            try keychain.removeData(for: key)
+        }
+    }
+    
 }
 
 // MARK: - Account persistence

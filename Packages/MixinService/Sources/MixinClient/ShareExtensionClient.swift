@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public actor ShareExtensionClient {
     
@@ -9,6 +10,11 @@ public actor ShareExtensionClient {
         let runtimePreemptionToken: DarwinNotificationToken
         let storagePreemptionToken: DarwinNotificationToken
         let fatalEventTask: Task<Void, Never>
+    }
+    
+    private struct OpeningState {
+        var isPreempted = false
+        var session: ShareSession?
     }
     
     private let configuration: MixinClientConfiguration
@@ -61,8 +67,14 @@ public actor ShareExtensionClient {
             if let existingOpen = inFlightOpen {
                 return await existingOpen.value
             }
-            if let activeState, activeState.session.isActive {
-                return .active(activeState.session)
+            if let activeState {
+                if activeState.session.isActive {
+                    return .active(activeState.session)
+                }
+                // An interrupted session still holds the lock. Release it, otherwise opening another
+                // one always finds the lock busy.
+                await close()
+                continue
             }
             
             let task = Task<ShareOpenOutcome, Never> { [self] in
@@ -96,39 +108,59 @@ public actor ShareExtensionClient {
                     return .degraded(.cancelled)
                 }
                 
-                self.suspensionGate.reset()
+                let suspensionGate = self.suspensionGate
+                suspensionGate.reset()
+                
+                // Observe before opening the databases, so that a request in the meantime is not missed.
+                let openingState = OSAllocatedUnfairLock(initialState: OpeningState())
+                let onPreemption: @Sendable () -> Void = {
+                    let session = openingState.withLock { state in
+                        state.isPreempted = true
+                        return state.session
+                    }
+                    if let session {
+                        session.notifyPreemption(reason: .preemptedByMainApp)
+                    } else {
+                        suspensionGate.interrupt()
+                    }
+                }
+                let runtimePreemptionToken = DarwinNotificationCenter.shared.observe(
+                    .mainAppDidRequestLock,
+                    handler: onPreemption,
+                )
+                let storagePreemptionToken = DarwinNotificationCenter.shared.observe(
+                    .mainAppDidRequestExclusiveStorage,
+                    handler: onPreemption,
+                )
                 
                 let lease = ExclusiveLease(id: UUID(), profile: .shareExtension, storageMode: .shared)
-                self.suspensionGate.setLease(lease)
+                suspensionGate.setLease(lease)
+                let abandon: (ExtensionDegradedReason) -> ShareOpenOutcome = { reason in
+                    runtimePreemptionToken.cancel()
+                    storagePreemptionToken.cancel()
+                    lease.revoke()
+                    suspensionGate.reset()
+                    lockHandle.release()
+                    let isPreempted = openingState.withLock { $0.isPreempted }
+                    return .degraded(isPreempted ? .preemptedByMainApp : reason)
+                }
                 let resources: UnlockedResources
                 do throws(MixinClientError) {
                     resources = try UnlockedResources(lease: lease)
                 } catch {
-                    lease.revoke()
-                    self.suspensionGate.reset()
-                    lockHandle.release()
-                    return .degraded(ExtensionDegradedReason(error))
+                    return abandon(ExtensionDegradedReason(error))
                 }
                 
                 let authSession = await resources.authenticator.session
                 guard !Task.isCancelled else {
-                    lease.revoke()
-                    self.suspensionGate.reset()
-                    lockHandle.release()
-                    return .degraded(.cancelled)
+                    return abandon(.cancelled)
                 }
                 guard let authSession else {
-                    lease.revoke()
-                    self.suspensionGate.reset()
-                    lockHandle.release()
-                    return .degraded(.signedOut)
+                    return abandon(.signedOut)
                 }
                 
                 guard !resources.userDefaults.global[.isClockSkewed] else {
-                    lease.revoke()
-                    self.suspensionGate.reset()
-                    lockHandle.release()
-                    return .degraded(.clockSkewed)
+                    return abandon(.clockSkewed)
                 }
                 
                 let runtime: SignedInRuntime
@@ -148,20 +180,26 @@ public actor ShareExtensionClient {
                         existingHTTP: nil,
                     )
                 } catch {
-                    lease.revoke()
-                    self.suspensionGate.reset()
-                    lockHandle.release()
-                    return .degraded(ExtensionDegradedReason(error))
+                    return abandon(ExtensionDegradedReason(error))
                 }
                 
                 let session = ShareSession(runtime: runtime, container: self.container)
-                let runtimePreemptionToken = DarwinNotificationCenter.shared.observe(.mainAppDidRequestLock) {
-                    session.notifyPreemption(reason: .preemptedByMainApp)
-                }
-                let storagePreemptionToken = DarwinNotificationCenter.shared.observe(.mainAppDidRequestExclusiveStorage) {
-                    session.notifyPreemption(reason: .preemptedByMainApp)
-                }
                 let events = await runtime.messaging.events()
+                
+                // Opening the databases is not cancellable, check again before handing out the session.
+                // From now on a preemption is delivered to the session.
+                let isPreempted = openingState.withLock { state in
+                    state.session = session
+                    return state.isPreempted
+                }
+                if isPreempted || Task.isCancelled || suspensionGate.isInterrupted {
+                    await runtime.teardown(
+                        timeout: self.configuration.teardownTimeout,
+                        suspensionGate: suspensionGate,
+                    )
+                    return abandon(.cancelled)
+                }
+                
                 let fatalEventTask = Task { [weak self] in
                     for await case let .fatal(event) in events {
                         guard let reason = resources.recordExtensionStop(for: event) else {

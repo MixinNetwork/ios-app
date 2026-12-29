@@ -283,9 +283,7 @@ public actor NotificationExtensionClient {
                     return .degraded(earlyDegrade)
                 }
                 if Task.isCancelled {
-                    controlState.withLock { state in
-                        _ = state.operations.removeValue(forKey: operationID)
-                    }
+                    removeOperation(id: operationID, sessionID: openingID)
                     return .degraded(.cancelled)
                 }
                 opening.waiterIDs.insert(operationID)
@@ -313,9 +311,7 @@ public actor NotificationExtensionClient {
                     return .degraded(earlyDegrade)
                 }
                 if Task.isCancelled {
-                    controlState.withLock { state in
-                        _ = state.operations.removeValue(forKey: operationID)
-                    }
+                    removeOperation(id: operationID, sessionID: activeID)
                     return .degraded(.cancelled)
                 }
                 active.activeOperationIDs.insert(operationID)
@@ -705,6 +701,24 @@ public actor NotificationExtensionClient {
         actions.suspensionGate?.interrupt()
     }
     
+    /// Removes a finished operation. Interrupts the session if the remaining ones have all expired,
+    /// `cancelForExpiration(operationID:)` left it running for this operation.
+    private nonisolated func removeOperation(id: UUID, sessionID: UUID) {
+        let suspensionGate: SuspensionGate? = controlState.withLock { state in
+            guard state.sessionID == sessionID, state.operations.removeValue(forKey: id) != nil else {
+                return nil
+            }
+            let hasOnlyExpiredOperations = !state.operations.isEmpty
+                && state.operations.values.allSatisfy(\.isExpired)
+            guard hasOnlyExpiredOperations, state.sessionInterruptionReason == nil else {
+                return nil
+            }
+            state.sessionInterruptionReason = .timedOut
+            return state.suspensionGate
+        }
+        suspensionGate?.interrupt()
+    }
+    
     private func finishOpeningAndRun<Result: Sendable>(
         sessionID: UUID,
         operationID: UUID,
@@ -738,11 +752,7 @@ public actor NotificationExtensionClient {
                         if opening.waiterIDs.count > 1 {
                             opening.waiterIDs.remove(operationID)
                             sessionState = .opening(opening)
-                            controlState.withLock { state in
-                                if state.sessionID == sessionID {
-                                    _ = state.operations.removeValue(forKey: operationID)
-                                }
-                            }
+                            removeOperation(id: operationID, sessionID: sessionID)
                             continuation.resume(returning: .degraded(immediateReason))
                             return
                         }
@@ -824,11 +834,7 @@ public actor NotificationExtensionClient {
             opening.cancelledWaiterIDs.remove(operationID)
             let continuation = opening.waiters.removeValue(forKey: operationID)
             sessionState = .opening(opening)
-            controlState.withLock { state in
-                if state.sessionID == sessionID {
-                    _ = state.operations.removeValue(forKey: operationID)
-                }
-            }
+            removeOperation(id: operationID, sessionID: sessionID)
             continuation?.resume(returning: .degraded(reason))
         } else {
             // Last waiter must stay attached until the open attempt releases any acquired lock.
@@ -957,18 +963,10 @@ public actor NotificationExtensionClient {
                 _ = await teardownTask.value
             } else {
                 sessionState = .active(active)
-                controlState.withLock { state in
-                    if state.sessionID == activeID {
-                        _ = state.operations.removeValue(forKey: operationID)
-                    }
-                }
+                removeOperation(id: operationID, sessionID: activeID)
             }
         } else {
-            controlState.withLock { state in
-                if state.sessionID == activeID {
-                    _ = state.operations.removeValue(forKey: operationID)
-                }
-            }
+            removeOperation(id: operationID, sessionID: activeID)
         }
         return outcome
     }

@@ -204,7 +204,10 @@ public actor OnboardingClient: ProcessLockParticipant {
             status = .suspended
             runtime.resources.lease.revoke()
             await fileLogSink.flush()
-        case .suspended, .invalidating, .invalidated:
+        case .invalidating:
+            // The sign-in is rolled back. Wait for the next activation.
+            status = .suspended
+        case .suspended, .invalidated:
             break
         }
     }

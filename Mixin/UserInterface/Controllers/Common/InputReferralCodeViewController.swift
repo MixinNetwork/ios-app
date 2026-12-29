@@ -21,9 +21,6 @@ final class InputReferralCodeViewController: UIViewController {
     
     private let initialCode: String?
     private let source: Source
-    private let codeCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
-    private let codeCount = 6
-    private let legacyCodeCount = 8
     
     private var isBusy = false {
         didSet {
@@ -174,14 +171,7 @@ final class InputReferralCodeViewController: UIViewController {
     }
     
     @objc private func detectCode() {
-        if let code = codeField.text,
-           code.count == codeCount || code.count == legacyCodeCount,
-           code.unicodeScalars.allSatisfy(codeCharacters.contains(_:))
-        {
-            confirmButton.isEnabled = true
-        } else {
-            confirmButton.isEnabled = false
-        }
+        confirmButton.isEnabled = codeField.text.map(Referral.Code.isValid) ?? false
     }
     
 }
@@ -196,12 +186,12 @@ extension InputReferralCodeViewController: UITextFieldDelegate {
     }
     
     func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
-        guard string.isEmpty || string.unicodeScalars.allSatisfy(codeCharacters.contains(_:)) else {
+        guard string.isEmpty || string.unicodeScalars.allSatisfy(Referral.Code.characters.contains(_:)) else {
             return false
         }
         let text = (textField.text ?? "") as NSString
         let newText = text.replacingCharacters(in: range, with: string)
-        return newText.count <= legacyCodeCount
+        return newText.count <= Referral.Code.legacyLength
     }
     
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {

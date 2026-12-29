@@ -10,6 +10,13 @@ struct Referral: Decodable {
             case isDefault = "is_default"
         }
         
+        static let characters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+        static let legacyLength = 8
+        
+        static func isValid(_ code: String) -> Bool {
+            (code.count == 6 || code.count == legacyLength) && code.unicodeScalars.allSatisfy(characters.contains)
+        }
+        
         let code: String
         let inviterPercent: String
         let isDefault: Bool

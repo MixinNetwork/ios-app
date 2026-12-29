@@ -8,12 +8,14 @@ final class AppsFlyerService: NSObject {
     static let shared = AppsFlyerService()
     static let didResolveDeepLinkNotification = Notification.Name("one.mixin.messenger.AppsFlyerService.didResolveDeepLink")
     
-    private let oneLinkHost = "mixin.onelink.me"
-    
     private var hasConfigured = false
     
     private override init() {
         super.init()
+    }
+    
+    func isOneLink(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.lowercased() == "mixin.onelink.me"
     }
     
     func configure() {
@@ -70,7 +72,7 @@ final class AppsFlyerService: NSObject {
                 try await AppsFlyerLib.shared().start()
                 if let deeplink = AppGroupUserDefaults.pendingAppsFlyerDeeplink {
                     AppGroupUserDefaults.pendingAppsFlyerDeeplink = nil
-                    if let url = URL(string: deeplink), url.host?.lowercased() == oneLinkHost {
+                    if let url = URL(string: deeplink), isOneLink(url) {
                         AppsFlyerLib.shared().handleUniversalLink(url)
                     }
                 }
@@ -94,19 +96,19 @@ final class AppsFlyerService: NSObject {
     func report(event: Reporter.Event, tags: [String: String]?) {
         switch event {
         case .buyStart,
-             .tradeSpotStart,
-             .tradeSpotEnd,
-             .tradePerpsOpenStart,
-             .tradePerpsOpenEnd,
-             .tradePerpsCloseStart,
-             .tradePerpsCloseEnd,
-             .receiveStart,
-             .receiveEnd,
-             .receiveSuccess,
-             .sendStart,
-             .sendEnd,
-             .signUpAccountCreated,
-             .signUpStart:
+                .tradeSpotStart,
+                .tradeSpotEnd,
+                .tradePerpsOpenStart,
+                .tradePerpsOpenEnd,
+                .tradePerpsCloseStart,
+                .tradePerpsCloseEnd,
+                .receiveStart,
+                .receiveEnd,
+                .receiveSuccess,
+                .sendStart,
+                .sendEnd,
+                .signUpAccountCreated,
+                .signUpStart:
             AppsFlyerLib.shared().logEvent(event.rawValue, withValues: tags)
         case .loginEnd:
             AppsFlyerLib.shared().logEvent(AFEventLogin, withValues: tags)
@@ -120,23 +122,22 @@ final class AppsFlyerService: NSObject {
     }
     
     func handleURL(_ url: URL) -> Bool {
-        guard url.host?.lowercased() == oneLinkHost else {
+        guard isOneLink(url) else {
             return false
         }
         if hasConfigured {
-            AppsFlyerLib.shared().handleOpen(url, options: nil)
-            return true
+            AppsFlyerLib.shared().handleUniversalLink(url)
         } else {
             AppGroupUserDefaults.pendingAppsFlyerDeeplink = url.absoluteString
-            return true
         }
+        return true
     }
     
     // A nil result lets the scene route activities that do not belong to AppsFlyer.
     func handleUserActivity(_ userActivity: NSUserActivity) -> Bool? {
         if userActivity.activityType == NSUserActivityTypeBrowsingWeb,
            let url = userActivity.webpageURL,
-           url.host?.lowercased() == oneLinkHost
+           isOneLink(url)
         {
             if hasConfigured {
                 return AppsFlyerLib.shared().continue(userActivity, restorationHandler: nil)
@@ -208,11 +209,18 @@ extension AppsFlyerService: AppsFlyerDeepLinkDelegate {
                 return
             }
             Logger.general.info(category: "AppsFlyer", message: "Referral code: \(referralCode)")
-            AppGroupUserDefaults.appsFlyerReferralCode = referralCode
-            AppGroupUserDefaults.appsFlyerReferralCodeSavedAt = Date()
             DispatchQueue.main.async {
-                reporter.report(event: .referralStart, tags: ["source": "signup"])
-                NotificationCenter.default.post(name: Self.didResolveDeepLinkNotification, object: self)
+                if !deepLink.isDeferred,
+                   LoginManager.shared.isLoggedIn,
+                   let container = UIApplication.shared.homeContainerViewController
+                {
+                    container.presentReferralInput(code: referralCode)
+                } else {
+                    AppGroupUserDefaults.appsFlyerReferralCode = referralCode
+                    AppGroupUserDefaults.appsFlyerReferralCodeSavedAt = Date()
+                    reporter.report(event: .referralStart, tags: ["source": "signup"])
+                    NotificationCenter.default.post(name: Self.didResolveDeepLinkNotification, object: self)
+                }
             }
         case .failure:
             Logger.general.error(category: "AppsFlyer", message: "Deeplink failed: \(String(describing: result.error))")

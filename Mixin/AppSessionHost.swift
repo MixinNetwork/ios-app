@@ -25,7 +25,9 @@ final class AppSessionHost {
     }
     
     static let fiatCurrencyDidChangeNotification = Notification.Name("one.mixin.services.current.currency.did.change")
-    
+
+    private static let badgeUpdateInterval: Duration = .seconds(1)
+
     let reporter: MixinErrorReporter
     let lockManager: ProcessLockManager?
     
@@ -78,6 +80,7 @@ final class AppSessionHost {
     private var clientAccountTask: Task<Void, Never>?
     private var remoteNotificationTask: Task<Void, Never>?
     private var badgeUpdateTask: Task<Void, Never>?
+    private var needsBadgeUpdate = false
     
     /// Replies reported as not sent, but still queued. Withdraw the notification once they are sent.
     private var unsentReplyMessageIDs: Set<String> = []
@@ -339,32 +342,52 @@ final class AppSessionHost {
         }
     }
     
+    /// Updates immediately if there is no recent update. Otherwise requests are combined into
+    /// a single update after `badgeUpdateInterval`.
     func updateApplicationIconBadgeNumber() {
         guard let client = signedInClient else {
             return
         }
-        badgeUpdateTask?.cancel()
+        needsBadgeUpdate = true
+        guard badgeUpdateTask == nil else {
+            return
+        }
         badgeUpdateTask = Task { @MainActor [weak self] in
-            do {
-                guard try await !(client.needsDatabaseUpgrade()) else {
+            // Once cancelled, `badgeUpdateTask` may belong to another session. Leave it untouched.
+            while !Task.isCancelled {
+                guard let self, self.needsBadgeUpdate else {
+                    self?.badgeUpdateTask = nil
                     return
                 }
-                let unread = try await client.conversations.unreadMessageCountWithoutMuted()
-                guard !Task.isCancelled, self?.signedInClient === client else {
-                    return
-                }
-                UIApplication.shared.applicationIconBadgeNumber = min(99, unread)
-            } catch {
-                if !MixinClientError.isLifecycleInterruption(error) {
-                    client.logs.general.error(
-                        category: "AppSessionHost",
-                        message: "Failed to update badge count: \(error)",
-                    )
-                }
+                // Reset before reading, any request during the read needs another update
+                self.needsBadgeUpdate = false
+                await self.performBadgeUpdate(client: client)
+                try? await Task.sleep(for: Self.badgeUpdateInterval)
             }
         }
     }
-    
+
+    private func performBadgeUpdate(client: MixinClient) async {
+        do {
+            guard try await !(client.needsDatabaseUpgrade()) else {
+                return
+            }
+            let unread = try await client.conversations.unreadMessageCountWithoutMuted()
+            guard !Task.isCancelled, signedInClient === client else {
+                return
+            }
+            UIApplication.shared.applicationIconBadgeNumber = min(99, unread)
+        } catch {
+            // Cancelled only when the session is invalidated
+            if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                client.logs.general.error(
+                    category: "AppSessionHost",
+                    message: "Failed to update badge count: \(error)",
+                )
+            }
+        }
+    }
+
     private func performNotificationReply(
         _ reply: NotificationManager.Reply,
     ) async -> NotificationManager.ReplyFailure? {
@@ -457,8 +480,9 @@ final class AppSessionHost {
         remoteNotificationTask = nil
         badgeUpdateTask?.cancel()
         badgeUpdateTask = nil
+        needsBadgeUpdate = false
     }
-    
+
     private func attachSignedInClient(_ client: MixinClient) {
         if case .requiresUpdate = sessionState {
             return

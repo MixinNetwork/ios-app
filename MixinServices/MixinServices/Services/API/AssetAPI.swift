@@ -125,6 +125,23 @@ public final class AssetAPI: MixinAPI {
         request(method: .get, path: "/network/ticker?asset=\(asset)&offset=\(offset)", completion: completion)
     }
     
+    private struct TickersRequest: Encodable {
+
+        let assetIDs: [String]
+        let offset: String
+
+        enum CodingKeys: String, CodingKey {
+            case assetIDs = "asset_ids"
+            case offset
+        }
+
+    }
+
+    public static func tickers(assetIDs: [String], offset: String) async throws -> [TickerResponse] {
+        let body = TickersRequest(assetIDs: assetIDs, offset: offset)
+        return try await request(method: .post, path: "/network/tickers", parameters: body)
+    }
+
     public static func chains(completion: @escaping (MixinAPI.Result<[Chain]>) -> Void) {
         request(method: .get, path: Path.chains, completion: completion)
     }

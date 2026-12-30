@@ -19,11 +19,41 @@ public final class OutputDAO: UserDatabaseDAO {
     }
     
     public func latestOutputSequence() -> Int? {
-        db.select(with: "SELECT sequence FROM outputs ORDER BY sequence DESC LIMIT 1")
+        latestOutputSequence(database: db)
+    }
+    
+    public func latestOutputSequence(database: Database) -> Int? {
+        database.select(with: "SELECT sequence FROM outputs ORDER BY sequence DESC LIMIT 1")
     }
     
     public func latestOutputSequence(asset: String) -> Int? {
         db.select(with: "SELECT sequence FROM outputs WHERE asset = ? ORDER BY sequence DESC LIMIT 1", arguments: [asset])
+    }
+    
+    public func unspentOutputAmounts() -> [OutputAmount] {
+        unspentOutputAmounts(database: db)
+    }
+    
+    public func unspentOutputAmounts(database: Database) -> [OutputAmount] {
+        let sql = """
+        SELECT asset, amount, inscription_hash
+        FROM outputs
+        WHERE state IN ('unspent', 'pending')
+            AND (inscription_hash IS NULL OR inscription_hash = '')
+        """
+        return database.select(with: sql)
+    }
+    
+    public func unspentOutputAmounts(upToSequence maxSequence: Int64, database: Database) -> [OutputAmount] {
+        let sql = """
+        SELECT asset, amount, inscription_hash
+        FROM outputs
+        WHERE state IN ('unspent', 'pending')
+            AND sequence > 0
+            AND sequence <= ?
+            AND (inscription_hash IS NULL OR inscription_hash = '')
+        """
+        return database.select(with: sql, arguments: [maxSequence])
     }
     
     public func availableOutputs(asset: String, limit: Int) -> [Output] {

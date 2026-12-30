@@ -117,6 +117,7 @@ final class HomeContainerViewController: UIViewController {
             }
             let job = SyncOutputsJob()
             ConcurrentJobQueue.shared.addJob(job: job)
+            ConcurrentJobQueue.shared.addJob(job: SyncPrivacyBalanceHistoryJob())
         }
         clipSwitcher.loadClipsFromPreviousSession()
         WalletConnectService.shared.reloadSessions()

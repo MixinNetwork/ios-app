@@ -1887,6 +1887,8 @@
 "title_participants_count" = "%d участников";
 "to" = "В";
 "today" = "Сегодня";
+"today_pnl" = "PnL за сегодня";
+"today_pnl_desc" = "Изменение стоимости ваших активов по сравнению с 00:00 сегодняшнего дня по местному часовому поясу, включая входящие и исходящие переводы.\n\nПримечание: Денежный счет, Счёт Earn, позиции и коллекционные предметы не учитываются в расчёте PnL за сегодня.";
 "token" = "Токен";
 "top_count" = "Лучшие %d";
 "top_gainers" = "Лидеры роста";
@@ -2095,6 +2097,7 @@
 "wallet" = "Кошелек";
 "wallet_already_added" = "Этот кошелек уже добавлен";
 "wallet_already_imported" = "Этот кошелек уже импортирован";
+"wallet_balance_no_data" = "История баланса недоступна";
 "wallet_buy_option_apple_pay_or_card" = "Apple Pay или Card";
 "wallet_buy_option_apple_pay_or_card_desc" = "Используйте Apple Pay, кредитную или дебетовую карту, чтобы мгновенно покупать криптовалюту.";
 "wallet_buy_option_bank_transfer" = "Банковский перевод";

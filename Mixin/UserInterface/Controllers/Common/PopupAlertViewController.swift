@@ -159,4 +159,12 @@ extension PopupAlertViewController {
         )
     }
     
+    static func todayPnL() -> PopupAlertViewController {
+        PopupAlertViewController(
+            title: R.string.localizable.today_pnl(),
+            description: R.string.localizable.today_pnl_desc(),
+            buttonTitle: R.string.localizable.got_it(),
+        )
+    }
+    
 }

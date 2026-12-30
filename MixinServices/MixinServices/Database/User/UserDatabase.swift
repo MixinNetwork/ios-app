@@ -1163,14 +1163,6 @@ public final class UserDatabase: Database {
                 PRIMARY KEY(`kernel_asset_id`, `bucket_hour`)
             )
             """)
-            try db.execute(sql: """
-            DELETE FROM properties
-            WHERE key GLOB 'asset_prices:*'
-               OR key GLOB 'asset_price_sync_state:*'
-               OR key GLOB 'privacy_balance_delta:*'
-               OR key GLOB 'privacy_balance_sync_state:*'
-               OR key = 'asset_price_cache_version'
-            """)
         }
         
         return migrator

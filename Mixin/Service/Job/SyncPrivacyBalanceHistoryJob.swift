@@ -125,21 +125,7 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                 Logger.general.error(category: "SyncPrivacyBalanceHistory", message: "Failed to prepare cache: \(error)")
                 return
             }
-            var existing = PrivacyBalanceHistoryDAO.shared.syncState(userID: userID, database: database)
-            if let existingState = existing, existingState.anchorHour > 0 {
-                do {
-                    guard try PrivacyBalanceHistoryDAO.shared.clearAll(
-                        database: database,
-                        shouldCommit: shouldCommit,
-                    ) else {
-                        return
-                    }
-                } catch {
-                    Logger.general.error(category: "SyncPrivacyBalanceHistory", message: "Failed to reset legacy state: \(error)")
-                    return
-                }
-                existing = nil
-            }
+            let existing = PrivacyBalanceHistoryDAO.shared.syncState(userID: userID, database: database)
             let wasAlreadyCompleted = existing?.completed == true
             var state = existing ?? PrivacyBalanceSyncState(
                 userID: userID,

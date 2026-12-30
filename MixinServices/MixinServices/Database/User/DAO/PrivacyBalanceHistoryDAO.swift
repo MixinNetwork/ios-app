@@ -86,20 +86,6 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
         }
     }
     
-    public func clearAll(database: Database, shouldCommit: () -> Bool) throws -> Bool {
-        try database.writeAndReturnError { db in
-            guard shouldCommit() else {
-                return false
-            }
-            try db.execute(sql: "DELETE FROM privacy_balance_hourly_deltas")
-            try db.execute(
-                sql: "DELETE FROM properties WHERE key GLOB ?",
-                arguments: [Self.syncStateKeyPrefix + "*"],
-            )
-            return true
-        }
-    }
-    
     public func applyPageDeltas(
         pageDeltas: [DeltaKey: Decimal],
         expectedLastSequence: Int64,

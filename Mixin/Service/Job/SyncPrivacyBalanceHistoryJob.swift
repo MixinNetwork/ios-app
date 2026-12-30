@@ -158,14 +158,9 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                     if rawOutputs.isEmpty {
                         if !state.completed || state.syncedToHour < currentHour {
                             let expectedLastSequence = state.lastSequence
-                            let nextState = PrivacyBalanceSyncState(
-                                userID: state.userID,
-                                lastSequence: expectedLastSequence,
-                                anchorHour: state.anchorHour,
-                                syncedToHour: currentHour,
-                                lastPrunedAt: state.lastPrunedAt,
-                                completed: true,
-                            )
+                            var nextState = state
+                            nextState.syncedToHour = currentHour
+                            nextState.completed = true
                             let applied = try PrivacyBalanceHistoryDAO.shared.applyPageDeltas(
                                 pageDeltas: [:],
                                 expectedLastSequence: expectedLastSequence,
@@ -195,16 +190,12 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                     touchedKernelAssets.formUnion(pageAssets)
                     
                     let reachedEnd = rawOutputs.count < self.pageLimit || pageMaxSequence <= expectedLastSequence
-                    let nextLastSequence = max(expectedLastSequence, pageMaxSequence)
-                    let nextCompleted = state.completed || reachedEnd
-                    let nextState = PrivacyBalanceSyncState(
-                        userID: state.userID,
-                        lastSequence: nextLastSequence,
-                        anchorHour: state.anchorHour,
-                        syncedToHour: reachedEnd ? currentHour : state.syncedToHour,
-                        lastPrunedAt: state.lastPrunedAt,
-                        completed: nextCompleted,
-                    )
+                    var nextState = state
+                    nextState.lastSequence = max(expectedLastSequence, pageMaxSequence)
+                    if reachedEnd {
+                        nextState.syncedToHour = currentHour
+                        nextState.completed = true
+                    }
                     let applied = try PrivacyBalanceHistoryDAO.shared.applyPageDeltas(
                         pageDeltas: pageDeltas,
                         expectedLastSequence: expectedLastSequence,
@@ -413,14 +404,8 @@ final class SyncPrivacyBalanceHistoryJob: AsynchronousJob, @unchecked Sendable {
                     throw CancellationError()
                 }
                 return rawOutputs
-            } catch MixinAPIError.response(MixinAPIResponseError.tooManyRequests) where attempt < self.maxRateLimitRetries {
-                guard shouldCommit() else {
-                    throw CancellationError()
-                }
-                try await Task.sleep(nanoseconds: (self.rateLimitBaseDelaySeconds << attempt) * NSEC_PER_SEC)
-                attempt += 1
-            } catch let MixinAPIError.httpTransport(.responseValidationFailed(reason: .unacceptableStatusCode(code)))
-                where code == 429 && attempt < self.maxRateLimitRetries
+            } catch MixinAPIError.response(MixinAPIResponseError.tooManyRequests) where attempt < self.maxRateLimitRetries,
+                    MixinAPIError.httpTransport(.responseValidationFailed(reason: .unacceptableStatusCode(429))) where attempt < self.maxRateLimitRetries
             {
                 guard shouldCommit() else {
                     throw CancellationError()

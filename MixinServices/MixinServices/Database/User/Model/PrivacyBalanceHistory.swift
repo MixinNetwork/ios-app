@@ -36,11 +36,11 @@ extension PrivacyBalanceHourlyDelta: TableRecord, PersistableRecord {
 public struct PrivacyBalanceSyncState: Equatable {
     
     public let userID: String
-    public let lastSequence: Int64
+    public var lastSequence: Int64
     public let anchorHour: Int64
-    public let syncedToHour: Int64
+    public var syncedToHour: Int64
     public let lastPrunedAt: Int64
-    public let completed: Bool
+    public var completed: Bool
     
     public init(
         userID: String,

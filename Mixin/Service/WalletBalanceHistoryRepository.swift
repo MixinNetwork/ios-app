@@ -321,11 +321,7 @@ final class WalletBalanceHistoryRepository: @unchecked Sendable {
                         }
                     }
                     let shouldCommit: () -> Bool = {
-                        !Task.isCancelled
-                            && !MixinService.isStopProcessMessages
-                            && LoginManager.shared.isLoggedIn
-                            && LoginManager.shared.account?.userID == userID
-                            && UserDatabase.current === database
+                        (try? Self.checkPriceSync(userID: userID, database: database)) != nil
                     }
                     try Self.checkPriceSync(userID: userID, database: database)
                     try AssetPriceHistoryDAO.shared.ensureCacheVersion(

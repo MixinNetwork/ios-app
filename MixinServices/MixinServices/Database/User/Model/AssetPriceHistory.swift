@@ -45,12 +45,12 @@ extension AssetPriceHistory: TableRecord, PersistableRecord {
 public struct AssetPriceSyncState: Equatable {
     
     public let assetID: String
-    public let hourlySyncedTo: Int64
-    public let hour6SyncedTo: Int64
-    public let dailySyncedTo: Int64
-    public let weeklySyncedTo: Int64
-    public let allSyncedTo: Int64
-    public let allSyncedFrom: Int64
+    public private(set) var hourlySyncedTo: Int64
+    public private(set) var hour6SyncedTo: Int64
+    public private(set) var dailySyncedTo: Int64
+    public private(set) var weeklySyncedTo: Int64
+    public private(set) var allSyncedTo: Int64
+    public private(set) var allSyncedFrom: Int64
     
     public init(
         assetID: String,
@@ -92,61 +92,25 @@ public struct AssetPriceSyncState: Equatable {
         syncedTo: Int64,
         allSyncedFrom: Int64? = nil,
     ) -> AssetPriceSyncState {
-        let nextAllSyncedFrom = allSyncedFrom ?? self.allSyncedFrom
+        var state = self
         switch granularity {
         case AssetPriceHistory.Granularity.hourly.rawValue:
-            return AssetPriceSyncState(
-                assetID: assetID,
-                hourlySyncedTo: syncedTo,
-                hour6SyncedTo: hour6SyncedTo,
-                dailySyncedTo: dailySyncedTo,
-                weeklySyncedTo: weeklySyncedTo,
-                allSyncedTo: allSyncedTo,
-                allSyncedFrom: nextAllSyncedFrom,
-            )
+            state.hourlySyncedTo = syncedTo
         case AssetPriceHistory.Granularity.hour6.rawValue:
-            return AssetPriceSyncState(
-                assetID: assetID,
-                hourlySyncedTo: hourlySyncedTo,
-                hour6SyncedTo: syncedTo,
-                dailySyncedTo: dailySyncedTo,
-                weeklySyncedTo: weeklySyncedTo,
-                allSyncedTo: allSyncedTo,
-                allSyncedFrom: nextAllSyncedFrom,
-            )
+            state.hour6SyncedTo = syncedTo
         case AssetPriceHistory.Granularity.daily.rawValue:
-            return AssetPriceSyncState(
-                assetID: assetID,
-                hourlySyncedTo: hourlySyncedTo,
-                hour6SyncedTo: hour6SyncedTo,
-                dailySyncedTo: syncedTo,
-                weeklySyncedTo: weeklySyncedTo,
-                allSyncedTo: allSyncedTo,
-                allSyncedFrom: nextAllSyncedFrom,
-            )
+            state.dailySyncedTo = syncedTo
         case AssetPriceHistory.Granularity.weekly.rawValue:
-            return AssetPriceSyncState(
-                assetID: assetID,
-                hourlySyncedTo: hourlySyncedTo,
-                hour6SyncedTo: hour6SyncedTo,
-                dailySyncedTo: dailySyncedTo,
-                weeklySyncedTo: syncedTo,
-                allSyncedTo: allSyncedTo,
-                allSyncedFrom: nextAllSyncedFrom,
-            )
+            state.weeklySyncedTo = syncedTo
         case AssetPriceHistory.Granularity.all.rawValue:
-            return AssetPriceSyncState(
-                assetID: assetID,
-                hourlySyncedTo: hourlySyncedTo,
-                hour6SyncedTo: hour6SyncedTo,
-                dailySyncedTo: dailySyncedTo,
-                weeklySyncedTo: weeklySyncedTo,
-                allSyncedTo: syncedTo,
-                allSyncedFrom: nextAllSyncedFrom,
-            )
+            state.allSyncedTo = syncedTo
         default:
             return self
         }
+        if let allSyncedFrom {
+            state.allSyncedFrom = allSyncedFrom
+        }
+        return state
     }
     
 }

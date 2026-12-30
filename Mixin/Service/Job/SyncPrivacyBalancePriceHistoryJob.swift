@@ -51,16 +51,7 @@ final class SyncPrivacyBalancePriceHistoryJob: AsynchronousJob, @unchecked Senda
     
     override func execute() -> Bool {
         guard LoginManager.shared.isLoggedIn, ReachabilityManger.shared.isReachable else {
-            for range in ranges {
-                NotificationCenter.default.post(
-                    onMainThread: Self.didFinishNotification,
-                    object: self,
-                    userInfo: [
-                        UserInfoKey.range: range,
-                        UserInfoKey.didUpdate: false,
-                    ]
-                )
-            }
+            postDidFinish(ranges: ranges, didUpdate: false)
             return false
         }
         let ranges = self.ranges
@@ -75,16 +66,7 @@ final class SyncPrivacyBalancePriceHistoryJob: AsynchronousJob, @unchecked Senda
                 !self.isCancelled,
                 !MixinService.isStopProcessMessages
             else {
-                for range in ranges {
-                    NotificationCenter.default.post(
-                        onMainThread: Self.didFinishNotification,
-                        object: self,
-                        userInfo: [
-                            UserInfoKey.range: range,
-                            UserInfoKey.didUpdate: false,
-                        ]
-                    )
-                }
+                self.postDidFinish(ranges: ranges, didUpdate: false)
                 return
             }
             for range in ranges {
@@ -103,20 +85,26 @@ final class SyncPrivacyBalancePriceHistoryJob: AsynchronousJob, @unchecked Senda
                     shouldStop = WalletBalanceHistoryRepository.shouldStopPriceSync(after: error)
                     Logger.general.warn(category: "SyncPrivacyBalancePrices", message: "Range \(range.rawValue) failed: \(error)")
                 }
-                NotificationCenter.default.post(
-                    onMainThread: Self.didFinishNotification,
-                    object: self,
-                    userInfo: [
-                        UserInfoKey.range: range,
-                        UserInfoKey.didUpdate: didUpdate,
-                    ]
-                )
+                self.postDidFinish(ranges: [range], didUpdate: didUpdate)
                 if shouldStop {
                     break
                 }
             }
         }
         return true
+    }
+    
+    private func postDidFinish(ranges: [BalanceHistoryRange], didUpdate: Bool) {
+        for range in ranges {
+            NotificationCenter.default.post(
+                onMainThread: Self.didFinishNotification,
+                object: self,
+                userInfo: [
+                    UserInfoKey.range: range,
+                    UserInfoKey.didUpdate: didUpdate,
+                ]
+            )
+        }
     }
     
 }

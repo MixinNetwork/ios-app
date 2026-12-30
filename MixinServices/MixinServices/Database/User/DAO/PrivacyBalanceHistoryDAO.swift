@@ -157,17 +157,10 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
             }
             targetByBucket = targetByBucket.filter { $0.value != 0 }
             
-            let nextSyncedToHour = max(current.syncedToHour, syncedToHour)
+            var updated = current
+            updated.syncedToHour = max(current.syncedToHour, syncedToHour)
             if existingByBucket == targetByBucket {
-                if nextSyncedToHour != current.syncedToHour {
-                    let updated = PrivacyBalanceSyncState(
-                        userID: userID,
-                        lastSequence: current.lastSequence,
-                        anchorHour: current.anchorHour,
-                        syncedToHour: nextSyncedToHour,
-                        lastPrunedAt: current.lastPrunedAt,
-                        completed: current.completed,
-                    )
+                if updated.syncedToHour != current.syncedToHour {
                     try Self.saveSyncState(updated, db: db)
                 }
                 return .unchanged
@@ -183,14 +176,6 @@ public final class PrivacyBalanceHistoryDAO: UserDatabaseDAO {
                 let value = WalletBalanceCalculator.plainDecimalString(amount)
                 try insert.execute(arguments: [kernelAssetID, bucketHour, value])
             }
-            let updated = PrivacyBalanceSyncState(
-                userID: userID,
-                lastSequence: current.lastSequence,
-                anchorHour: current.anchorHour,
-                syncedToHour: nextSyncedToHour,
-                lastPrunedAt: current.lastPrunedAt,
-                completed: current.completed,
-            )
             try Self.saveSyncState(updated, db: db)
             return .updated
         }

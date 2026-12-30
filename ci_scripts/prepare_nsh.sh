@@ -39,3 +39,5 @@ rm -rf "$embedded/Modules"
 if [ "${CODE_SIGNING_ALLOWED:-NO}" = YES ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
     codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$embedded"
 fi
+
+/bin/sh "$SRCROOT/ci_scripts/prepare_perps.sh" "$version"

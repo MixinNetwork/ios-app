@@ -142,7 +142,15 @@ extension SignalProtocolEngine {
     ) throws(SignalProtocolError) {
         let preKeyPtr: OpaquePointer?
         if let preKeyPublic = bundle.preKeyPublic {
-            preKeyPtr = try decodePublicKey(preKeyPublic)
+            do throws(SignalProtocolError) {
+                preKeyPtr = try decodePublicKey(preKeyPublic)
+            } catch {
+                // The one-time key is optional. Go on without an invalid one, like Android.
+                guard error == .invalidKey else {
+                    throw error
+                }
+                preKeyPtr = nil
+            }
         } else {
             preKeyPtr = nil
         }

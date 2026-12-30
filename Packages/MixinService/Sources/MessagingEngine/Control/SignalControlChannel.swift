@@ -20,9 +20,8 @@ actor SignalControlChannel {
     private let eventBus: MessagingEventBus
     private let logger: MixinLogger
     
-    private typealias ConversationRetries = [String: (after: ContinuousClock.Instant, delay: Duration)]
-    
     private var worker: (task: Task<Void, Never>, wake: AsyncStream<Void>.Continuation)?
+    private var retries: [String: (after: ContinuousClock.Instant, delay: Duration)] = [:]
     
     init(
         process: ProcessProfile,
@@ -68,15 +67,15 @@ actor SignalControlChannel {
             return
         }
         
+        retries.removeAll()
         let (wakes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let task = Task { [weak self, weak scheduler] in
             var iterator = wakes.makeAsyncIterator()
-            var retries = ConversationRetries()
             var retryDelay = Self.baseRetryDelay
             while !Task.isCancelled {
                 let step: DrainStep
                 if let self, let scheduler {
-                    step = await self.processNextJob(actions: actions, retries: &retries, scheduler: scheduler)
+                    step = await self.processNextJob(actions: actions, scheduler: scheduler)
                 } else {
                     return
                 }
@@ -117,6 +116,12 @@ actor SignalControlChannel {
         worker?.wake.yield(())
     }
     
+    /// Failures from before the connection was restored must not delay the jobs any longer.
+    func resumeAfterReconnection() {
+        retries.removeAll()
+        worker?.wake.yield(())
+    }
+    
     private enum DrainStep {
         case empty
         case processed
@@ -127,7 +132,6 @@ actor SignalControlChannel {
     
     private func processNextJob(
         actions: [String],
-        retries: inout ConversationRetries,
         scheduler: JobScheduler,
     ) async -> DrainStep {
         let deferred = retries.filter { $0.value.after > .now }.keys
@@ -256,7 +260,7 @@ actor SignalControlChannel {
         } catch where MessagingEngineError.isPermanentSignalFailure(error) {
             logger.error(
                 category: "SignalControlChannel",
-                message: "Dropping control job with unusable Signal identity",
+                message: "Dropping control job with unusable Signal identity or key",
                 metadata: [
                     "action": job.action,
                     "jobID": job.jobID,

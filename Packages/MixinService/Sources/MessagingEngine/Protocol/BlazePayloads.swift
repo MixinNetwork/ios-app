@@ -49,7 +49,8 @@ extension ConsumeSignalKeyResponse {
         case invalidIdentityKey
         case invalidSignedPreKey
         case invalidSignedPreKeySignature
-        case invalidOneTimePreKey
+        /// Signal refused the keys, for example because the signature doesn't match.
+        case rejected
     }
     
     public func makePreKeyBundle() throws(BundleConversionError) -> SignalPreKeyBundle {
@@ -62,14 +63,11 @@ extension ConsumeSignalKeyResponse {
         guard let signedPreKeySignature = Data(base64Encoded: signedPreKey.signature), !signedPreKeySignature.isEmpty else {
             throw .invalidSignedPreKeySignature
         }
-        let preKeyPublic: Data?
-        if let rawPreKey = oneTimePreKey.publicKey, !rawPreKey.isEmpty {
-            guard let decoded = Data(base64Encoded: rawPreKey) else {
-                throw .invalidOneTimePreKey
-            }
-            preKeyPublic = decoded
+        // The one-time key is optional. Go on without an invalid one, like Android.
+        let preKeyPublic: Data? = if let rawPreKey = oneTimePreKey.publicKey, !rawPreKey.isEmpty {
+            Data(base64Encoded: rawPreKey)
         } else {
-            preKeyPublic = nil
+            nil
         }
         return SignalPreKeyBundle(
             registrationID: registrationID,

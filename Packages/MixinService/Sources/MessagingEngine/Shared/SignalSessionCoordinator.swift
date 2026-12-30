@@ -74,8 +74,7 @@ actor SignalSessionCoordinator {
             )
             return false
         }
-        let bundle = try key.makePreKeyBundle()
-        try await signalEngine.processPreKeyBundle(bundle, for: recipientID)
+        try await processSignalKey(key, for: recipientID)
         return true
     }
     
@@ -271,8 +270,7 @@ actor SignalSessionCoordinator {
                     else {
                         continue
                     }
-                    let bundle = try key.makePreKeyBundle()
-                    try await signalEngine.processPreKeyBundle(bundle, for: recipientID)
+                    try await processSignalKey(key, for: recipientID)
                     let cipher = try await signalEngine.encryptSenderKey(
                         groupID: conversationID,
                         recipientID: recipientID,
@@ -389,8 +387,7 @@ actor SignalSessionCoordinator {
                 }
                 return false
             }
-            let bundle = try key.makePreKeyBundle()
-            try await signalEngine.processPreKeyBundle(bundle, for: recipientID)
+            try await processSignalKey(key, for: recipientID)
             let cipher = try await signalEngine.encryptSenderKey(
                 groupID: conversationID,
                 recipientID: recipientID,
@@ -449,6 +446,17 @@ actor SignalSessionCoordinator {
             try await userStore.participantSessions.resetSentToServer(conversationID: conversationID)
         }
         try await signalEngine.ensureSenderKeyExists(groupID: conversationID)
+    }
+    
+    private func processSignalKey(_ key: ConsumeSignalKeyResponse, for recipientID: String) async throws {
+        let bundle = try key.makePreKeyBundle()
+        do {
+            try await signalEngine.processPreKeyBundle(bundle, for: recipientID)
+        } catch SignalProtocolError.invalidKey, SignalProtocolError.invalidArgument {
+            // Unlike a broken local sender key, which also gives `invalidKey` but is replaced on retry,
+            // the recipient's key can't be fixed here.
+            throw ConsumeSignalKeyResponse.BundleConversionError.rejected
+        }
     }
     
     private func consumeSignalKeys(

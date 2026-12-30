@@ -815,6 +815,7 @@ actor ReceivePipeline {
                 conversationID: blazeData.conversationID,
                 senderID: blazeData.userID,
                 createdAt: blazeData.createdAt,
+                isRejoining: false,
             )
             needsConversationSync = conversation?.status == ConversationStatus.start.rawValue
             do {

@@ -32,6 +32,7 @@ actor CallSignalingChannel {
     private var worker: (task: Task<Void, Never>, wake: AsyncStream<Void>.Continuation)?
     private var queuedSignalPolicy: (@Sendable (MessageCategory) async -> Bool)?
     private var inFlightQueuedCallJob = false
+    private var retries: [String: (after: ContinuousClock.Instant, delay: Duration)] = [:]
     
     init(
         account: MessagingAccountContext,
@@ -63,12 +64,12 @@ actor CallSignalingChannel {
         guard process == .mainApp, worker == nil else {
             return
         }
+        retries.removeAll()
         let (wakes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let task = Task { [weak self] in
             var iterator = wakes.makeAsyncIterator()
-            var retries: [String: (after: ContinuousClock.Instant, delay: Duration)] = [:]
             var retryDelay = Self.baseRetryDelay
-            while !Task.isCancelled, let step = await self?.processNextQueuedCallJob(retries: &retries) {
+            while !Task.isCancelled, let step = await self?.processNextQueuedCallJob() {
                 switch step {
                 case .processed:
                     retryDelay = Self.baseRetryDelay
@@ -106,6 +107,12 @@ actor CallSignalingChannel {
         worker?.wake.yield(())
     }
     
+    /// Failures from before the connection was restored must not delay the jobs any longer.
+    func resumeAfterReconnection() {
+        retries.removeAll()
+        worker?.wake.yield(())
+    }
+    
     func setQueuedSignalPolicy(
         _ policy: (@Sendable (MessageCategory) async -> Bool)?,
     ) {
@@ -120,8 +127,22 @@ actor CallSignalingChannel {
             return true
         }
         do {
-            let jobs = try await userStore.jobs.fetchQueuedCallMessageJobs(after: nil, limit: 1)
-            return !jobs.isEmpty
+            // The query also returns ordinary messages, which belong to SendPipeline.
+            var previous: Job?
+            repeat {
+                let jobs = try await userStore.jobs.fetchQueuedCallMessageJobs(after: previous, limit: 64)
+                let hasCallJob = jobs.contains { job in
+                    let envelope = job.blazeMessage.flatMap {
+                        try? JSONDecoder.default.decode(BlazeMessage.self, from: $0)
+                    }
+                    return envelope?.action == BlazeMessage.Action.createCall.rawValue
+                }
+                if hasCallJob {
+                    return true
+                }
+                previous = jobs.last
+            } while previous != nil
+            return false
         } catch {
             return false
         }
@@ -393,9 +414,7 @@ actor CallSignalingChannel {
         throw MessagingEngineError.transportUnavailable
     }
     
-    private func processNextQueuedCallJob(
-        retries: inout [String: (after: ContinuousClock.Instant, delay: Duration)],
-    ) async -> DrainStep {
+    private func processNextQueuedCallJob() async -> DrainStep {
         guard !Task.isCancelled, lease.isActive else {
             return .stopLoop
         }

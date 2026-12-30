@@ -73,9 +73,13 @@ public enum MessagingEngineError: Error, Sendable, Equatable {
         return [.forbidden, .notFound, .invalidRequestBody, .invalidRequestData].contains(response)
     }
     
-    /// Retrying can't fix the local identity or make the server return another key for this account.
+    /// Retrying can't fix the local identity, another user's invalid key, or make the server return another
+    /// key for this account. Android cancels the job too.
     static func isPermanentSignalFailure(_ error: any Error) -> Bool {
-        switch error as? SignalProtocolError {
+        if error is ConsumeSignalKeyResponse.BundleConversionError {
+            return true
+        }
+        return switch error as? SignalProtocolError {
         case .untrustedIdentity, .missingLocalIdentity:
             true
         default:

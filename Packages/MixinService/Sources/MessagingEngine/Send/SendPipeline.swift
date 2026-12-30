@@ -136,6 +136,12 @@ actor SendPipeline {
         signalWake()
     }
     
+    /// Failures from before the connection was restored must not delay the jobs any longer.
+    func resumeAfterReconnection() {
+        retries.removeAll()
+        signalWake()
+    }
+    
     func hasPendingOutgoingJobs() async throws(MessagingEngineError) -> Bool {
         do {
             return try await nextOutgoingJob(excludingConversations: [], excludingJobIDs: []) != nil
@@ -940,7 +946,7 @@ actor SendPipeline {
         } catch where MessagingEngineError.isPermanentSignalFailure(error) {
             logger.error(
                 category: "SendPipeline",
-                message: "Dropping outgoing job with unusable Signal identity",
+                message: "Dropping outgoing job with unusable Signal identity or key",
                 metadata: [
                     "jobID": job.jobID,
                     "action": job.action,
@@ -1321,7 +1327,10 @@ actor SendPipeline {
             try await userStore.jobs.delete(id: job.jobID)
             return
         }
-        guard message.userID == account.userID, message.category.hasPrefix("SIGNAL_") else {
+        guard message.userID == account.userID,
+              let category = MessageCategory(rawValue: message.category),
+              MessageCategory.supportedSignalContentCategories.contains(category)
+        else {
             try await userStore.jobs.delete(id: job.jobID)
             return
         }
@@ -1495,6 +1504,18 @@ actor SendPipeline {
                     }
                     continue
                 }
+                if job.action == Job.Action.resendMessage.rawValue {
+                    let message = target.messageID.flatMap { messages[$0] }
+                    let isSupportedResend = message.flatMap { MessageCategory(rawValue: $0.category) }.map {
+                        MessageCategory.supportedSignalContentCategories.contains($0)
+                    } ?? false
+                    let isDeferred = message.map { excludingConversations.contains($0.conversationID) } ?? false
+                    // If the message was deleted or recalled there is nothing to resend. Executing the job deletes it.
+                    if !isSupportedResend || !isDeferred {
+                        return (job, target)
+                    }
+                    continue
+                }
                 guard let id = target.messageID else {
                     continue
                 }
@@ -1508,15 +1529,6 @@ actor SendPipeline {
                 guard let message, MessageCategory.supportedOutgoingCategoryRawValues.contains(message.category),
                       !excludingConversations.contains(message.conversationID)
                 else {
-                    continue
-                }
-                if job.action == Job.Action.resendMessage.rawValue {
-                    let isSupportedResend = MessageCategory(rawValue: message.category).map {
-                        MessageCategory.supportedSignalContentCategories.contains($0)
-                    } ?? false
-                    if isSupportedResend {
-                        return (job, target)
-                    }
                     continue
                 }
                 // An ENCRYPTED_* job can be downgraded in place to its PLAIN_* equivalent.

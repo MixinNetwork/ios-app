@@ -158,8 +158,15 @@ actor ConversationSynchronizer {
         conversationID: String,
         senderID: String,
         createdAt: String,
+        isRejoining: Bool,
     ) async throws -> Conversation? {
         if let existing = try await userStore.conversations.fetch(id: conversationID) {
+            // Same as Android: messages that arrive late don't refresh a group the user has left. Only joining
+            // it again does. A placeholder rejected by the server has no category yet, so keep trying it.
+            let hasLeft = existing.status == ConversationStatus.quit.rawValue && existing.category?.isEmpty == false
+            if hasLeft && !isRejoining {
+                return existing
+            }
             if existing.status == ConversationStatus.success.rawValue
                 || (existing.status == ConversationStatus.start.rawValue && existing.category == ConversationCategory.group.rawValue)
             {

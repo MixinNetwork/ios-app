@@ -63,12 +63,12 @@ actor JobScheduler {
     
     func onWebSocketConnected() async {
         let attachment = phase4Schedulers.withLock { $0.attachment }
-        await outgoing?.wake()
+        await outgoing?.resumeAfterReconnection()
         await attachment?.wakeUploads()
         await ackDispatcher.wake(resumeAfterAuthenticationFailure: true)
-        await signalControl.wake()
+        await signalControl.resumeAfterReconnection()
         await extensionSession.wake()
-        await callSignaling.wake()
+        await callSignaling.resumeAfterReconnection()
     }
     
     func flushAcknowledgements(deadline: ContinuousClock.Instant) async {

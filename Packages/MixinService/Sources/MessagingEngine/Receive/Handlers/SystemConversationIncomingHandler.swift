@@ -54,10 +54,13 @@ struct SystemConversationIncomingHandler: IncomingCategoryHandler {
         }
         
         if payload.action != SystemConversationAction.update.rawValue {
+            let isJoining = payload.action == SystemConversationAction.add.rawValue
+                || payload.action == SystemConversationAction.join.rawValue
             _ = try await conversationSynchronizer.ensureConversationExistsForIncoming(
                 conversationID: data.conversationID,
                 senderID: data.userID,
                 createdAt: data.createdAt,
+                isRejoining: isJoining && payload.participantID == context.account.userID,
             )
         }
         

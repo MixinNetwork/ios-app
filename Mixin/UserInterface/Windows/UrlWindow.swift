@@ -158,6 +158,8 @@ class UrlWindow {
                         hud.set(style: .error, text: R.string.localizable.not_found())
                         hud.scheduleAutoHidden()
                     }
+                case let .perpsPro(marketID):
+                    checkPerpsPro(marketID: marketID)
                 case let .trade(designatedTrading, input, output):
                     let trading: TradeViewController.Trading
                     if let designatedTrading {
@@ -2303,6 +2305,41 @@ extension UrlWindow {
             presenter.present(AppInfoViewController(), animated: true)
         }
         return true
+    }
+    
+    private static func checkPerpsPro(marketID: String?) {
+        guard let root = UIApplication.shared.homeContainerViewController else {
+            return
+        }
+        var current: UIViewController? = root
+        while let vc = current {
+            if vc is NshViewController || (vc as? UINavigationController)?.viewControllers.first is NshViewController {
+                return
+            }
+            current = vc.presentedViewController
+        }
+        guard let wallet = Web3WalletDAO.shared.firstClassicWallet() else {
+            let introduction = AddWalletIntroductionViewController(action: .addWallet(.create))
+            UIApplication.shared.homeNavigationController?.pushViewController(introduction, animated: true)
+            return
+        }
+        guard NshViewController.isAvailable,
+              !Web3AddressDAO.shared.chainIDs(walletID: wallet.walletID).isDisjoint(with: NshWalletHost.evmChainIDs)
+        else {
+            showAutoHiddenHud(style: .error, text: R.string.localizable.not_found())
+            return
+        }
+        let presenter = root.topPresentedViewController
+        guard presenter.presentedViewController == nil else {
+            return
+        }
+        AccountRecoveryChecker(accountRecoverCheckingResponder: presenter).withAccountRecoveryChecked { [weak presenter] in
+            NshViewController(wallet: wallet, marketID: marketID).present(from: presenter)
+        }
+    }
+    
+    private struct AccountRecoveryChecker: AssetChangeAccountRecoveryChecking {
+        weak var accountRecoverCheckingResponder: UIViewController?
     }
 }
 

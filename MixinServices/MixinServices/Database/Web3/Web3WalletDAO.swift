@@ -61,6 +61,13 @@ public final class Web3WalletDAO: Web3DAO {
         }
     }
     
+    public func firstClassicWallet(in db: Database = Web3Database.current) -> Web3Wallet? {
+        db.select(
+            where: Web3Wallet.column(of: .category) == Web3Wallet.Category.classic.rawValue,
+            order: [Web3Wallet.column(of: .createdAt).asc]
+        )
+    }
+    
     public func wallets() -> [Web3Wallet] {
         db.select(with: "SELECT * FROM wallets")
     }

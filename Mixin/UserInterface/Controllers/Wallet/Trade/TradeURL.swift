@@ -16,6 +16,7 @@ struct TradeURL {
         case perpsMarket(id: String)
         case perpsOpen(LeaderPosition)
         case perpsAddMargin(marketID: String, value: Decimal?)
+        case perpsPro(marketID: String?)
         case trade(trading: TradeViewController.Trading?, input: String?, output: String?)
     }
     
@@ -88,6 +89,13 @@ struct TradeURL {
             } else {
                 self.type = .trade(trading: .perpetualFutures, input: input, output: output)
             }
+        case "perps-pro":
+            let marketID: String? = if let market = items["market"], UUID.isValidLowercasedUUIDString(market) {
+                market
+            } else {
+                nil
+            }
+            self.type = .perpsPro(marketID: marketID)
         default:
             self.type = .trade(trading: nil, input: input, output: output)
         }

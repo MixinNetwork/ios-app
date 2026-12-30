@@ -64,7 +64,7 @@ fileprivate final class DeviceTransferFileStreamImpl: DeviceTransferFileStream {
         let attachments = client.attachments
         let semaphore = DispatchSemaphore(value: 0)
         final class Box: @unchecked Sendable {
-            var value: (messageCategory: String?, messageMediaURL: String?, transcriptID: String?, transcriptMediaURL: String?)?
+            var value: (messageCategory: String?, messageMediaURL: String?, transcripts: [(id: String, mediaURL: String)])?
         }
         let box = Box()
         Task.detached {
@@ -93,11 +93,10 @@ fileprivate final class DeviceTransferFileStreamImpl: DeviceTransferFileStream {
                 destinationURLs.append(url)
             }
         }
-        if let transcriptID = location.transcriptID,
-           let mediaURL = location.transcriptMediaURL,
-           let url = attachments.transcriptFileURL(transcriptID: transcriptID, filename: mediaURL)
-        {
-            destinationURLs.append(url)
+        for transcript in location.transcripts {
+            if let url = attachments.transcriptFileURL(transcriptID: transcript.id, filename: transcript.mediaURL) {
+                destinationURLs.append(url)
+            }
         }
         guard !destinationURLs.isEmpty else {
             logger.warning(category: "DeviceTransferFileStream", message: "No message found for: \(id)")

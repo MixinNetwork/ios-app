@@ -104,25 +104,27 @@ extension UserDatabaseExecutor {
         }
     }
     
+    /// A message may be included in several transcripts, each of them has its own copy of the file.
     public func deviceTransferAttachmentLocation(
         messageID: String,
-    ) async throws(DatabaseFailure) -> (messageCategory: String?, messageMediaURL: String?, transcriptID: String?, transcriptMediaURL: String?) {
+    ) async throws(DatabaseFailure) -> (messageCategory: String?, messageMediaURL: String?, transcripts: [(id: String, mediaURL: String)]) {
         try await read { db in
             let messageRow = try Row.fetchOne(
                 db,
                 sql: "SELECT category, media_url FROM messages WHERE id = ?",
                 arguments: [messageID],
             )
-            let transcriptRow = try Row.fetchOne(
+            let transcriptRows = try Row.fetchAll(
                 db,
-                sql: "SELECT transcript_id, media_url FROM transcript_messages WHERE message_id = ? LIMIT 1",
+                sql: "SELECT transcript_id, media_url FROM transcript_messages WHERE message_id = ? AND media_url IS NOT NULL",
                 arguments: [messageID],
             )
             return (
                 messageCategory: messageRow?["category"],
                 messageMediaURL: messageRow?["media_url"],
-                transcriptID: transcriptRow?["transcript_id"],
-                transcriptMediaURL: transcriptRow?["media_url"],
+                transcripts: transcriptRows.map { row in
+                    (id: row["transcript_id"], mediaURL: row["media_url"])
+                },
             )
         }
     }

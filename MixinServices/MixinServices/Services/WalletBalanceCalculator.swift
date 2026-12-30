@@ -282,18 +282,6 @@ public struct WalletBalanceDetailData: Equatable {
     
 }
 
-public struct PriceQuote: Equatable {
-    
-    public let timestampMilliseconds: Int64
-    public let priceUSD: Decimal
-    
-    public init(timestampMilliseconds: Int64, priceUSD: Decimal) {
-        self.timestampMilliseconds = timestampMilliseconds
-        self.priceUSD = priceUSD
-    }
-    
-}
-
 public enum WalletBalanceCalculator {
     
     public static let hourMilliseconds = Int64(TimeInterval.hour * Double(MSEC_PER_SEC))
@@ -461,42 +449,6 @@ public enum WalletBalanceCalculator {
         return WalletBalanceChange(changeUSD: change, percentage: percentage)
     }
     
-    // Computes today's 24h value change and current total in USD:
-    //   value_i = amount_i * price_i
-    //   change_i = value_i - value_i / (1 + r_i)
-    // Assets with r_i == nil, r_i == 0, or (1 + r_i) <= 0 contribute 0 to change but still count toward total.
-    public static func todayChange(holdings: [WalletAssetHolding]) -> (changeUSD: Decimal, totalUSD: Decimal) {
-        var change: Decimal = 0
-        var total: Decimal = 0
-        for holding in holdings {
-            guard holding.amount > 0, holding.priceUSD > 0 else {
-                continue
-            }
-            let value = holding.amount * holding.priceUSD
-            total += value
-            guard let ratio = holding.changeRatio, ratio != 0 else {
-                continue
-            }
-            let base = 1 + ratio
-            if base > 0 {
-                change += value - rounded(value / base, scale: 8, mode: .plain)
-            }
-        }
-        return (change, total)
-    }
-    
-    public static func todayChangeWithPercentage(
-        changeUSD: Decimal,
-        totalUSD: Decimal,
-    ) -> WalletBalanceChange? {
-        let opening = totalUSD - changeUSD
-        guard totalUSD > 0, opening > 0 else {
-            return nil
-        }
-        let percentage = rounded(changeUSD * 100 / opening, scale: 2, mode: .plain)
-        return WalletBalanceChange(changeUSD: changeUSD, percentage: percentage)
-    }
-    
     public static func buildCategoryBreakdown(
         holdingsByCategory: [WalletAssetCategory: [WalletAssetHolding]],
         hasCollectibles: Bool? = nil,
@@ -505,7 +457,12 @@ public enum WalletBalanceCalculator {
             ?? (holdingsByCategory[.collectibles] ?? []).contains { $0.amount > 0 }
         var rawByCategory: [(category: WalletAssetCategory, valueUSD: Decimal)] = []
         for category in WalletAssetCategory.allCases {
-            let value = todayChange(holdings: holdingsByCategory[category] ?? []).totalUSD
+            let value = (holdingsByCategory[category] ?? []).reduce(Decimal.zero) { total, holding in
+                guard holding.amount > 0, holding.priceUSD > 0 else {
+                    return total
+                }
+                return total + holding.amount * holding.priceUSD
+            }
             if category == .collectibles && (!shouldShowCollectibles || value <= 0) {
                 continue
             }
@@ -523,25 +480,6 @@ public enum WalletBalanceCalculator {
                 valueUSD: item.valueUSD,
                 percentage: percentage,
             )
-        }
-    }
-    
-    public static func alignPricesToBuckets(
-        quotes: [PriceQuote],
-        buckets: [Int64],
-    ) -> [(bucketAt: Int64, priceUSD: Decimal)] {
-        let sortedQuotes = quotes
-            .filter { $0.timestampMilliseconds > 0 && $0.priceUSD > 0 }
-            .sorted { $0.timestampMilliseconds < $1.timestampMilliseconds }
-        var priceIndex = 0
-        return buckets.compactMap { bucket in
-            while priceIndex < sortedQuotes.count, sortedQuotes[priceIndex].timestampMilliseconds <= bucket {
-                priceIndex += 1
-            }
-            guard priceIndex > 0 else {
-                return nil
-            }
-            return (bucket, sortedQuotes[priceIndex - 1].priceUSD)
         }
     }
     

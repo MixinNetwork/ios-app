@@ -12,11 +12,16 @@ final class HomeContainerViewController: UIViewController {
     
     // An open NSH module covers the tabs, so pages pushed or presented from here go on top of it.
     private var moduleNavigationController: HomeNavigationController? {
-        guard let navigationController = presentedViewController as? HomeNavigationController,
-              !navigationController.isBeingDismissed else {
-            return nil
+        var current: UIViewController? = presentedViewController
+        while let vc = current {
+            if let navigationController = vc as? HomeNavigationController,
+               !navigationController.isBeingDismissed
+            {
+                return navigationController
+            }
+            current = vc.presentedViewController
         }
-        return navigationController
+        return nil
     }
     
     let clipSwitcher = ClipSwitcher()

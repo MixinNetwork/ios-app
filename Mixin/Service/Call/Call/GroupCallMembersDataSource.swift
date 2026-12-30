@@ -3,8 +3,6 @@ import MixinClient
 
 // Data source of visible members in a group call.
 
-private let debugWithNumerousMembers = false
-
 @MainActor
 final class GroupCallMembersDataSource: NSObject {
     
@@ -35,8 +33,11 @@ final class GroupCallMembersDataSource: NSObject {
     private let membersManager: GroupCallMembersManager
     private let conversationID: String
     
-    private var indices: [String: Int] // Map user ID to member's index to improve responsiveness
     private var inviteeUserIDs: Set<String>
+    private var connectedUserIDs: Set<String> = []
+    private var disabledTrackUserIDs: Set<String> = []
+    private var removedUserIDs: Set<String> = []
+    private var userFetchTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     private var loadTask: Task<Void, Never>?
     
     init(
@@ -63,15 +64,12 @@ final class GroupCallMembersDataSource: NSObject {
         let allMembers = initialItems.map { item in
             Member(item: item, status: nil, isConnected: false)
         }
-        let indices = allMembers.enumerated().reduce(into: [String: Int]()) { map, enumerated in
-            map[enumerated.element.item.userId] = enumerated.offset
-        }
+        let cachedMemberIDs = membersManager.memberIDs(forConversationWith: conversationID)
         
         self.client = client
         self.membersManager = membersManager
         self.conversationID = conversationID
         self.members = allMembers
-        self.indices = indices
         self.inviteeUserIDs = Set(invitees.map(\.userId))
         super.init()
         
@@ -81,20 +79,31 @@ final class GroupCallMembersDataSource: NSObject {
             name: GroupCallMembersManager.membersDidChangeNotification,
             object: membersManager,
         )
-        loadInitialMembers(currentUserIncluded: currentUser != nil)
+        loadInitialMembers(
+            currentUserIncluded: currentUser != nil,
+            cachedMemberIDs: cachedMemberIDs,
+        )
     }
     
     deinit {
         loadTask?.cancel()
+        for entry in userFetchTasks.values {
+            entry.task.cancel()
+        }
         NotificationCenter.default.removeObserver(self)
     }
     
-    private func loadInitialMembers(currentUserIncluded: Bool) {
+    private func loadInitialMembers(
+        currentUserIncluded: Bool,
+        cachedMemberIDs: [String],
+    ) {
         let client = self.client
         let membersManager = self.membersManager
         let conversationID = self.conversationID
         loadTask = Task { @MainActor [weak self] in
-            var ids = await membersManager.requestMemberIDs(forConversationWith: conversationID)
+            var ids = cachedMemberIDs.isEmpty
+                ? await membersManager.requestMemberIDs(forConversationWith: conversationID)
+                : cachedMemberIDs
             if !currentUserIncluded && !ids.contains(client.userID) {
                 ids.insert(client.userID, at: 0)
             }
@@ -119,29 +128,46 @@ final class GroupCallMembersDataSource: NSObject {
             guard !Task.isCancelled else {
                 return
             }
+            let latestInCallIDs = Set(membersManager.memberIDs(forConversationWith: conversationID))
             for item in items {
-                let member = Member(item: item, status: nil, isConnected: false)
-                if item.userId == client.userID {
-                    self.insertSelfMemberIfNeeded(member)
-                } else {
-                    self.addMember(member, onConflict: .discard)
+                let userID = item.userId
+                if self.removedUserIDs.contains(userID) {
+                    continue
                 }
+                if userID != client.userID,
+                   !self.inviteeUserIDs.contains(userID),
+                   !self.connectedUserIDs.contains(userID),
+                   !latestInCallIDs.isEmpty,
+                   !latestInCallIDs.contains(userID)
+                {
+                    continue
+                }
+                self.addMember(item)
             }
         }
     }
     
-    private func insertSelfMemberIfNeeded(_ member: Member) {
-        guard indices[member.item.userId] == nil else {
+    private func fetchAndInsertMemberIfNeeded(userID: String) {
+        guard userFetchTasks[userID] == nil else {
             return
         }
-        members.insert(member, at: 0)
-        indices = members.enumerated().reduce(into: [:]) { map, enumerated in
-            map[enumerated.element.item.userId] = enumerated.offset
+        let taskID = UUID()
+        let client = self.client
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if self?.userFetchTasks[userID]?.id == taskID {
+                    self?.userFetchTasks.removeValue(forKey: userID)
+                }
+            }
+            guard let item = try? await client.users.fetchItem(id: userID) else {
+                return
+            }
+            guard let self, !Task.isCancelled, !self.removedUserIDs.contains(userID) else {
+                return
+            }
+            self.addMember(item)
         }
-        if let collectionView {
-            let indexPath = indexPathForMember(at: 0)
-            collectionView.insertItems(at: [indexPath])
-        }
+        userFetchTasks[userID] = (taskID, task)
     }
     
 }
@@ -149,57 +175,52 @@ final class GroupCallMembersDataSource: NSObject {
 // MARK: - Member Access
 extension GroupCallMembersDataSource {
     
-    /// Returns true on overwritten or appending, false on no operation.
+    /// Returns `false` if the user is already a member.
     @discardableResult
-    func addMember(_ member: Member, onConflict resolve: ConflictResolve) -> Bool {
-        if let index = indices[member.item.userId] {
-            switch resolve {
-            case .overwrite:
-                members[index] = member
-                if let cell = cellForMember(at: index) {
-                    cell.connectingView.isHidden = member.isConnected
-                    cell.status = member.status
-                }
-                if member.isConnected {
-                    inviteeUserIDs.remove(member.item.userId)
-                }
-                return true
-            case .discard:
-                return false
-            }
-        } else {
-            let index = members.count
-            members.append(member)
-            indices[member.item.userId] = index
-            if let collectionView {
-                let indexPath = indexPathForMember(at: index)
-                collectionView.insertItems(at: [indexPath])
-            }
-            if member.isConnected {
-                inviteeUserIDs.remove(member.item.userId)
-            }
-            return true
+    func addMember(_ item: UserItem) -> Bool {
+        let userID = item.userId
+        removedUserIDs.remove(userID)
+        guard !members.contains(where: { $0.item.userId == userID }) else {
+            return false
         }
+        // These may be reported before the user is loaded from database
+        let isConnected = connectedUserIDs.contains(userID)
+        let isTrackDisabled = disabledTrackUserIDs.contains(userID)
+        let member = Member(
+            item: item,
+            status: isTrackDisabled ? .isTrackDisabled : nil,
+            isConnected: isConnected,
+        )
+        let insertionIndex = userID == client.userID ? 0 : members.count
+        members.insert(member, at: insertionIndex)
+        if let collectionView {
+            let indexPath = indexPathForMember(at: insertionIndex)
+            collectionView.insertItems(at: [indexPath])
+        }
+        if isConnected {
+            inviteeUserIDs.remove(userID)
+        }
+        return true
     }
     
     func removeMember(with userID: String, onlyIfNotConnected: Bool) {
-        guard let indexToDelete = indices[userID] else {
-            return
-        }
-        guard !members[indexToDelete].isConnected || !onlyIfNotConnected else {
-            return
-        }
-        let indexPath = indexPathForMember(at: indexToDelete)
-        indices[userID] = nil
-        members.remove(at: indexToDelete)
-        indices = indices.mapValues { index in
-            if index > indexToDelete {
-                index - 1
-            } else {
-                index
+        if let indexToDelete = members.firstIndex(where: { $0.item.userId == userID }) {
+            guard !members[indexToDelete].isConnected || !onlyIfNotConnected else {
+                return
             }
+            removedUserIDs.insert(userID)
+            connectedUserIDs.remove(userID)
+            disabledTrackUserIDs.remove(userID)
+            userFetchTasks.removeValue(forKey: userID)?.task.cancel()
+            let indexPath = indexPathForMember(at: indexToDelete)
+            members.remove(at: indexToDelete)
+            collectionView?.deleteItems(at: [indexPath])
+        } else if !onlyIfNotConnected || !connectedUserIDs.contains(userID) {
+            removedUserIDs.insert(userID)
+            connectedUserIDs.remove(userID)
+            disabledTrackUserIDs.remove(userID)
+            userFetchTasks.removeValue(forKey: userID)?.task.cancel()
         }
-        collectionView?.deleteItems(at: [indexPath])
     }
     
     func updateMembers(with audioLevels: [String: Double]) {
@@ -217,16 +238,15 @@ extension GroupCallMembersDataSource {
     }
     
     func setMember(with userID: String, isTrackDisabled: Bool) {
-        guard let index = indices[userID] else {
-            return
+        if isTrackDisabled {
+            disabledTrackUserIDs.insert(userID)
+        } else {
+            disabledTrackUserIDs.remove(userID)
         }
-        guard index >= 0 && index < members.count else {
-            client.logs.call.error(category: "GroupCallMembersDataSource", message: "Invalid index for: \(userID)")
-            assertionFailure()
+        guard let index = members.firstIndex(where: { $0.item.userId == userID }) else {
             return
         }
         let member = members[index]
-        assert(member.item.userId == userID)
         member.status = isTrackDisabled ? .isTrackDisabled : nil
         if let cell = cellForMember(at: index) {
             cell.status = member.status
@@ -234,31 +254,22 @@ extension GroupCallMembersDataSource {
     }
     
     func setMember(with userID: String, isConnected: Bool) {
-        guard let index = indices[userID] else {
-            client.logs.call.warning(category: "GroupCallMembersDataSource", message: "Reports absent member connected: \(userID)")
-            let client = self.client
-            Task { @MainActor [weak self] in
-                guard let item = try? await client.users.fetchItem(id: userID) else {
-                    return
-                }
-                let member = Member(item: item, status: nil, isConnected: isConnected)
-                self?.addMember(member, onConflict: .overwrite)
-            }
-            return
+        if isConnected {
+            removedUserIDs.remove(userID)
+            connectedUserIDs.insert(userID)
+            inviteeUserIDs.remove(userID)
+        } else {
+            connectedUserIDs.remove(userID)
         }
-        guard index >= 0 && index < members.count else {
-            client.logs.call.error(category: "GroupCallMembersDataSource", message: "Invalid index for: \(userID)")
-            assertionFailure()
+        guard let index = members.firstIndex(where: { $0.item.userId == userID }) else {
+            client.logs.call.warning(category: "GroupCallMembersDataSource", message: "Reports absent member connected: \(userID)")
+            fetchAndInsertMemberIfNeeded(userID: userID)
             return
         }
         let member = members[index]
-        assert(member.item.userId == userID)
         member.isConnected = isConnected
         if let cell = cellForMember(at: index) {
             cell.connectingView.isHidden = isConnected
-        }
-        if member.isConnected {
-            inviteeUserIDs.remove(member.item.userId)
         }
     }
     
@@ -267,12 +278,7 @@ extension GroupCallMembersDataSource {
             // Add member button
             return nil
         }
-        let index: Int
-        if debugWithNumerousMembers {
-            index = (indexPath.item - 1) % members.count
-        } else {
-            index = indexPath.item - 1
-        }
+        let index = indexPath.item - 1
         if index < members.count {
             return members[index]
         } else {
@@ -287,8 +293,7 @@ extension GroupCallMembersDataSource {
     
     func reportInviting(with userItems: [UserItem]) {
         let insertedUserIDs: [String] = userItems.compactMap { item in
-            let member = Member(item: item, status: nil, isConnected: false)
-            return addMember(member, onConflict: .discard) ? item.userId : nil
+            addMember(item) ? item.userId : nil
         }
         inviteeUserIDs.formUnion(insertedUserIDs)
     }
@@ -336,11 +341,6 @@ extension GroupCallMembersDataSource {
         
     }
     
-    enum ConflictResolve {
-        case overwrite
-        case discard
-    }
-    
 }
 
 // MARK: - UICollectionViewDataSource
@@ -348,11 +348,7 @@ extension GroupCallMembersDataSource: UICollectionViewDataSource {
     
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         assert(collectionView == self.collectionView)
-        if debugWithNumerousMembers {
-            return (members.count * 10) + 1
-        } else {
-            return members.count + 1
-        }
+        return members.count + 1
     }
     
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {

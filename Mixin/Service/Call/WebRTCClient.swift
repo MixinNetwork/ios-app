@@ -1,11 +1,49 @@
 import Foundation
+import os
 import WebRTC
 import MixinClient
+
+@MainActor
+final class WebRTCFileLogger {
+    
+    private(set) var isEnabled = false
+    
+    private var fileLogger: RTCFileLogger?
+    
+    func setEnabled(_ enabled: Bool, directory: URL) {
+        guard isEnabled != enabled else {
+            return
+        }
+        isEnabled = enabled
+        if enabled {
+            if fileLogger == nil {
+                try? FileManager.default.createDirectory(
+                    at: directory,
+                    withIntermediateDirectories: true,
+                    attributes: nil,
+                )
+                RTCSetMinDebugLogLevel(.warning)
+                let logger = RTCFileLogger(
+                    dirPath: directory.path,
+                    maxFileSize: UInt(2 * bytesPerMegaByte),
+                    rotationType: .typeApp,
+                )
+                logger.severity = .warning
+                logger.start()
+                fileLogger = logger
+            }
+        } else if let logger = fileLogger {
+            RTCSetMinDebugLogLevel(.none)
+            logger.stop()
+            fileLogger = nil
+        }
+    }
+    
+}
 
 protocol WebRTCClientDelegate: AnyObject {
     @MainActor func webRTCClient(_ client: WebRTCClient, didGenerateLocalCandidate candidate: RTCIceCandidate)
     @MainActor func webRTCClientDidConnected(_ client: WebRTCClient)
-    @MainActor func webRTCClientDidDisconnected(_ client: WebRTCClient)
     @MainActor func webRTCClient(_ client: WebRTCClient, didChangeIceConnectionStateTo newState: RTCIceConnectionState)
     
     // Group call only (called on WebRTC signaling thread)
@@ -15,10 +53,21 @@ protocol WebRTCClientDelegate: AnyObject {
 
 final class WebRTCClient: NSObject, @unchecked Sendable {
     
+    private struct ReceiverState: @unchecked Sendable {
+        var rtpReceivers: [String: RTCRtpReceiver] = [:]
+        var tracksUserID: [String: String] = [:]
+        weak var activePeerConnection: RTCPeerConnection?
+        weak var delegate: (any WebRTCClientDelegate)?
+    }
+    
+    private struct BuiltPeerConnection: @unchecked Sendable {
+        let peerConnection: RTCPeerConnection
+        let audioTrack: RTCAudioTrack
+        let rtpSender: RTCRtpSender
+    }
+    
     private static let audioID = "audio0"
     private static let streamID = "stream0"
-    
-    private typealias Session = UInt
     
     @MainActor weak var delegate: (any WebRTCClientDelegate)?
     
@@ -28,24 +77,18 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
         }
     }
     
-    @MainActor private(set) var trackDisabledUserIds: Set<String> = []
-    
     private let localUserID: String
     private let logger: MixinLogger
     private let loadTurnServers: @Sendable () async throws -> [TURNServerResponse]
-    private let queue = DispatchQueue(label: "one.mixin.messenger.WebRTCClient", qos: .userInitiated)
+    private let receiverState = OSAllocatedUnfairLock(initialState: ReceiverState())
     
-    @MainActor private var session: Session? = 0
+    @MainActor private var isClosed = false
     @MainActor private var peerConnection: RTCPeerConnection?
     @MainActor private var pendingConnectionTask: Task<RTCPeerConnection?, Never>?
     @MainActor private var audioTrack: RTCAudioTrack?
     @MainActor private var pendingCandidates: [RTCIceCandidate] = []
     @MainActor private var rtpSender: RTCRtpSender?
-    
-    // Access on self.queue
-    private var rtpReceivers: [String: RTCRtpReceiver] = [:]
-    private var tracksUserID: [String: String] = [:]
-    private nonisolated(unsafe) weak var receiverDelegate: (any WebRTCClientDelegate)?
+    @MainActor private var frameEncryptorKey: Data?
     
     @MainActor
     init(
@@ -62,7 +105,7 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
     @MainActor
     func setDelegate(_ delegate: (any WebRTCClientDelegate)?) {
         self.delegate = delegate
-        self.receiverDelegate = delegate
+        receiverState.withLock { $0.delegate = delegate }
     }
     
     @MainActor
@@ -107,6 +150,9 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
                 continuation.resume()
             }
         }
+        guard peerConnection === connection else {
+            throw .invalidState(description: "PeerConnection closed during offer")
+        }
         addPendingCandidates(to: connection)
         return json
     }
@@ -141,6 +187,9 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
                 continuation.resume()
             }
         }
+        guard peerConnection === connection else {
+            throw .invalidState(description: "PeerConnection closed during answer")
+        }
         addPendingCandidates(to: connection)
         return json
     }
@@ -172,6 +221,7 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
     
     @MainActor
     func setFrameEncryptorKey(_ key: Data) {
+        frameEncryptorKey = key
         guard let sender = rtpSender else {
             logger.error(category: "WebRTCClient", message: "Set encrypt key: \(key.count) bytes but finds no sender")
             return
@@ -180,40 +230,28 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
         logger.info(category: "WebRTCClient", message: "Set encrypt key: \(key.count) bytes for myself")
     }
     
+    @MainActor
+    @discardableResult
     func setFrameDecryptorKey(
         _ key: Data?,
         forReceiverWith userID: String,
         sessionID: String,
-        completion: @escaping @MainActor (_ isTrackEnabled: Bool) -> Void,
-    ) {
-        let logger = self.logger
-        queue.async { [weak self] in
-            guard let self else {
-                return
-            }
-            let streamID = StreamId(userId: userID, sessionId: sessionID).rawValue
-            logger.info(category: "WebRTCClient", message: "Set decrypt key: \(key?.count ?? -1) bytes for uid: \(userID), sid: \(sessionID)")
-            guard let receiver = self.rtpReceivers[streamID] else {
-                logger.warning(category: "WebRTCClient", message: "No such receiver")
-                return
-            }
-            let hasKey: Bool
-            if let key {
-                hasKey = true
-                receiver.setFrameDecryptorKey(key)
-            } else {
-                hasKey = false
-            }
-            receiver.track?.isEnabled = hasKey
-            Task { @MainActor [weak self] in
-                if hasKey {
-                    _ = self?.trackDisabledUserIds.remove(userID)
-                } else {
-                    _ = self?.trackDisabledUserIds.insert(userID)
-                }
-                completion(hasKey)
-            }
+    ) -> Bool? {
+        let streamID = StreamId(userId: userID, sessionId: sessionID).rawValue
+        logger.info(category: "WebRTCClient", message: "Set decrypt key: \(key?.count ?? -1) bytes for uid: \(userID), sid: \(sessionID)")
+        guard let receiver = receiverState.withLock({ $0.rtpReceivers[streamID] }) else {
+            logger.warning(category: "WebRTCClient", message: "No such receiver")
+            return nil
         }
+        let hasKey: Bool
+        if let key {
+            hasKey = true
+            receiver.setFrameDecryptorKey(key)
+        } else {
+            hasKey = false
+        }
+        receiver.track?.isEnabled = hasKey
+        return hasKey
     }
     
     @MainActor
@@ -224,56 +262,52 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
             guard let self else {
                 return
             }
-            self.queue.async {
-                var audioLevels: [String: Double] = [:]
-                for statistic in report.statistics.values {
-                    switch statistic.type {
-                    case "inbound-rtp":
-                        if let trackID = statistic.values["trackIdentifier"] as? String,
-                           let userID = self.tracksUserID[trackID],
-                           let level = statistic.values["audioLevel"] as? Double
-                        {
-                            audioLevels[userID] = level
-                        }
-                    case "media-source":
-                        if isAudioTrackEnabled, let level = statistic.values["audioLevel"] as? Double {
-                            audioLevels[localUserID] = level
-                        } else {
-                            audioLevels[localUserID] = 0
-                        }
-                    default:
-                        break
+            let tracksUserID = self.receiverState.withLock(\.tracksUserID)
+            var audioLevels: [String: Double] = [:]
+            for statistic in report.statistics.values {
+                switch statistic.type {
+                case "inbound-rtp":
+                    if let trackID = statistic.values["trackIdentifier"] as? String,
+                       let userID = tracksUserID[trackID],
+                       let level = statistic.values["audioLevel"] as? Double
+                    {
+                        audioLevels[userID] = level
                     }
+                case "media-source":
+                    if isAudioTrackEnabled, let level = statistic.values["audioLevel"] as? Double {
+                        audioLevels[localUserID] = level
+                    } else {
+                        audioLevels[localUserID] = 0
+                    }
+                default:
+                    break
                 }
-                Task { @MainActor in
-                    completion(audioLevels)
-                }
+            }
+            Task { @MainActor in
+                completion(audioLevels)
             }
         }
     }
     
     @MainActor
     func close(permanently: Bool) {
-        guard let oldSession = session else {
+        guard !isClosed else {
             return
         }
-        if permanently {
-            session = nil
-        } else {
-            let newSession = oldSession + 1
-            session = newSession
-            logger.info(category: "WebRTCClient", message: "Closed with new session: \(newSession)")
-        }
+        isClosed = permanently
+        logger.info(category: "WebRTCClient", message: "Closed, permanently: \(permanently)")
         pendingConnectionTask?.cancel()
         pendingConnectionTask = nil
+        peerConnection?.delegate = nil
         peerConnection?.close()
         peerConnection = nil
         audioTrack = nil
         rtpSender = nil
         pendingCandidates = []
-        queue.async { [weak self] in
-            self?.rtpReceivers = [:]
-            self?.tracksUserID = [:]
+        receiverState.withLock { state in
+            state.activePeerConnection = nil
+            state.rtpReceivers.removeAll()
+            state.tracksUserID.removeAll()
         }
     }
     
@@ -300,68 +334,67 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
     
     @MainActor
     private func loadPeerConnection(key: Data?) async -> RTCPeerConnection? {
+        if let key {
+            frameEncryptorKey = key
+        }
         if let peerConnection {
+            if let key {
+                setFrameEncryptorKey(key)
+            }
             return peerConnection
         }
         if let pendingConnectionTask {
-            return await pendingConnectionTask.value
+            let connection = await pendingConnectionTask.value
+            if let connection, connection === self.peerConnection, let key {
+                setFrameEncryptorKey(key)
+            }
+            return connection
         }
-        guard let currentSession = session else {
+        guard !isClosed else {
             return nil
         }
         let task = Task<RTCPeerConnection?, Never> { @MainActor [weak self] in
             guard let self else {
                 return nil
             }
-            guard let iceServers = await self.loadIceServers(session: currentSession) else {
+            guard let iceServers = await self.loadIceServers() else {
                 return nil
             }
-            guard self.session == currentSession, !Task.isCancelled else {
+            guard !Task.isCancelled else {
                 return nil
             }
-            let config = RTCConfiguration()
-            config.tcpCandidatePolicy = .enabled
-            config.iceTransportPolicy = .relay
-            config.bundlePolicy = .maxBundle
-            config.rtcpMuxPolicy = .require
-            config.sdpSemantics = .unifiedPlan
-            config.iceServers = iceServers
-            config.continualGatheringPolicy = .gatherOnce
-            
-            let factory = RTCPeerConnectionFactory(
-                encoderFactory: RTCDefaultVideoEncoderFactory(),
-                decoderFactory: RTCDefaultVideoDecoderFactory(),
-            )
-            let mediaConstraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: [:])
-            let peerConnection = factory.peerConnection(with: config, constraints: mediaConstraints, delegate: nil)
-            let audioConstraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-            let audioSource = factory.audioSource(with: audioConstraints)
-            let audioTrack = factory.audioTrack(with: audioSource, trackId: Self.audioID)
-            
-            let rtpSender = peerConnection?.add(audioTrack, streamIds: [Self.streamID])
-            if let key {
-                rtpSender?.setFrameEncryptorKey(key)
-                self.logger.info(category: "WebRTCClient", message: "Set encrypt key: \(key.count) bytes for myself")
-            } else {
-                self.logger.warning(category: "WebRTCClient", message: "No encrypt key for myself")
-            }
-            peerConnection?.delegate = self
-            
-            guard self.session == currentSession, !Task.isCancelled else {
-                peerConnection?.close()
-                return nil
-            }
-            guard let rtpSender, let peerConnection else {
+            let initialKey = self.frameEncryptorKey
+            let initialMuted = self.isMuted
+            let logger = self.logger
+            let built = await Task.detached(priority: .userInitiated) {
+                Self.buildPeerConnection(
+                    iceServers: iceServers,
+                    encryptorKey: initialKey,
+                    isMuted: initialMuted,
+                    logger: logger,
+                )
+            }.value
+            guard let built else {
                 self.logger.error(category: "WebRTCClient", message: "Failed to generate peer connection")
                 return nil
             }
-            if self.isMuted {
-                audioTrack.isEnabled = false
+            guard !Task.isCancelled else {
+                built.peerConnection.close()
+                return nil
             }
-            self.rtpSender = rtpSender
-            self.peerConnection = peerConnection
-            self.audioTrack = audioTrack
-            return peerConnection
+            if let latestKey = self.frameEncryptorKey, latestKey != initialKey {
+                built.rtpSender.setFrameEncryptorKey(latestKey)
+                self.logger.info(category: "WebRTCClient", message: "Set encrypt key: \(latestKey.count) bytes for myself")
+            }
+            built.audioTrack.isEnabled = !self.isMuted
+            self.rtpSender = built.rtpSender
+            self.peerConnection = built.peerConnection
+            self.audioTrack = built.audioTrack
+            self.receiverState.withLock { state in
+                state.activePeerConnection = built.peerConnection
+            }
+            built.peerConnection.delegate = self
+            return built.peerConnection
         }
         pendingConnectionTask = task
         let result = await task.value
@@ -371,10 +404,54 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
         return result
     }
     
+    private nonisolated static func buildPeerConnection(
+        iceServers: [RTCIceServer],
+        encryptorKey: Data?,
+        isMuted: Bool,
+        logger: MixinLogger,
+    ) -> BuiltPeerConnection? {
+        let config = RTCConfiguration()
+        config.tcpCandidatePolicy = .enabled
+        config.iceTransportPolicy = .relay
+        config.bundlePolicy = .maxBundle
+        config.rtcpMuxPolicy = .require
+        config.sdpSemantics = .unifiedPlan
+        config.iceServers = iceServers
+        config.continualGatheringPolicy = .gatherOnce
+        
+        let factory = RTCPeerConnectionFactory(
+            encoderFactory: RTCDefaultVideoEncoderFactory(),
+            decoderFactory: RTCDefaultVideoDecoderFactory(),
+        )
+        let mediaConstraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: [:])
+        guard let peerConnection = factory.peerConnection(with: config, constraints: mediaConstraints, delegate: nil) else {
+            return nil
+        }
+        let audioConstraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        let audioSource = factory.audioSource(with: audioConstraints)
+        let audioTrack = factory.audioTrack(with: audioSource, trackId: Self.audioID)
+        audioTrack.isEnabled = !isMuted
+        guard let rtpSender = peerConnection.add(audioTrack, streamIds: [Self.streamID]) else {
+            peerConnection.close()
+            return nil
+        }
+        if let encryptorKey {
+            rtpSender.setFrameEncryptorKey(encryptorKey)
+            logger.info(category: "WebRTCClient", message: "Set encrypt key: \(encryptorKey.count) bytes for myself")
+        } else {
+            logger.warning(category: "WebRTCClient", message: "No encrypt key for myself")
+        }
+        return BuiltPeerConnection(
+            peerConnection: peerConnection,
+            audioTrack: audioTrack,
+            rtpSender: rtpSender,
+        )
+    }
+    
     @MainActor
-    private func loadIceServers(session: Session) async -> [RTCIceServer]? {
-        while !Task.isCancelled && self.session == session {
-            logger.info(category: "WebRTCClient", message: "Fetch ICE Server, session: \(session)")
+    private func loadIceServers() async -> [RTCIceServer]? {
+        while !Task.isCancelled {
+            logger.info(category: "WebRTCClient", message: "Fetch ICE Server")
             do {
                 let servers = try await loadTurnServers()
                 return servers.map {
@@ -382,10 +459,10 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
                 }
             } catch {
                 if MixinClientError.isLifecycleInterruption(error) {
-                    logger.warning(category: "WebRTCClient", message: "Abort ICE Server fetching due to lifecycle interruption, session: \(session)")
+                    logger.warning(category: "WebRTCClient", message: "Abort ICE Server fetching due to lifecycle interruption")
                     return nil
                 }
-                logger.error(category: "WebRTCClient", message: "ICE Server fetching fails: \(error), session: \(session)")
+                logger.error(category: "WebRTCClient", message: "ICE Server fetching fails: \(error)")
                 do {
                     try await Task.sleep(for: .seconds(2))
                 } catch {
@@ -393,7 +470,7 @@ final class WebRTCClient: NSObject, @unchecked Sendable {
                 }
             }
         }
-        logger.warning(category: "WebRTCClient", message: "Abort ICE Server fetching, session: \(session)")
+        logger.warning(category: "WebRTCClient", message: "Abort ICE Server fetching")
         return nil
     }
     
@@ -406,19 +483,13 @@ extension WebRTCClient: RTCPeerConnectionDelegate {
     }
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
-        let logger = self.logger
-        queue.async { [weak self] in
-            let receiver = self?.rtpReceivers[stream.streamId].debugDescription ?? "(nil)"
-            logger.info(category: "WebRTCClient", message: "PeerConnection: \(peerConnection) didAdd: \(stream.streamId), receiver: \(receiver)")
-        }
+        let receiver = receiverState.withLock { $0.rtpReceivers[stream.streamId] }?.debugDescription ?? "(nil)"
+        logger.info(category: "WebRTCClient", message: "PeerConnection: \(peerConnection) didAdd: \(stream.streamId), receiver: \(receiver)")
     }
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
-        let logger = self.logger
-        queue.async { [weak self] in
-            let receiver = self?.rtpReceivers[stream.streamId].debugDescription ?? "(nil)"
-            logger.info(category: "WebRTCClient", message: "PeerConnection: \(peerConnection) didRemove: \(stream.streamId), receiver: \(receiver)")
-        }
+        let receiver = receiverState.withLock { $0.rtpReceivers[stream.streamId] }?.debugDescription ?? "(nil)"
+        logger.info(category: "WebRTCClient", message: "PeerConnection: \(peerConnection) didRemove: \(stream.streamId), receiver: \(receiver)")
     }
     
     func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
@@ -426,8 +497,8 @@ extension WebRTCClient: RTCPeerConnectionDelegate {
     }
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
-        Task { @MainActor [weak self] in
-            guard let self else {
+        Task { @MainActor [weak self, weak peerConnection] in
+            guard let self, let peerConnection, self.peerConnection === peerConnection else {
                 return
             }
             self.delegate?.webRTCClient(self, didChangeIceConnectionStateTo: newState)
@@ -439,8 +510,8 @@ extension WebRTCClient: RTCPeerConnectionDelegate {
     }
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
-        Task { @MainActor [weak self] in
-            guard let self else {
+        Task { @MainActor [weak self, weak peerConnection] in
+            guard let self, let peerConnection, self.peerConnection === peerConnection else {
                 return
             }
             self.delegate?.webRTCClient(self, didGenerateLocalCandidate: candidate)
@@ -456,27 +527,22 @@ extension WebRTCClient: RTCPeerConnectionDelegate {
     }
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
-        switch newState {
-        case .connected:
-            Task { @MainActor [weak self] in
-                guard let self else {
-                    return
-                }
-                self.delegate?.webRTCClientDidConnected(self)
+        guard newState == .connected else {
+            return
+        }
+        Task { @MainActor [weak self, weak peerConnection] in
+            guard let self, let peerConnection, self.peerConnection === peerConnection else {
+                return
             }
-        case .disconnected:
-            Task { @MainActor [weak self] in
-                guard let self else {
-                    return
-                }
-                self.delegate?.webRTCClientDidDisconnected(self)
-            }
-        default:
-            break
+            self.delegate?.webRTCClientDidConnected(self)
         }
     }
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
+        let isCurrentConnection = receiverState.withLock { $0.activePeerConnection === peerConnection }
+        guard isCurrentConnection else {
+            return
+        }
         let rawStreamIDs = mediaStreams.map(\.streamId)
         logger.info(category: "WebRTCClient", message: "RtpReceiver: \(rtpReceiver) comes with streams: \(rawStreamIDs)")
         let streamIDs = rawStreamIDs
@@ -486,7 +552,8 @@ extension WebRTCClient: RTCPeerConnectionDelegate {
         guard let id = streamIDs.first else {
             return
         }
-        let cachedKey = receiverDelegate?.webRTCClient(
+        let delegate = receiverState.withLock(\.delegate)
+        let cachedKey = delegate?.webRTCClient(
             self,
             cachedSenderPublicKeyForUserWith: id.userId,
             sessionID: id.sessionId,
@@ -501,39 +568,46 @@ extension WebRTCClient: RTCPeerConnectionDelegate {
         if let track = rtpReceiver.track {
             track.isEnabled = !needsDecryptorKey
         }
-        queue.async { [weak self] in
-            guard let self else {
-                return
+        let stored = receiverState.withLock { state -> Bool in
+            guard state.activePeerConnection === peerConnection else {
+                return false
             }
-            self.rtpReceivers[id.rawValue] = rtpReceiver
+            state.rtpReceivers[id.rawValue] = rtpReceiver
             if let trackID = rtpReceiver.track?.trackId {
-                self.tracksUserID[trackID] = id.userId
+                state.tracksUserID[trackID] = id.userId
             }
+            return true
         }
-        Task { @MainActor [weak self] in
-            guard let self else {
+        guard stored else {
+            return
+        }
+        Task { @MainActor [weak self, weak peerConnection] in
+            guard let self, let peerConnection, self.peerConnection === peerConnection else {
                 return
-            }
-            if needsDecryptorKey {
-                _ = self.trackDisabledUserIds.insert(id.userId)
             }
             self.delegate?.webRTCClient(self, didAddReceiverWith: id, needsDecryptorKey: needsDecryptorKey)
         }
     }
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove rtpReceiver: RTCRtpReceiver) {
-        let logger = self.logger
-        queue.async { [weak self] in
-            logger.info(category: "WebRTCClient", message: "RtpReceiver: \(rtpReceiver) did remove")
-            guard let self else {
-                return
+        logger.info(category: "WebRTCClient", message: "RtpReceiver: \(rtpReceiver) did remove")
+        let removedKeys = receiverState.withLock { state -> [String] in
+            guard state.activePeerConnection === peerConnection else {
+                return []
             }
-            self.rtpReceivers.filter { _, value in
-                value == rtpReceiver
-            }.forEach { key, _ in
-                logger.info(category: "WebRTCClient", message: "Removed receiver for: \(key)")
-                self.rtpReceivers.removeValue(forKey: key)
+            let keys = state.rtpReceivers.compactMap { key, value in
+                value == rtpReceiver ? key : nil
             }
+            for key in keys {
+                state.rtpReceivers.removeValue(forKey: key)
+            }
+            if let trackID = rtpReceiver.track?.trackId {
+                state.tracksUserID.removeValue(forKey: trackID)
+            }
+            return keys
+        }
+        for key in removedKeys {
+            logger.info(category: "WebRTCClient", message: "Removed receiver for: \(key)")
         }
     }
     

@@ -165,6 +165,12 @@ final class AppSessionHost {
         lockManager?.acquireKeepAlive(reason)
     }
     
+    func acquireKeepAliveWithBackgroundTask(
+        _ reason: ProcessKeepAliveReason,
+    ) -> ProcessKeepAliveToken? {
+        lockManager?.acquireKeepAliveWithBackgroundTask(reason)
+    }
+    
     func ensureSignedInClient() async throws(MixinClientError) -> MixinClient {
         if case .requiresUpdate = sessionState {
             throw .requiresUpdate

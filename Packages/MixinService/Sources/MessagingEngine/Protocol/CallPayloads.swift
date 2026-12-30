@@ -276,4 +276,23 @@ public struct LocalCallHistoryDraft: Sendable, Equatable {
         self.isDisappearing = isDisappearing
     }
     
+    public static func groupCall(
+        conversationID: String,
+        userID: String,
+        category: MessageCategory,
+        createdAt: String,
+    ) -> LocalCallHistoryDraft {
+        LocalCallHistoryDraft(
+            messageID: UUID().uuidString.lowercased(),
+            conversationID: conversationID,
+            userID: userID,
+            category: category,
+            mediaDuration: nil,
+            status: .read,
+            quoteMessageID: nil,
+            createdAt: createdAt,
+            isDisappearing: false,
+        )
+    }
+    
 }

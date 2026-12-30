@@ -1,39 +1,38 @@
 import Foundation
 import WebRTC
+import MixinClient
 
 extension RTCSessionDescription {
     
-    private enum CodingKeys: String {
-        case sdp, type
+    private struct Payload: Codable {
+        let sdp: String
+        let type: String
     }
     
     private static let validTypeValues: Set<String> = {
         let types: [RTCSdpType] = [.offer, .answer, .prAnswer]
-        let values = types.map(RTCSessionDescription.string(for:))
-        return Set(values)
+        return Set(types.map(RTCSessionDescription.string(for:)))
     }()
     
     var jsonString: String? {
-        let json: [String : Any] = [CodingKeys.sdp.rawValue: sdp,
-                                    CodingKeys.type.rawValue: RTCSessionDescription.string(for: type)]
-        if let data = try? JSONSerialization.data(withJSONObject: json, options: []) {
-            return String(data: data, encoding: .utf8)
-        } else {
+        let payload = Payload(
+            sdp: sdp,
+            type: RTCSessionDescription.string(for: type),
+        )
+        guard let data = try? JSONEncoder.default.encode(payload) else {
             return nil
         }
+        return String(data: data, encoding: .utf8)
     }
     
     convenience init?(jsonString: String) {
-        guard let data = jsonString.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
+        guard let data = jsonString.data(using: .utf8),
+              let payload = try? JSONDecoder.default.decode(Payload.self, from: data),
+              Self.validTypeValues.contains(payload.type)
+        else {
             return nil
         }
-        guard let sdp = json[CodingKeys.sdp.rawValue] as? String, let typeValue = json[CodingKeys.type.rawValue] as? String else {
-            return nil
-        }
-        guard Self.validTypeValues.contains(typeValue) else {
-            return nil
-        }
-        self.init(type: RTCSessionDescription.type(for: typeValue), sdp: sdp)
+        self.init(type: RTCSessionDescription.type(for: payload.type), sdp: payload.sdp)
     }
     
 }

@@ -29,6 +29,10 @@ class MinimizedCallViewController: HomeOverlayViewController {
     
     private weak var timer: Timer?
     
+    deinit {
+        timer?.invalidate()
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         statusLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .regular)
@@ -50,9 +54,10 @@ class MinimizedCallViewController: HomeOverlayViewController {
         guard timer == nil else {
             return
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
             Task { @MainActor [weak self] in
                 guard let self else {
+                    timer.invalidate()
                     return
                 }
                 if let call = self.call {

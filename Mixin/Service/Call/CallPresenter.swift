@@ -7,7 +7,6 @@ final class CallPresenter {
     static let didActivateCallNotification = Notification.Name("one.mixin.messenger.CallService.DidActivateCall")
     static let didDeactivateCallNotification = Notification.Name("one.mixin.messenger.CallService.DidDeactivateCall")
     static let audioOutputDidChangeNotification = Notification.Name("one.mixin.messenger.CallService.AudioOutputDidChange")
-    static let callUserInfoKey = "call"
     
     let service: CallService
     let client: MixinClient
@@ -15,21 +14,18 @@ final class CallPresenter {
     weak var screenLockManager: ScreenLockManager?
     
     private(set) var isInterfaceMinimized = false
-    private(set) var audioOutput: CallAudioOutput = .builtInReceiver
     private(set) var activeCall: Call? {
         didSet {
             if let deactivatedCall = oldValue, deactivatedCall !== activeCall {
                 NotificationCenter.default.post(
                     name: Self.didDeactivateCallNotification,
                     object: self,
-                    userInfo: [Self.callUserInfoKey: deactivatedCall],
                 )
             }
             if let call = activeCall, call !== oldValue {
                 NotificationCenter.default.post(
                     name: Self.didActivateCallNotification,
                     object: self,
-                    userInfo: [Self.callUserInfoKey: call],
                 )
             }
         }
@@ -39,25 +35,21 @@ final class CallPresenter {
         service.hasCall
     }
     
+    var audioOutput: CallAudioOutput {
+        service.audioOutput
+    }
+    
     var membersManager: GroupCallMembersManager {
         service.membersManager
     }
     
     private var viewController: CallViewController?
-    private var observationTask: Task<Void, Never>?
     private var isInvalidated = false
     
     init(service: CallService) {
         self.service = service
         self.client = service.client
-        self.observationTask = Task { @MainActor [weak self, service] in
-            for await event in await service.uiEvents() {
-                guard let self, !Task.isCancelled, !self.isInvalidated else {
-                    return
-                }
-                self.handleUIEvent(event)
-            }
-        }
+        service.presenter = self
     }
     
     func invalidate() {
@@ -65,10 +57,53 @@ final class CallPresenter {
             return
         }
         isInvalidated = true
-        observationTask?.cancel()
-        observationTask = nil
+        if service.presenter === self {
+            service.presenter = nil
+        }
         activeCall = nil
-        dismissCallingInterface()
+        if let container = UIApplication.shared.homeContainerViewController {
+            let confirmations = container.children.compactMap { $0 as? GroupCallConfirmationViewController }
+            for confirmation in confirmations {
+                confirmation.disableConnectionDurationTimer()
+                removeViewControllerAsContainersChildIfNeeded(confirmation)
+            }
+        }
+        if let viewController {
+            viewController.disableConnectionDurationTimer()
+            removeViewControllerAsContainersChildIfNeeded(viewController)
+            self.viewController = nil
+        }
+        if let mini = UIApplication.shared.homeContainerViewController?.minimizedCallViewControllerIfLoaded {
+            mini.call = nil
+            mini.setViewHidden(true)
+            mini.updateViewSize()
+            mini.panningController.placeViewNextToLastOverlayOrTopRight()
+        }
+        isInterfaceMinimized = false
+    }
+    
+    func didChangeActiveCall(_ call: Call?) {
+        guard !isInvalidated else {
+            return
+        }
+        activeCall = call
+    }
+    
+    func didChangeAudioOutput() {
+        guard !isInvalidated else {
+            return
+        }
+        NotificationCenter.default.post(name: Self.audioOutputDidChangeNotification, object: self)
+    }
+    
+    func handleMicrophoneDeniedOnIncomingCall() {
+        guard !isInvalidated else {
+            return
+        }
+        // CallHost sends a notification if the app is not active
+        if UIApplication.shared.applicationState == .active {
+            alert(error: CallError.microphonePermissionDenied)
+        }
     }
     
     func alert(error: any Error) {
@@ -218,6 +253,7 @@ final class CallPresenter {
             showLockScreenIfNeeded()
         }
         if let mini = UIApplication.shared.homeContainerViewController?.minimizedCallViewControllerIfLoaded {
+            mini.call = nil
             mini.setViewHidden(true)
             mini.updateViewSize()
             mini.panningController.placeViewNextToLastOverlayOrTopRight()
@@ -253,15 +289,8 @@ final class CallPresenter {
         }
     }
     
-    func requestSetMute(with uuid: UUID, muted: Bool, completion: @escaping Call.Completion) {
-        Task { @MainActor [service] in
-            do {
-                try await service.requestSetMute(with: uuid, muted: muted)
-                completion(nil)
-            } catch {
-                completion(error)
-            }
-        }
+    func requestSetMute(with uuid: UUID, muted: Bool) async throws(CallError) {
+        try await service.requestSetMute(with: uuid, muted: muted)
     }
     
     func requestEndCall(with uuid: UUID) {
@@ -271,9 +300,7 @@ final class CallPresenter {
     }
     
     func setAudioOutput(_ output: CallAudioOutput) {
-        Task { [service] in
-            await service.setAudioOutput(output)
-        }
+        service.setAudioOutput(output)
     }
     
     private func addViewControllerAsContainersChildIfNeeded(_ viewController: CallViewController) {
@@ -287,30 +314,6 @@ final class CallPresenter {
         container.view.addSubview(viewController.view)
         viewController.view.snp.makeEdgesEqualToSuperview()
         viewController.didMove(toParent: container)
-    }
-    
-    private func handleUIEvent(_ event: CallUIEvent) {
-        switch event {
-        case let .activeCallChanged(call):
-            activeCall = call
-        case let .presentCallInterface(call, animated):
-            showCallingInterface(call: call, animated: animated)
-        case .dismissCallInterface:
-            dismissCallingInterface()
-        case let .audioOutputChanged(output):
-            guard audioOutput != output else {
-                return
-            }
-            audioOutput = output
-            NotificationCenter.default.post(name: Self.audioOutputDidChangeNotification, object: self)
-        case let .presentError(error):
-            alert(error: error)
-        case .microphoneDeniedOnIncomingCall:
-            // CallHost sends a notification if the app is not active
-            if UIApplication.shared.applicationState == .active {
-                alert(error: CallError.microphonePermissionDenied)
-            }
-        }
     }
     
 }

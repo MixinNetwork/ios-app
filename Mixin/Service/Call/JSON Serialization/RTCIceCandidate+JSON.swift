@@ -1,77 +1,56 @@
 import Foundation
 import WebRTC
+import MixinClient
 
-fileprivate enum CodingKeys: String {
-    case sdp
-    case sdpMid
-    case sdpMLineIndex
+fileprivate struct IceCandidatePayload: Codable {
+    
+    let sdp: String
+    let sdpMLineIndex: Int32
+    let sdpMid: String?
+    
+    init(candidate: RTCIceCandidate) {
+        self.sdp = candidate.sdp
+        self.sdpMLineIndex = candidate.sdpMLineIndex
+        self.sdpMid = candidate.sdpMid
+    }
+    
 }
 
 extension RTCIceCandidate {
     
     var jsonString: String? {
-        var json: [String : Any] = [
-            CodingKeys.sdp.rawValue: sdp,
-            CodingKeys.sdpMLineIndex.rawValue: sdpMLineIndex
-        ]
-        if let sdpMid = sdpMid {
-            json[CodingKeys.sdpMid.rawValue] = sdpMid
-        }
-        if let data = try? JSONSerialization.data(withJSONObject: json, options: []) {
-            return String(data: data, encoding: .utf8)
-        } else {
+        guard let data = try? JSONEncoder.default.encode(IceCandidatePayload(candidate: self)) else {
             return nil
         }
-    }
-    
-    convenience init?(jsonString: String) {
-        guard let data = jsonString.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
-            return nil
-        }
-        guard let sdp = json[CodingKeys.sdp.rawValue] as? String, let sdpMLineIndex = json[CodingKeys.sdpMLineIndex.rawValue] as? Int32 else {
-            return nil
-        }
-        let sdpMid = json[CodingKeys.sdpMid.rawValue] as? String
-        self.init(sdp: sdp, sdpMLineIndex: sdpMLineIndex, sdpMid: sdpMid)
-    }
-    
-    fileprivate var jsonDict: [String: Any] {
-        var dict: [String : Any] = [CodingKeys.sdp.rawValue: sdp,
-                                    CodingKeys.sdpMLineIndex.rawValue: sdpMLineIndex]
-        if let sdpMid = sdpMid {
-            dict[CodingKeys.sdpMid.rawValue] = sdpMid
-        }
-        return dict
+        return String(data: data, encoding: .utf8)
     }
     
 }
 
-extension Array where Element: RTCIceCandidate {
+extension Array where Element == RTCIceCandidate {
     
     var jsonString: String? {
-        let jsonDictArray = map({ $0.jsonDict })
-        if let data = try? JSONSerialization.data(withJSONObject: jsonDictArray, options: []) {
-            return String(data: data, encoding: .utf8)
-        } else {
+        let payloads = map(IceCandidatePayload.init(candidate:))
+        guard let data = try? JSONEncoder.default.encode(payloads) else {
             return nil
         }
+        return String(data: data, encoding: .utf8)
     }
     
     init(jsonString: String) {
-        guard let data = jsonString.data(using: .utf8), let jsons = try? JSONSerialization.jsonObject(with: data, options: []) as? [[String: Any]] else {
+        guard let data = jsonString.data(using: .utf8),
+              let payloads = try? JSONDecoder.default.decode([IceCandidatePayload].self, from: data)
+        else {
             self = []
             return
         }
-        var result = Array<Element>()
-        for json in jsons {
-            guard let sdp = json[CodingKeys.sdp.rawValue] as? String, let sdpMLineIndex = json[CodingKeys.sdpMLineIndex.rawValue] as? Int32 else {
-                continue
-            }
-            let sdpMid = json[CodingKeys.sdpMid.rawValue] as? String
-            let candidate = RTCIceCandidate(sdp: sdp, sdpMLineIndex: sdpMLineIndex, sdpMid: sdpMid) as! Element
-            result.append(candidate)
+        self = payloads.map { payload in
+            RTCIceCandidate(
+                sdp: payload.sdp,
+                sdpMLineIndex: payload.sdpMLineIndex,
+                sdpMid: payload.sdpMid,
+            )
         }
-        self = result
     }
     
 }

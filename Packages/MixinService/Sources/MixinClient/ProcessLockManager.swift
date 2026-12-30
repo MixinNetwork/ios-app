@@ -314,7 +314,7 @@ public actor ProcessLockManager {
     /// Registers a keep-alive demand backed by a background task, for short work started by the user.
     /// The demand is dropped when the token is released, or the background time runs out.
     @MainActor
-    func acquireKeepAliveWithBackgroundTask(
+    public func acquireKeepAliveWithBackgroundTask(
         _ reason: ProcessKeepAliveReason,
     ) -> ProcessKeepAliveToken {
         acquireKeepAliveWithBackgroundTask(reason: reason, demand: .publicReason(reason))

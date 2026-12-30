@@ -327,7 +327,7 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
             }
         } else if let aps = rawUserInfo["aps"] as? [String: AnyHashable?], let alert = aps["alert"] as? [String: AnyHashable?], let key = alert["loc-key"] as? String, key == "alert_key_contact_audio_call_message" {
             Task { @MainActor in
-                await AppDelegate.current.sessionHost.signedInSession?.calls.handleCallNotificationTap()
+                AppDelegate.current.sessionHost.signedInSession?.calls.handleCallNotificationTap()
             }
             completionHandler()
         } else {

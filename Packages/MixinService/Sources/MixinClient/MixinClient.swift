@@ -209,7 +209,7 @@ public actor MixinClient: ProcessLockParticipant {
     private var pendingShareObservation: DarwinNotificationToken?
     private var isEnqueuingPendingShares = false
     private var needsEnqueuePendingShares = false
-    private var queuedWebRTCSignalPolicy: (@Sendable (MessageCategory) async -> Bool)?
+    private let queuedWebRTCSignalPolicy = OSAllocatedUnfairLock<(@Sendable (MessageCategory) async -> Bool)?>(initialState: nil)
     private var inFlightStorageOps = 0
     
     private var isSessionRevocationDeferredOrPending: Bool {
@@ -835,8 +835,12 @@ public actor MixinClient: ProcessLockParticipant {
                 }
                 await self.managedTaskQueue.setAvailability(true, for: .database)
                 self.startEnqueuingPendingShares()
-                if let policy = self.queuedWebRTCSignalPolicy {
-                    await runtime.messaging.setQueuedWebRTCSignalPolicy(policy)
+                let policyLock = self.queuedWebRTCSignalPolicy
+                await runtime.messaging.setQueuedWebRTCSignalPolicy { category in
+                    guard let policy = policyLock.withLock({ $0 }) else {
+                        return false
+                    }
+                    return await policy(category)
                 }
                 if self.shouldRunMessaging {
                     await self.startMessagingIfActive()
@@ -1182,14 +1186,10 @@ public actor MixinClient: ProcessLockParticipant {
         await teardownMessagingIfActive()
     }
     
-    public func setQueuedWebRTCSignalPolicy(
+    public nonisolated func setQueuedWebRTCSignalPolicy(
         _ policy: (@Sendable (MessageCategory) async -> Bool)?,
-    ) async {
-        queuedWebRTCSignalPolicy = policy
-        guard case let .active(active) = status else {
-            return
-        }
-        await active.runtime.messaging.setQueuedWebRTCSignalPolicy(policy)
+    ) {
+        queuedWebRTCSignalPolicy.withLock { $0 = policy }
     }
     
     /// Headless bounded sync for silent push: starts MessagingEngine, connects WebSocket,
@@ -1586,7 +1586,7 @@ public actor MixinClient: ProcessLockParticipant {
         }
         messagingDemandIDs.removeAll()
         pendingShareObservation = nil
-        queuedWebRTCSignalPolicy = nil
+        queuedWebRTCSignalPolicy.withLock { $0 = nil }
         networkObservation.cancel()
         await managedTaskQueue.stop()
         resumeAllReadyWaiters(with: .failure(MixinClientError.clientInvalidated))
@@ -1767,7 +1767,7 @@ public actor MixinClient: ProcessLockParticipant {
         }
         messagingDemandIDs.removeAll()
         pendingShareObservation = nil
-        queuedWebRTCSignalPolicy = nil
+        queuedWebRTCSignalPolicy.withLock { $0 = nil }
         networkObservation.cancel()
         await managedTaskQueue.stop()
         
@@ -1864,8 +1864,12 @@ public actor MixinClient: ProcessLockParticipant {
             )
             resumeAllReadyWaiters(with: .success(.ready(runtime)))
             await managedTaskQueue.setAvailability(true, for: [.database, .keychain])
-            if let policy = queuedWebRTCSignalPolicy {
-                await runtime.messaging.setQueuedWebRTCSignalPolicy(policy)
+            let policyLock = queuedWebRTCSignalPolicy
+            await runtime.messaging.setQueuedWebRTCSignalPolicy { category in
+                guard let policy = policyLock.withLock({ $0 }) else {
+                    return false
+                }
+                return await policy(category)
             }
             if shouldRunMessaging {
                 await startMessagingIfActive()

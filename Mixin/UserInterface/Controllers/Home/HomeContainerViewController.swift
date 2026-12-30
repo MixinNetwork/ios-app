@@ -104,9 +104,7 @@ final class HomeContainerViewController: UIViewController {
                 return
             }
             NotificationManager.shared.registerForRemoteNotificationsIfAuthorized()
-            Task { [calls = self.session.calls] in
-                await calls.registerForPushKitNotificationsIfAvailable()
-            }
+            self.session.calls.registerForPushKitNotificationsIfAvailable()
         }
         session.callPresenter.attachCallInterfaceIfNeeded(to: self)
         if UIApplication.shared.applicationState != .background {

@@ -1,22 +1,14 @@
 import Foundation
-import CallKit
 import WebRTC
 import MixinClient
 
 @MainActor
-class PeerCall: Call {
+class PeerCall: Call, WebRTCClientDelegate {
     
     let remoteUserId: String
     let remoteUsername: String
     
     var remoteUser: UserItem?
-    
-    private var endCallCompletions: [() -> Void] = []
-    private var isEnded = false
-    
-    override var cxHandle: CXHandle {
-        CXHandle(type: .generic, value: remoteUserId)
-    }
     
     init(
         uuid: UUID,
@@ -37,28 +29,15 @@ class PeerCall: Call {
             state: state,
             localizedName: remoteUsername,
         )
+        rtcClient.setDelegate(self)
     }
     
-    override func end(
+    override func performEnd(
         reason: EndedReason,
         by side: EndedSide,
         sendSignal: Bool,
         recordHistory: Bool,
-        completion: (() -> Void)?,
-    ) {
-        guard state != .disconnecting else {
-            if isEnded {
-                completion?()
-            } else if let completion {
-                endCallCompletions.append(completion)
-            }
-            return
-        }
-        state = .disconnecting
-        logger.info(category: "PeerCall", message: "[\(uuidString)] End with reason: \(reason), side: \(side)")
-        invalidateUnansweredTimer()
-        rtcClient.close(permanently: true)
-        
+    ) async {
         let category: MessageCategory
         let markLocalMessageRead: Bool
         switch reason {
@@ -92,71 +71,106 @@ class PeerCall: Call {
         let timeIntervalSinceNow = connectedDate?.timeIntervalSinceNow ?? 0
         let duration = Int64(abs(timeIntervalSinceNow * millisecondsPerSecond))
         let status: MessageStatus = markLocalMessageRead ? .read : .delivered
-        let conversationID = self.conversationId
-        let recipientID = self.remoteUserId
-        let uuidString = self.uuidString
-        let isOutgoing = self.isOutgoing
-        let client = self.client
-        let logger = self.logger
         
-        Task { @MainActor in
-            if side == .local && sendSignal {
-                let signal = WebRTCSignalRequest(
-                    messageID: UUID().uuidString.lowercased(),
-                    conversationID: conversationID,
-                    recipientID: recipientID,
-                    category: category,
-                    content: nil,
-                    quoteMessageID: uuidString,
-                )
-                do {
-                    try await client.enqueueWebRTCSignal(signal)
-                } catch {
-                    if !MixinClientError.isLifecycleInterruption(error) {
-                        logger.error(category: "PeerCall", message: "[\(uuidString)] Failed to enqueue end signal: \(error)")
-                    }
-                }
-            }
-            if recordHistory {
-                let draft = LocalCallHistoryDraft(
-                    messageID: uuidString,
-                    conversationID: conversationID,
-                    userID: isOutgoing ? client.userID : recipientID,
-                    category: category,
-                    mediaDuration: duration,
-                    status: status,
-                    quoteMessageID: nil,
-                    createdAt: nil,
-                    isDisappearing: true,
-                )
-                do {
-                    try await client.recordCallHistoryMessage(draft)
-                } catch {
-                    if !MixinClientError.isLifecycleInterruption(error) {
-                        logger.error(category: "PeerCall", message: "[\(uuidString)] Failed to record call history: \(error)")
-                    }
-                }
-            }
-            
-            self.isEnded = true
-            self.emitEvent(.ended(reason: reason, side: side))
-            let userInfo: [String: Any] = [
-                Self.UserInfoKey.endedReason: reason,
-                Self.UserInfoKey.endedSide: side,
-            ]
-            NotificationCenter.default.post(
-                name: Self.didEndNotification,
-                object: self,
-                userInfo: userInfo,
+        if side == .local && sendSignal {
+            let signal = WebRTCSignalRequest(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                recipientID: remoteUserId,
+                category: category,
+                content: nil,
+                quoteMessageID: uuidString,
             )
-            
-            let completions = self.endCallCompletions
-            self.endCallCompletions = []
-            for queuedCompletion in completions {
-                queuedCompletion()
+            do {
+                try await client.enqueueWebRTCSignal(signal)
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    log(.error, "Failed to enqueue end signal: \(error)")
+                }
             }
-            completion?()
         }
+        if recordHistory {
+            let draft = LocalCallHistoryDraft(
+                messageID: uuidString,
+                conversationID: conversationId,
+                userID: isOutgoing ? client.userID : remoteUserId,
+                category: category,
+                mediaDuration: duration,
+                status: status,
+                quoteMessageID: nil,
+                createdAt: nil,
+                isDisappearing: true,
+            )
+            do {
+                try await client.recordCallHistoryMessage(draft)
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    log(.error, "Failed to record call history: \(error)")
+                }
+            }
+        }
+    }
+    
+    /// Called after `state` becomes `.restarting` because of an ICE connection failure.
+    func didLoseConnection() {
+        
+    }
+    
+    // MARK: - WebRTCClientDelegate
+    
+    func webRTCClient(_ client: WebRTCClient, didGenerateLocalCandidate candidate: RTCIceCandidate) {
+        guard let content = [candidate].jsonString else {
+            log(.error, "Unable to serialize candidate: \(candidate)")
+            return
+        }
+        let signal = WebRTCSignalRequest(
+            messageID: UUID().uuidString.lowercased(),
+            conversationID: conversationId,
+            recipientID: remoteUserId,
+            category: .webRTCICECandidate,
+            content: content,
+            quoteMessageID: uuidString,
+        )
+        Task {
+            do {
+                try await self.client.enqueueWebRTCSignal(signal)
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    self.log(.error, "Failed to enqueue candidate: \(error)")
+                }
+            }
+        }
+    }
+    
+    func webRTCClientDidConnected(_ client: WebRTCClient) {
+        guard state != .disconnecting else {
+            log(.info, "WebRTCClient reports connected on disconnecting state. Ignore it")
+            return
+        }
+        if connectedDate == nil {
+            connectedDate = Date()
+        }
+        state = .connected
+    }
+    
+    func webRTCClient(_ client: WebRTCClient, didChangeIceConnectionStateTo newState: RTCIceConnectionState) {
+        guard newState == .failed else {
+            return
+        }
+        log(.warning, "WebRTC client reports ICE connection failed")
+        guard state == .connected else {
+            return
+        }
+        state = .restarting
+        didLoseConnection()
+    }
+    
+    nonisolated func webRTCClient(_ client: WebRTCClient, cachedSenderPublicKeyForUserWith userID: String, sessionID: String) -> Data? {
+        nil
+    }
+    
+    func webRTCClient(_ client: WebRTCClient, didAddReceiverWith streamID: StreamId, needsDecryptorKey: Bool) {
+        
     }
     
 }
@@ -168,33 +182,6 @@ extension PeerCall {
         assert(!candidates.isEmpty, "Check emptiness before adding")
         for candidate in candidates {
             rtcClient.addRemoteCandidate(candidate)
-        }
-    }
-    
-    func sendLocalCandidate(_ candidate: RTCIceCandidate) {
-        guard let content = [candidate].jsonString else {
-            logger.error(category: "PeerCall", message: "[\(uuidString)] Unable to serialize candidate: \(candidate)")
-            return
-        }
-        let signal = WebRTCSignalRequest(
-            messageID: UUID().uuidString.lowercased(),
-            conversationID: conversationId,
-            recipientID: remoteUserId,
-            category: .webRTCICECandidate,
-            content: content,
-            quoteMessageID: uuidString,
-        )
-        let client = self.client
-        let logger = self.logger
-        let uuidString = self.uuidString
-        Task {
-            do {
-                try await client.enqueueWebRTCSignal(signal)
-            } catch {
-                if !MixinClientError.isLifecycleInterruption(error) {
-                    logger.error(category: "PeerCall", message: "[\(uuidString)] Failed to enqueue candidate: \(error)")
-                }
-            }
         }
     }
     

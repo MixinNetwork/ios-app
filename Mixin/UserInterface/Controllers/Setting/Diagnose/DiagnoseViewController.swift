@@ -10,7 +10,7 @@ final class DiagnoseViewController: SettingsTableViewController {
         SettingsSection(rows: [
             SettingsRow(
                 title: "Enable WebRTC Log",
-                accessory: .switch(isOn: AppDelegate.current.sessionHost.callHost.audioController.isWebRTCLogEnabled),
+                accessory: .switch(isOn: AppDelegate.current.sessionHost.callHost.webRTCLogger.isEnabled),
             ),
         ]),
         SettingsSection(rows: [
@@ -113,10 +113,7 @@ final class DiagnoseViewController: SettingsTableViewController {
         guard case let .switch(isOn, _) = row.accessory else {
             return
         }
-        let calls = session.calls
-        Task {
-            await calls.setWebRTCLogEnabled(isOn)
-        }
+        session.calls.setWebRTCLogEnabled(isOn)
     }
     
     @objc private func webViewInspectableDidSwitch(_ notification: Notification) {

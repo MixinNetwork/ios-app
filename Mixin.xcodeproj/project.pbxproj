@@ -571,7 +571,6 @@
 		7BDFAE902559008800296F8B /* WalletSearchViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BDFAE8F2559008800296F8B /* WalletSearchViewController.swift */; };
 		7BE036842337AB36003F4241 /* UserHandleTableHeaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BE036832337AB36003F4241 /* UserHandleTableHeaderView.swift */; };
 		7BE0726E2024A2AC00D7B44D /* AppButtonGroupMessageCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BE0726D2024A2AC00D7B44D /* AppButtonGroupMessageCell.swift */; };
-		7BE0E6572475062D00DCC0D3 /* Vibrator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BE0E6562475062D00DCC0D3 /* Vibrator.swift */; };
 		7BE5505923573AC00074DB4A /* FontExtension.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BE5505823573AC00074DB4A /* FontExtension.swift */; };
 		7BE5BFA92338A59300516A00 /* InConversationSearchViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BE5BFA82338A59300516A00 /* InConversationSearchViewController.swift */; };
 		7BE5BFAD2338A62900516A00 /* SearchConversationView.xib in Resources */ = {isa = PBXBuildFile; fileRef = 7BE5BFAC2338A62900516A00 /* SearchConversationView.xib */; };
@@ -2011,7 +2010,6 @@
 		C0DE00101600000000000002 /* PerpsPositionValueTextField.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00101600000000000001 /* PerpsPositionValueTextField.swift */; };
 		C0DE11030000000000000002 /* PerpsProCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE11030000000000000001 /* PerpsProCell.swift */; };
 		C41100012026122000000001 /* CallHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41100012026122000000002 /* CallHost.swift */; };
-		C41100022026122900000001 /* CallSystemInterface.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41100022026122900000002 /* CallSystemInterface.swift */; };
 		C41100022026122900000003 /* CallAudioController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41100022026122900000004 /* CallAudioController.swift */; };
 		C41100022026122900000005 /* CallPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41100022026122900000006 /* CallPresenter.swift */; };
 		C508432588AA52BD207617DF /* MixinMnemonics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C72AF70755E741A09CC669F7 /* MixinMnemonics.swift */; };
@@ -2847,7 +2845,6 @@
 		7BDFAE8F2559008800296F8B /* WalletSearchViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletSearchViewController.swift; sourceTree = "<group>"; };
 		7BE036832337AB36003F4241 /* UserHandleTableHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserHandleTableHeaderView.swift; sourceTree = "<group>"; };
 		7BE0726D2024A2AC00D7B44D /* AppButtonGroupMessageCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppButtonGroupMessageCell.swift; sourceTree = "<group>"; };
-		7BE0E6562475062D00DCC0D3 /* Vibrator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vibrator.swift; sourceTree = "<group>"; };
 		7BE5505823573AC00074DB4A /* FontExtension.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FontExtension.swift; sourceTree = "<group>"; };
 		7BE5BFA82338A59300516A00 /* InConversationSearchViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InConversationSearchViewController.swift; sourceTree = "<group>"; };
 		7BE5BFAC2338A62900516A00 /* SearchConversationView.xib */ = {isa = PBXFileReference; lastKnownFileType = file.xib; path = SearchConversationView.xib; sourceTree = "<group>"; };
@@ -4283,7 +4280,6 @@
 		C3A3D6214F4C4165BB01B11E /* UserDatabaseExecutor+Payments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserDatabaseExecutor+Payments.swift"; sourceTree = "<group>"; };
 		C3BF2810B06523030993E54B /* Web3RawTransaction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Web3RawTransaction.swift; sourceTree = "<group>"; };
 		C41100012026122000000002 /* CallHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallHost.swift; sourceTree = "<group>"; };
-		C41100022026122900000002 /* CallSystemInterface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallSystemInterface.swift; sourceTree = "<group>"; };
 		C41100022026122900000004 /* CallAudioController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallAudioController.swift; sourceTree = "<group>"; };
 		C41100022026122900000006 /* CallPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallPresenter.swift; sourceTree = "<group>"; };
 		C414A5478A10629B12DDCECF /* PaymentResponse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaymentResponse.swift; sourceTree = "<group>"; };
@@ -5331,7 +5327,6 @@
 				7BD97DD42179DD3400FAE490 /* WebRTCClient.swift */,
 				94046B92272DC28B007C1D4A /* GroupCallMembersManager.swift */,
 				E07E38A023A772CC0005A538 /* CallError.swift */,
-				C41100022026122900000002 /* CallSystemInterface.swift */,
 				C41100022026122900000004 /* CallAudioController.swift */,
 				C41100012026122000000002 /* CallHost.swift */,
 				7B08CD2B2178700C00FB8CCF /* CallService.swift */,
@@ -5490,7 +5485,6 @@
 		94046B99272DC3DD007C1D4A /* Utilities */ = {
 			isa = PBXGroup;
 			children = (
-				7BE0E6562475062D00DCC0D3 /* Vibrator.swift */,
 				7B97124B247EBF9800F5CBE6 /* RingtonePlayer.swift */,
 				7B441ADB24CAE1B80067231A /* StreamId.swift */,
 			);
@@ -8844,7 +8838,6 @@
 				94B6EDFE2B707F15001DCC50 /* WithdrawPreviewViewController.swift in Sources */,
 				943A14382FE13D6800D01354 /* TradeSpotMarketCell.swift in Sources */,
 				948D3E01303DE64F00211A98 /* TokenEarningCell.swift in Sources */,
-				7BE0E6572475062D00DCC0D3 /* Vibrator.swift in Sources */,
 				94E206702AF37F2600CCF6D8 /* SnapshotMessageCell.swift in Sources */,
 				94FCC9092FD67A4D00AA6AA7 /* TokensViewController.swift in Sources */,
 				94EC9B7E2F2B8E5F00B3CD82 /* PhotoLibrary.swift in Sources */,
@@ -9425,7 +9418,6 @@
 				9457F7722B6F4186008FC98F /* AuthenticationPreviewSingleButtonTrayView.swift in Sources */,
 				7B08CD2C2178700C00FB8CCF /* CallService.swift in Sources */,
 				C41100012026122000000001 /* CallHost.swift in Sources */,
-				C41100022026122900000001 /* CallSystemInterface.swift in Sources */,
 				C41100022026122900000003 /* CallAudioController.swift in Sources */,
 				C41100022026122900000005 /* CallPresenter.swift in Sources */,
 				7BC28337234DCCF300005628 /* SharedMediaTableViewController.swift in Sources */,

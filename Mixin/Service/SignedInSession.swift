@@ -68,7 +68,7 @@ final class SignedInSession: Sendable {
         self.client = client
         self.badges = BadgeManager(client: client)
         self.audioMessagePlayer = AudioMessagePlayingManager(client: client)
-        let calls = CallService(client: client, callSystem: callHost)
+        let calls = CallService(client: client, callHost: callHost)
         self.calls = calls
         self.callPresenter = CallPresenter(service: calls)
         self.walletConnect = WalletConnectService(logger: client.logs.web3)

@@ -1,41 +1,31 @@
 import Foundation
-import CallKit
 import MixinClient
 
 @MainActor
 class Call: NSObject {
     
-    static let timeoutInterval: TimeInterval = 60
+    nonisolated static let timeoutInterval: TimeInterval = 60
     
-    // userInfo dictionary contains old value for UserInfoKey.oldState
     static let stateDidChangeNotification = Notification.Name("one.mixin.messenger.Call.StateDidChange")
-    
-    // userInfo dictionary contains reason for UserInfoKey.endedReason, side for UserInfoKey.endedSide
-    static let didEndNotification = Notification.Name("one.mixin.messenger.Call.DidEnd")
-    
     static let mutenessDidChangeNotification = Notification.Name("one.mixin.messenger.Call.MutenessDidChange")
-    static let localizedNameDidUpdateNotification = Notification.Name("one.mixin.messenger.Call.LocalizedNameDidUpdate")
     
     let uuid: UUID
     let uuidString: String
     let conversationId: String
     let client: MixinClient
-    let logger: MixinLogger
     let rtcClient: WebRTCClient
     let isOutgoing: Bool
+    
+    var onEvent: ((Event) -> Void)?
     
     var state: State {
         didSet {
             guard state != oldValue else {
                 return
             }
-            logger.info(category: "Call", message: "[\(uuidString)] state did change to: \(state)")
-            emitEvent(.stateChanged(old: oldValue, new: state))
-            NotificationCenter.default.post(
-                name: Self.stateDidChangeNotification,
-                object: self,
-                userInfo: [Self.UserInfoKey.oldState: oldValue],
-            )
+            log(.info, "state did change to: \(state)")
+            onEvent?(.stateChanged(old: oldValue, new: state))
+            NotificationCenter.default.post(name: Self.stateDidChangeNotification, object: self)
         }
     }
     
@@ -43,22 +33,17 @@ class Call: NSObject {
         didSet {
             rtcClient.isMuted = isMuted
             NotificationCenter.default.post(name: Self.mutenessDidChangeNotification, object: self)
-            logger.info(category: "Call", message: "[\(uuidString)] isMuted: \(isMuted)")
+            log(.info, "isMuted: \(isMuted)")
         }
     }
     
     var localizedName: String {
         didSet {
-            emitEvent(.localizedNameUpdated(localizedName))
-            NotificationCenter.default.post(name: Self.localizedNameDidUpdateNotification, object: self)
+            onEvent?(.localizedNameUpdated(localizedName))
         }
     }
     
     var connectedDate: Date?
-    
-    var cxHandle: CXHandle {
-        fatalError("Must override")
-    }
     
     var localizedState: String {
         switch state {
@@ -80,9 +65,11 @@ class Call: NSObject {
         }
     }
     
+    private let logger: MixinLogger
+    
     private weak var unansweredTimer: Timer?
     
-    private var eventContinuations: [UUID: AsyncStream<Event>.Continuation] = [:]
+    private var endTask: Task<Void, Never>?
     
     private var formattedConnectionDuration: String? {
         guard let date = connectedDate else {
@@ -120,56 +107,69 @@ class Call: NSObject {
         super.init()
     }
     
-    func events() -> AsyncStream<Event> {
-        let id = UUID()
-        return AsyncStream { continuation in
-            eventContinuations[id] = continuation
-            continuation.onTermination = { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.eventContinuations.removeValue(forKey: id)
-                }
-            }
-        }
+    /// Starts an outgoing call, or answers an incoming one.
+    func connect() async throws {
+        fatalError("Must override")
     }
     
-    func emitEvent(_ event: Event) {
-        for continuation in eventContinuations.values {
-            continuation.yield(event)
-        }
-        if case .ended = event {
-            let continuations = eventContinuations
-            eventContinuations.removeAll()
-            for continuation in continuations.values {
-                continuation.finish()
-            }
-        }
-    }
-    
+    @discardableResult
     func end(
+        reason: EndedReason,
+        by side: EndedSide,
+        sendSignal: Bool,
+        recordHistory: Bool,
+    ) -> Task<Void, Never> {
+        if let endTask {
+            return endTask
+        }
+        state = .disconnecting
+        log(.info, "End with reason: \(reason), side: \(side)")
+        invalidateUnansweredTimer()
+        willEnd()
+        rtcClient.close(permanently: true)
+        let task = Task { @MainActor in
+            await self.performEnd(
+                reason: reason,
+                by: side,
+                sendSignal: sendSignal,
+                recordHistory: recordHistory,
+            )
+            self.onEvent?(.ended(reason: reason, side: side))
+        }
+        endTask = task
+        return task
+    }
+    
+    /// Ends the call because of a local failure.
+    @discardableResult
+    func fail() -> Task<Void, Never> {
+        end(
+            reason: .failed,
+            by: .local,
+            sendSignal: true,
+            recordHistory: true,
+        )
+    }
+    
+    func log(_ level: MixinLogLevel, _ message: String) {
+        logger.log(
+            level: level,
+            category: String(describing: type(of: self)),
+            message: "[\(uuidString)] \(message)",
+            metadata: [:],
+        )
+    }
+    
+    func willEnd() {
+        
+    }
+    
+    func performEnd(
         reason: EndedReason,
         by side: EndedSide,
         sendSignal: Bool,
         recordHistory: Bool,
     ) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            end(
-                reason: reason,
-                by: side,
-                sendSignal: sendSignal,
-                recordHistory: recordHistory,
-            ) {
-                continuation.resume()
-            }
-        }
-    }
-    
-    func end(
-        reason: EndedReason,
-        by side: EndedSide,
-        sendSignal: Bool,
-        recordHistory: Bool,
-        completion: (() -> Void)?,
-    ) {
         fatalError("Must override")
     }
     
@@ -177,7 +177,7 @@ class Call: NSObject {
     
     func scheduleUnansweredTimer() {
         guard unansweredTimer == nil else {
-            logger.warning(category: "Call", message: "[\(uuidString)] Unanswered timer gets scheduled multiple times")
+            log(.warning, "Unanswered timer gets scheduled multiple times")
             return
         }
         unansweredTimer = Timer.scheduledTimer(
@@ -195,14 +195,13 @@ class Call: NSObject {
     }
     
     @objc private func answeringTimedOut() {
-        logger.info(category: "Call", message: "[\(uuidString)] Answering timed out")
+        log(.info, "Answering timed out")
         invalidateUnansweredTimer()
         end(
             reason: .cancelled,
             by: .local,
             sendSignal: true,
             recordHistory: true,
-            completion: nil,
         )
     }
     
@@ -258,33 +257,17 @@ extension Call {
         case ended
         case failed
         
-        init(error: any Error) {
-            if let error = error as? CXErrorCodeIncomingCallError,
-               [.filteredByBlockList, .filteredByDoNotDisturb].contains(error.code)
-            {
+        init(error: CallError) {
+            switch error {
+            case .busy:
+                self = .busy
+            case .microphonePermissionDenied, .callKitBlocked:
                 self = .declined
-            } else if let error = error as? CallError {
-                switch error {
-                case .busy:
-                    self = .busy
-                case .microphonePermissionDenied, .callKitBlocked:
-                    self = .declined
-                default:
-                    self = .failed
-                }
-            } else {
+            default:
                 self = .failed
             }
         }
         
     }
-    
-    enum UserInfoKey {
-        static let oldState = "olst"
-        static let endedReason = "enre"
-        static let endedSide = "ensi"
-    }
-    
-    typealias Completion = @MainActor ((any Error)?) -> Void
     
 }

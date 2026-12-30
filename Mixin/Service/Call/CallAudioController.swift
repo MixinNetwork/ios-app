@@ -1,21 +1,32 @@
 import Foundation
 import AVFoundation
+import AudioToolbox
 import WebRTC
 import MixinClient
+
+enum CallAudioOutput: Equatable, Sendable {
+    case builtInReceiver
+    case builtInSpeaker
+    case other
+}
 
 @MainActor
 final class CallAudioController: NSObject {
     
-    var onAudioOutputChanged: (@MainActor (CallAudioOutput) -> Void)?
+    var onAudioOutputChanged: (@MainActor () -> Void)?
     
-    private(set) var audioOutput: CallAudioOutput = .builtInReceiver
-    private(set) var isWebRTCLogEnabled = false
+    private(set) var audioOutput: CallAudioOutput = .builtInReceiver {
+        didSet {
+            if audioOutput != oldValue {
+                onAudioOutputChanged?()
+            }
+        }
+    }
     
     private let ringtonePlayer = RingtonePlayer()
     private let loggerProvider: @MainActor () -> MixinLogger
     
     private var displayAwakeningToken: DisplayAwakener.Token?
-    private var rtcFileLogger: RTCFileLogger?
     
     init(loggerProvider: @escaping @MainActor () -> MixinLogger) {
         self.loggerProvider = loggerProvider
@@ -54,7 +65,7 @@ final class CallAudioController: NSObject {
     }
     
     func vibrateOnce() {
-        Vibrator.vibrateOnce()
+        AudioServicesPlaySystemSoundWithCompletion(kSystemSoundID_Vibrate, nil)
     }
     
     func retainDisplayAwakening() {
@@ -143,44 +154,11 @@ final class CallAudioController: NSObject {
                     try session.overrideOutputAudioPort(.speaker)
                 }
                 Task { @MainActor [weak self] in
-                    guard let self, self.audioOutput != output else {
-                        return
-                    }
-                    self.audioOutput = output
-                    self.onAudioOutputChanged?(output)
+                    self?.audioOutput = output
                 }
             } catch {
                 logger.error(category: "CallAudioController", message: "RTCAudioSession failed to update config: \(error)")
             }
-        }
-    }
-    
-    func setWebRTCLogEnabled(_ enabled: Bool, directory: URL) {
-        guard isWebRTCLogEnabled != enabled else {
-            return
-        }
-        isWebRTCLogEnabled = enabled
-        if enabled {
-            if rtcFileLogger == nil {
-                try? FileManager.default.createDirectory(
-                    at: directory,
-                    withIntermediateDirectories: true,
-                    attributes: nil,
-                )
-                RTCSetMinDebugLogLevel(.warning)
-                let logger = RTCFileLogger(
-                    dirPath: directory.path,
-                    maxFileSize: UInt(2 * bytesPerMegaByte),
-                    rotationType: .typeApp,
-                )
-                logger.severity = .warning
-                logger.start()
-                rtcFileLogger = logger
-            }
-        } else if let logger = rtcFileLogger {
-            RTCSetMinDebugLogLevel(.none)
-            logger.stop()
-            rtcFileLogger = nil
         }
     }
     
@@ -213,11 +191,7 @@ extension CallAudioController: RTCAudioSessionDelegate {
             newOutput = .other
         }
         Task { @MainActor [weak self] in
-            guard let self, self.audioOutput != newOutput else {
-                return
-            }
-            self.audioOutput = newOutput
-            self.onAudioOutputChanged?(newOutput)
+            self?.audioOutput = newOutput
         }
     }
     

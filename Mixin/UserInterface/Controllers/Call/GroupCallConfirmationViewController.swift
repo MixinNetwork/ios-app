@@ -35,21 +35,27 @@ class GroupCallConfirmationViewController: CallViewController {
     }
     
     override func minimizeAction(_ sender: Any) {
-        hideContentView {
-            self.presenter.removeViewControllerAsContainersChildIfNeeded(self)
+        hideContentView { [weak self] in
+            guard let self else {
+                return
+            }
+            self.presenter?.removeViewControllerAsContainersChildIfNeeded(self)
         }
     }
     
     override func acceptAction(_ sender: Any) {
-        presenter.makeGroupCall(conversation: conversation, invitees: [])
+        presenter?.makeGroupCall(conversation: conversation, invitees: [])
     }
     
     override func learnMoreAboutEncryption() {
         guard let navigationController = UIApplication.shared.homeNavigationController else {
             return
         }
-        hideContentView {
-            self.presenter.removeViewControllerAsContainersChildIfNeeded(self)
+        hideContentView { [weak self] in
+            guard let self else {
+                return
+            }
+            self.presenter?.removeViewControllerAsContainersChildIfNeeded(self)
             navigationController.pushWebViewController(
                 context: .init(conversationID: "", initialURL: .aboutEncryption)
             )
@@ -57,7 +63,9 @@ class GroupCallConfirmationViewController: CallViewController {
     }
     
     func loadMembers(with userIDs: [String]) {
-        let client = presenter.client
+        guard let client = presenter?.client else {
+            return
+        }
         Task { @MainActor [weak self] in
             let members = (try? await client.users.fetchItems(ids: userIDs)) ?? []
             guard let self else {

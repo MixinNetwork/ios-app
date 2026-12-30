@@ -8,9 +8,6 @@ enum CallError: Error {
     
     case missingCall(uuid: UUID)
     case invalidState(description: String)
-    case missingUser(userId: String)
-    case inconsistentCallStarted
-    case inconsistentCallAnswered
     
     case offerConstruction(Error?)
     case setRemoteSdp(Error)

@@ -81,6 +81,10 @@ class PlaylistManager: NSObject {
     // becomes nil on stop
     private var playingItemIndex: Int?
     
+    // Changes when the playback is requested, paused, stopped or moved to another item.
+    // A pending audio session activation starts playback only if it's unchanged.
+    private var playbackRequestID: UInt = 0
+    
     private var cells: [String: NSHashTable<UITableViewCell>] = [:]
     private var loadedItemIds: Set<String> = []
     private var loadingEarlierItemsPosition: String?
@@ -192,37 +196,42 @@ class PlaylistManager: NSObject {
             return
         }
         
-        // Returns true on success, false on failed
-        func activateAudioSession() -> Bool {
-            do {
-                try AudioSession.shared.activate(client: self) { (session) in
-                    try session.setCategory(.playback, mode: .default, options: [])
+        playbackRequestID &+= 1
+        let requestID = playbackRequestID
+        
+        func startPlayingAfterAudioSessionActivated() {
+            queue.async {
+                let isActivated: Bool
+                do {
+                    try AudioSession.shared.activate(client: self) { (session) in
+                        try session.setCategory(.playback, mode: .default, options: [])
+                    }
+                    isActivated = true
+                } catch {
+                    isActivated = false
                 }
-                return true
-            } catch {
-                return false
+                DispatchQueue.main.sync {
+                    guard self.playbackRequestID == requestID else {
+                        if isActivated, self.playingItem == nil {
+                            // Stopped before the activation, which left the session active
+                            try? AudioSession.shared.deactivate(client: self, notifyOthersOnDeactivation: false)
+                        }
+                        return
+                    }
+                    if isActivated {
+                        self.playerWillPlay(item: item)
+                        self.player.rate = self.playbackRate.avPlayerRate
+                    } else {
+                        self.pause()
+                    }
+                }
             }
         }
         
         if let previousItem = playingItem {
             if item.id == previousItem.id, loadedItemIds.isSuperset(of: items.map(\.id)) {
                 setAudioCellStyle(.playing, forCellsRegisteredWith: item.id)
-                queue.async {
-                    guard activateAudioSession() else {
-                        DispatchQueue.main.sync {
-                            self.setAudioCellStyle(.paused, forCellsRegisteredWith: item.id)
-                            self.playerDidPause()
-                        }
-                        return
-                    }
-                    DispatchQueue.main.sync {
-                        guard item.id == self.playingItem?.id else {
-                            return
-                        }
-                        self.playerWillPlay(item: item)
-                        self.player.rate = self.playbackRate.avPlayerRate
-                    }
-                }
+                startPlayingAfterAudioSessionActivated()
                 return
             } else {
                 setAudioCellStyle(.stopped, forCellsRegisteredWith: previousItem.id)
@@ -251,29 +260,20 @@ class PlaylistManager: NSObject {
             rebuildAvailableIndicesForShuffleMode()
         }
         
-        queue.async {
-            guard activateAudioSession() else {
-                DispatchQueue.main.sync {
-                    self.setAudioCellStyle(.paused, forCellsRegisteredWith: item.id)
-                    self.playerDidPause()
-                }
-                return
-            }
-            let playerItem = AVPlayerItem(asset: asset)
-            DispatchQueue.main.sync {
-                if let item = self.player.currentItem {
-                    self.unregisterForPlayerItemNotifications(from: item)
-                }
-                self.registerForPlayerItemNotifications(from: playerItem)
-                self.player.replaceCurrentItem(with: playerItem)
-                self.playerWillPlay(item: item)
-                self.player.rate = self.playbackRate.avPlayerRate
-                self.loadEarlierItemsIfNeeded()
-                self.loadLaterItemsIfNeeded()
-                Task { @MainActor in
-                    self.downloadNextAttachmentIfNeeded()
-                }
-            }
+        // Install the item before the activation, so it's resumable if paused in the meantime
+        let playerItem = AVPlayerItem(asset: asset)
+        if let item = player.currentItem {
+            unregisterForPlayerItemNotifications(from: item)
+        }
+        registerForPlayerItemNotifications(from: playerItem)
+        player.pause()
+        player.replaceCurrentItem(with: playerItem)
+        startPlayingAfterAudioSessionActivated()
+        
+        loadEarlierItemsIfNeeded()
+        loadLaterItemsIfNeeded()
+        Task { @MainActor in
+            self.downloadNextAttachmentIfNeeded()
         }
     }
     
@@ -281,12 +281,14 @@ class PlaylistManager: NSObject {
         guard let item = playingItem else {
             return
         }
+        playbackRequestID &+= 1
         setAudioCellStyle(.paused, forCellsRegisteredWith: item.id)
         player.pause()
         playerDidPause()
     }
     
     func stop() {
+        playbackRequestID &+= 1
         if let item = playingItem {
             setAudioCellStyle(.stopped, forCellsRegisteredWith: item.id)
         }
@@ -833,7 +835,10 @@ extension PlaylistManager {
                 attachments: client.attachments,
             )) ?? []
             let newItemIds = newItems.map(\.id)
-            guard let self, self.loadingEarlierItemsPosition == position.id else {
+            guard let self,
+                  self.loadingEarlierItemsPosition == position.id,
+                  AppDelegate.current.sessionHost.signedInClient === client
+            else {
                 return
             }
             if self.repeatMode == .shuffle {
@@ -853,6 +858,7 @@ extension PlaylistManager {
             self.didLoadEarliest = true
             self.delegate?.playlistManager(self, didLoadEarlierItems: newItems)
             self.commandCenter.previousTrackCommand.isEnabled = self.hasPreviousItem
+            self.commandCenter.nextTrackCommand.isEnabled = self.hasNextItem
         }
     }
     
@@ -878,7 +884,10 @@ extension PlaylistManager {
                 attachments: client.attachments,
             )) ?? []
             let newItemIds = newItems.map(\.id)
-            guard let self, self.loadingLaterItemsPosition == position.id else {
+            guard let self,
+                  self.loadingLaterItemsPosition == position.id,
+                  AppDelegate.current.sessionHost.signedInClient === client
+            else {
                 return
             }
             if self.repeatMode == .shuffle {
@@ -894,7 +903,8 @@ extension PlaylistManager {
             self.didLoadLatest = true
             self.delegate?.playlistManager(self, didLoadLaterItems: newItems)
             self.downloadNextAttachmentIfNeeded()
-            self.commandCenter.previousTrackCommand.isEnabled = self.hasNextItem
+            self.commandCenter.previousTrackCommand.isEnabled = self.hasPreviousItem
+            self.commandCenter.nextTrackCommand.isEnabled = self.hasNextItem
         }
     }
     
@@ -909,6 +919,7 @@ extension PlaylistManager {
         if let item = playingItem {
             setAudioCellStyle(.stopped, forCellsRegisteredWith: item.id)
         }
+        playbackRequestID &+= 1
         let playerItem = AVPlayerItem(asset: asset)
         playingItemIndex = index
         if let item = player.currentItem {

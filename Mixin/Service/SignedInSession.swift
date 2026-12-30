@@ -102,6 +102,8 @@ final class SignedInSession: Sendable {
             await calls.invalidate()
         }
         audioMessagePlayer.invalidate()
+        PlaylistManager.shared.stop()
+        PlaylistManager.shared.removeAllItems()
         backups.cancel()
         membershipTransactions.invalidate()
         botHTTP.invalidate()

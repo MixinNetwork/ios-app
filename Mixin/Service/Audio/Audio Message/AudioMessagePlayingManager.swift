@@ -34,6 +34,8 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
     private var preloadTask: Task<Void, Never>?
     private var nextMessageTask: Task<Void, Never>?
     private var isInvalidated = false
+    // Changes on every play, pause and stop. A pending activation starts playback only if it's unchanged.
+    private var playbackRequestID: UInt = 0
     private var cells = [String: WeakCellBox]()
     private var displayAwakeningToken: DisplayAwakener.Token?
     
@@ -86,6 +88,7 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
             }
         }
         nextMessageTask?.cancel()
+        playbackRequestID &+= 1
         let resuming = message.messageId == playingMessage?.messageId && player != nil
         if !resuming {
             preloadTask?.cancel()
@@ -107,21 +110,21 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
         cells[message.messageId]?.cell?.style = .playing
         
         // Keep audio session activation off the main thread. Only the current request may start playback.
-        queue.async { [self, id = message.messageId] in
+        queue.async { [self, requestID = playbackRequestID] in
             do {
                 try AudioSession.shared.activate(client: self) { session in
                     try session.setCategory(.playback, mode: .default, options: [])
                 }
             } catch {
                 DispatchQueue.main.async {
-                    if self.playingMessage?.messageId == id {
+                    if self.playbackRequestID == requestID {
                         self.stop()
                     }
                 }
                 return
             }
             DispatchQueue.main.async {
-                guard let current = self.playingMessage, current.messageId == id else {
+                guard self.playbackRequestID == requestID, let current = self.playingMessage else {
                     return
                 }
                 if let player = self.player {
@@ -161,11 +164,19 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
         guard let playingMessage = playingMessage else {
             return
         }
+        guard let player, player.status != .stopped else {
+            // Playback has not started, or has ended and the next message is being looked up.
+            // There's no position to resume from.
+            stop()
+            return
+        }
+        playbackRequestID &+= 1
         cells[playingMessage.messageId]?.cell?.style = .paused
-        player?.pause()
+        player.pause()
     }
     
     func stop() {
+        playbackRequestID &+= 1
         nextMessageTask?.cancel()
         nextMessageTask = nil
         preloadTask?.cancel()
@@ -266,6 +277,7 @@ class AudioMessagePlayingManager: NSObject, AudioSessionClient {
         }
         if player.status == .stopped, let playingMessage = playingMessage {
             cells[playingMessage.messageId]?.cell?.style = .stopped
+            nextMessageTask?.cancel()
             nextMessageTask = Task { @MainActor in
                 let next = await self.playableMessage(nextTo: playingMessage)
                 guard !Task.isCancelled, self.playingMessage === playingMessage, self.player === player else {

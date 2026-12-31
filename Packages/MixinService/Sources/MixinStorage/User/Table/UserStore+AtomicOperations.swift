@@ -1276,11 +1276,16 @@ extension UserStore {
                 db,
                 sql: """
                 SELECT m.id, em.expire_in, em.expire_at
-                FROM messages m
+                FROM (
+                    SELECT rowid AS message_rowid
+                    FROM messages INDEXED BY index_messages_pick
+                    WHERE conversation_id = ? AND status = 'DELIVERED' AND user_id != ?
+                    ORDER BY created_at ASC, rowid ASC
+                    LIMIT ?
+                ) unread
+                INNER JOIN messages m ON m.rowid = unread.message_rowid
                 LEFT JOIN expired_messages em ON m.id = em.message_id
-                WHERE m.conversation_id = ? AND m.status = 'DELIVERED' AND m.user_id != ?
                 ORDER BY m.created_at ASC, m.rowid ASC
-                LIMIT ?
                 """,
                 arguments: [conversationID, accountUserID, limit],
             )

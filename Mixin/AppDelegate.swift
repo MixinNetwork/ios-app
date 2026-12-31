@@ -42,6 +42,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         SDImageCodersManager.shared.addCoder(SDImageSVGCoder.shared)
         
         _ = ReachabilityManger.shared
+        EncryptedDNSManager.shared.start()
         _ = DarwinNotificationManager.shared
         _ = CacheableAssetFileManager.shared
         UNUserNotificationCenter.current().setNotificationCategories([.message])
@@ -248,9 +249,16 @@ extension AppDelegate {
            gallery.currentItemViewController is GalleryVideoItemViewController
         {
             return .all
-        } else {
-            return .portrait
         }
+        var controller = window?.rootViewController
+        while let current = controller {
+            if let navigationController = current as? HomeNavigationController,
+               navigationController.viewControllers.first is NshViewController {
+                return .allButUpsideDown
+            }
+            controller = current.presentedViewController
+        }
+        return .portrait
     }
     
 }

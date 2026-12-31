@@ -8,6 +8,10 @@ final class HomeNavigationController: GeneralAppearanceNavigationController {
     
     private var interactivePopOutTransition: UIPercentDrivenInteractiveTransition?
     
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        .portrait
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         

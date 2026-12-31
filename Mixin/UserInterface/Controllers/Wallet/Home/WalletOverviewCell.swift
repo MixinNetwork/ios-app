@@ -17,7 +17,7 @@ final class WalletOverviewCell: UICollectionViewCell {
     @IBOutlet weak var btcValueLabel: UILabel!
     @IBOutlet weak var actionStackView: UIStackView!
     
-    weak var delegate: Delegate?
+    private weak var delegate: Delegate?
     
     private weak var importSecretButton: UIButton?
     private weak var tokenActionView: TokenActionView?
@@ -53,7 +53,8 @@ final class WalletOverviewCell: UICollectionViewCell {
         }
     }
     
-    func load(action: WalletOverview.Action?) {
+    func load(action: WalletOverview.Action?, handler: (any WalletActionHandler)?) {
+        delegate = handler
         switch action {
         case .importSecret(let action):
             tokenActionView?.removeFromSuperview()
@@ -109,6 +110,7 @@ final class WalletOverviewCell: UICollectionViewCell {
                 }
                 self.tokenActionView = actionView
             }
+            actionView.setAdditionalAction(handler?.perpsAction)
             actionView.badgeActions = {
                 var actions: Set<TokenAction> = []
                 if !BadgeManager.shared.hasViewed(identifier: .buy) {

@@ -8,6 +8,7 @@ final class Web3SignViewController: WalletIdentifyingAuthenticationPreviewViewCo
         case mismatchedAddress
     }
     
+    var dismissOnSuccess = false
     private let operation: Web3SignOperation
     
     private var stateObserver: AnyCancellable?
@@ -116,6 +117,10 @@ final class Web3SignViewController: WalletIdentifyingAuthenticationPreviewViewCo
                                      rightAction: #selector(operation.resendSignature(_:)),
                                      animation: .vertical)
         case .success:
+            if dismissOnSuccess {
+                super.close(self)
+                return
+            }
             canDismissInteractively = true
             tableHeaderView.setIcon(progress: .success)
             layoutTableHeaderView(title: R.string.localizable.sending_success(),

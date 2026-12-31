@@ -39,6 +39,17 @@ extension CommonWalletOverviewActionHandler: AssetChangeAccountRecoveryChecking 
 
 extension CommonWalletOverviewActionHandler: WalletActionHandler {
     
+    var perpsAction: UIAction? {
+        guard NshViewController.isAvailable, case .always = availability,
+              !supportedChainIDs.isDisjoint(with: NshWalletHost.evmChainIDs) else { return nil }
+        return UIAction(title: R.string.localizable.perpetual(), image: R.image.token_action_perp()) { [weak self] _ in
+            guard let self else { return }
+            self.withAccountRecoveryChecked { [wallet, weak responder] in
+                NshViewController(wallet: wallet).present(from: responder)
+            }
+        }
+    }
+
     func buy() {
         let buy = BuyTokenInputAmountViewController(wallet: .common(wallet))
         responder?.navigationController?.pushViewController(buy, animated: true)

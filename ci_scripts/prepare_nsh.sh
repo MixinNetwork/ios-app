@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-version=0.11.1
-checksum=3d01eb66dca7d8f3402506ca27c8c5fe0778e7606e972faf5f62d4787e1d6541
+version=0.12.0
+checksum=9fced4e1a3a887438ed2b417531c5bc59ad8ec2d256e342da302373efbad9d20
 archive="${PROJECT_TEMP_DIR}/nsh-embed-ios-$version.zip"
 if [ ! -f "$archive" ]; then
     curl -fsSL --retry 2 "https://github.com/longbridge/nsh/releases/download/v$version/nsh-embed-ios.zip" -o "$archive.tmp"
@@ -39,3 +39,5 @@ rm -rf "$embedded/Modules"
 if [ "${CODE_SIGNING_ALLOWED:-NO}" = YES ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
     codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$embedded"
 fi
+
+/bin/sh "$SRCROOT/ci_scripts/prepare_perps.sh" "$version"

@@ -124,7 +124,7 @@ final class NshViewController: UIViewController {
         center.addObserver(self, selector: #selector(sendConfiguration), name: NSLocale.currentLocaleDidChangeNotification, object: nil)
         do {
 #if DEBUG
-            // Set NSH_DEV_SERVER in the scheme, e.g. ws://127.0.0.1:8790/ws, to hot reload from `nsh dev`.
+            // Set NSH_DEV_SERVER in the scheme to the address `nsh dev --server-only` prints, token included.
             if let server = ProcessInfo.processInfo.environment["NSH_DEV_SERVER"].flatMap(URL.init(string:)) {
                 try page.connectDevServer(server)
                 return

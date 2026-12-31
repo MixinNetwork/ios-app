@@ -19,6 +19,15 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
     
     private var hasSucceeded = false
     
+    private var isFullClose: Bool {
+        switch position {
+        case .batch:
+            true
+        case let .single(viewModel, reducingQuantity, _, _):
+            reducingQuantity == viewModel.decimalQuantity
+        }
+    }
+    
     init?(
         viewModels: [PerpetualPositionViewModel]
     ) {
@@ -281,23 +290,13 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
     
     override func confirm(_ sender: Any) {
         super.confirm(sender)
-        switch position {
-        case .batch:
-            reporter.report(event: .tradePerpsClosePreviewConfirm)
-        case .single:
-            reporter.report(event: .tradePerpsReducePositionPreviewConfirm)
-        }
+        reporter.report(event: isFullClose ? .tradePerpsClosePreviewConfirm : .tradePerpsReducePositionPreviewConfirm)
     }
     
     override func close(_ sender: Any) {
         super.close(sender)
         if !hasSucceeded {
-            switch position {
-            case .batch:
-                reporter.report(event: .tradePerpsClosePreviewCancel)
-            case .single:
-                reporter.report(event: .tradePerpsReducePositionPreviewCancel)
-            }
+            reporter.report(event: isFullClose ? .tradePerpsClosePreviewCancel : .tradePerpsReducePositionPreviewCancel)
         }
     }
     
@@ -342,7 +341,7 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
                         throw firstError
                     }
                 case let .single(viewModel, reducingQuantity, canonicalFormatStyle, _):
-                    let quantity = if reducingQuantity == viewModel.decimalQuantity {
+                    let quantity = if isFullClose {
                         viewModel.position.quantity
                     } else {
                         reducingQuantity.formatted(canonicalFormatStyle)
@@ -371,13 +370,10 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
                     }
                     tableView.setContentOffset(.zero, animated: true)
                     loadFinishedTrayView()
-                    switch position {
-                    case .batch:
-                        reporter.report(event: .tradePerpsCloseEnd)
-                    case .single:
+                    if case .single = position {
                         onDismiss = onDismissAfterSuccess
-                        reporter.report(event: .tradePerpsReducePositionEnd)
                     }
+                    reporter.report(event: isFullClose ? .tradePerpsCloseEnd : .tradePerpsReducePositionEnd)
                 }
             } catch {
                 let errorDescription = if let error = error as? MixinAPIError, PINVerificationFailureHandler.canHandle(error: error) {

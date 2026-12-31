@@ -27,6 +27,14 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
     private var hasValidQuantityScale: Bool
     private var validatedQuantity: Decimal?
     
+    private var isPartialReduction: Bool {
+        if hasValidQuantityScale, let validatedQuantity {
+            validatedQuantity != positionViewModel.decimalQuantity
+        } else {
+            false
+        }
+    }
+    
     override init(
         wallet: Wallet,
         marketViewModel: PerpetualMarketViewModel,
@@ -235,7 +243,9 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
     
     override func cancel(_ sender: Any) {
         super.cancel(sender)
-        reporter.report(event: .tradePerpsReducePositionCancel)
+        if isPartialReduction {
+            reporter.report(event: .tradePerpsReducePositionCancel)
+        }
     }
     
     override func reduce(_ sender: Any) {
@@ -251,7 +261,9 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
                 self?.presentingViewController?.dismiss(animated: true)
             },
         )
-        reporter.report(event: .tradePerpsReducePositionPreview)
+        if isPartialReduction {
+            reporter.report(event: .tradePerpsReducePositionPreview)
+        }
         valueTextField.resignFirstResponder()
         present(preview, animated: true)
     }

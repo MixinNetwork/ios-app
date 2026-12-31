@@ -124,7 +124,11 @@ actor MessageStatusSynchronizer {
                     metadata: ["error": "\(error)"],
                 )
                 switch error {
-                case HTTPClient.HTTPClientError.transportFailed, HTTPClient.HTTPClientError.requestDispatchDelayed:
+                case HTTPClient.HTTPClientError.transportFailed,
+                     HTTPClient.HTTPClientError.invalidResponse,
+                     HTTPClient.HTTPClientError.unexpectedFailure,
+                     HTTPClient.HTTPClientError.unacceptableStatusCode,
+                     HTTPClient.HTTPClientError.requestDispatchDelayed:
                     guard retryTransientErrors else {
                         return
                     }

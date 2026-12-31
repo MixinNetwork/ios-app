@@ -46,7 +46,12 @@ enum PINVerificationFailureHandler {
         case .some:
             break
         case .none:
-            if case HTTPClient.HTTPClientError.transportFailed = error {
+            switch error {
+            case HTTPClient.HTTPClientError.transportFailed,
+                 HTTPClient.HTTPClientError.invalidResponse,
+                 HTTPClient.HTTPClientError.unacceptableStatusCode:
+                return error.localizedDescription
+            default:
                 break
             }
             if !MixinClientError.isLifecycleInterruption(error) {

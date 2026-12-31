@@ -48,7 +48,7 @@ public struct RequestSigner: Sendable {
     public func signHeaders(
         for request: URLRequest,
         requestID: String,
-        now: Date,
+        issuedAt: Date,
     ) throws(AuthError) -> SignedHeaders {
         guard
             let url = request.url,
@@ -74,7 +74,7 @@ public struct RequestSigner: Sendable {
             pathAndQuery: uri,
             body: request.httpBody,
             requestID: requestID,
-            issuedAt: now,
+            issuedAt: issuedAt,
         )
         return SignedHeaders(
             authorization: "Bearer " + token,

@@ -298,7 +298,7 @@ public actor WebSocketClient {
                     headers = try client.signer.signHeaders(
                         for: request,
                         requestID: requestID,
-                        now: signingTime,
+                        issuedAt: signingTime,
                     )
                 } catch {
                     client.emitEvent(.fatal(.signingFailed(error)))

@@ -53,7 +53,10 @@ extension HTTPClient {
                 return nil
             } catch {
                 switch error {
-                case .response(.internalServerError), .transportFailed(URLError.badServerResponse.rawValue, _):
+                case .response(.internalServerError),
+                     .invalidResponse,
+                     .unacceptableStatusCode,
+                     .transportFailed(URLError.badServerResponse.rawValue, _):
                     attempts += 1
                     guard attempts < 20 else {
                         throw error

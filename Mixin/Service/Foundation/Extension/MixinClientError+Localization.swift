@@ -18,6 +18,17 @@ extension HTTPClient.HTTPClientError: @retroactive LocalizedError {
             default:
                 description
             }
+        case let .unacceptableStatusCode(code):
+            switch code {
+            case 429:
+                R.string.localizable.error_too_many_request()
+            default:
+                R.string.localizable.error_two_parts("\(code)", R.string.localizable.connection_failed())
+            }
+        case .invalidResponse:
+            "Expected HTTPURLResponse"
+        case let .unexpectedFailure(error):
+            error.localizedDescription
         case .decodingFailed:
             R.string.localizable.data_parsing_error()
         case .clockSkewDetected, .requestDispatchDelayed:

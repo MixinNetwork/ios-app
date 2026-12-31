@@ -86,7 +86,7 @@ class VerificationCodeViewController: ContinueButtonViewController {
             verificationCodeField.showError()
             alert(R.string.localizable.the_code_is_incorrect())
             return
-        case .response, .transportFailed:
+        case .response, .transportFailed, .invalidResponse, .unacceptableStatusCode:
             break
         default:
             ErrorReporting.report(error: error)

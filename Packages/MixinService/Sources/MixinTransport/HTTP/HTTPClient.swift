@@ -5,11 +5,15 @@ import MixinFoundation
 public actor HTTPClient {
     
     public enum HTTPClientError: Error, Sendable, Equatable {
+        
         case invalidPath
         case missingSigner
         case signingFailed(AuthError)
         case encodingFailed(String)
         case transportFailed(code: Int, description: String)
+        case unexpectedFailure(NSError)
+        case invalidResponse // Not an HTTP response
+        case unacceptableStatusCode(Int)
         case requestIDMismatch(expected: String, actual: String)
         case response(APIResponseError)
         case decodingFailed(String)
@@ -22,8 +26,11 @@ public actor HTTPClient {
             switch self {
             case let .response(error):
                 error.status >= 400
+            case .invalidResponse:
+                true
+            case let .unacceptableStatusCode(code):
+                code != 429
             case let .transportFailed(code, _):
-                // Mixin returns API errors in 2xx responses. Non-2xx responses map to badServerResponse.
                 [
                     NSURLErrorNotConnectedToInternet,
                     NSURLErrorTimedOut,
@@ -34,6 +41,7 @@ public actor HTTPClient {
                 false
             }
         }
+        
     }
     
     public struct EmptyResponse: Sendable, Equatable, Decodable {
@@ -323,14 +331,14 @@ public actor HTTPClient {
         urlRequest.setValue(requestID, forHTTPHeaderField: "X-Request-Id")
         clientHeaders.apply(to: &urlRequest)
         
-        let requestTime = Date()
+        let requestDate = Date()
         if let activeSigner {
             let signedHeaders: RequestSigner.SignedHeaders
             do {
                 signedHeaders = try activeSigner.signHeaders(
                     for: urlRequest,
                     requestID: requestID,
-                    now: requestTime,
+                    issuedAt: requestDate,
                 )
             } catch {
                 throw .signingFailed(error)
@@ -385,21 +393,16 @@ public actor HTTPClient {
                 metadata: [
                     "path": path,
                     "requestID": requestID,
+                    "domain": nsError.domain,
                     "code": "\(nsError.code)",
                     "description": error.localizedDescription,
                 ],
             )
-            throw .transportFailed(
-                code: nsError.code,
-                description: error.localizedDescription,
-            )
+            throw .unexpectedFailure(nsError)
         }
         
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw .transportFailed(
-                code: URLError.badServerResponse.rawValue,
-                description: "Expected HTTPURLResponse.",
-            )
+            throw .invalidResponse
         }
         guard (200...299).contains(httpResponse.statusCode) else {
             logger.error(
@@ -412,10 +415,7 @@ public actor HTTPClient {
                 ],
             )
             await hostRouter.toggle(failingIndex: route.index)
-            throw .transportFailed(
-                code: URLError.badServerResponse.rawValue,
-                description: "Mixin API unreachable (HTTP \(httpResponse.statusCode)).",
-            )
+            throw .unacceptableStatusCode(httpResponse.statusCode)
         }
         
         let responseRequestID = httpResponse.value(forHTTPHeaderField: "X-Request-Id") ?? ""
@@ -461,13 +461,13 @@ public actor HTTPClient {
                 validatesServerTime: validatesServerTime,
                 path: path,
                 requestID: requestID,
-                requestTime: requestTime,
+                requestTime: requestDate,
                 xServerTime: httpResponse.value(forHTTPHeaderField: "x-server-time"),
             )
         }
         if validatesServerTime {
             let failure = TransportAuthValidator.evaluate(
-                requestTime: requestTime,
+                requestTime: requestDate,
                 responseTime: Date(),
                 xServerTime: httpResponse.value(forHTTPHeaderField: "x-server-time"),
             )

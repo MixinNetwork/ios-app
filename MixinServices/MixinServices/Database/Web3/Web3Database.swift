@@ -284,7 +284,7 @@ public final class Web3Database: Database {
         AppGroupUserDefaults.User.needsRebuildDatabase = true
     }
     
-    private func migrate() {
+    func migrate() {
         try! migrator.migrate(pool)
     }
     

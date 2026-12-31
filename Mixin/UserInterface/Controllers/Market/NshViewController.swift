@@ -13,13 +13,15 @@ final class NshViewController: UIViewController {
 
     private let page = NshAppView()
     private let walletHost: NshWalletHost
+    private let marketID: String?
     private let backGesture = UIScreenEdgePanGestureRecognizer()
     private var interactiveDismissal: UIPercentDrivenInteractiveTransition?
     private var theme: String { traitCollection.userInterfaceStyle == .dark ? "dark" : "light" }
     private var locale: String { Bundle.main.preferredLocalizations.first ?? Locale.current.identifier }
 
-    init(wallet: Web3Wallet) {
+    init(wallet: Web3Wallet, marketID: String? = nil) {
         walletHost = NshWalletHost(wallet: wallet)
+        self.marketID = marketID
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -64,7 +66,11 @@ final class NshViewController: UIViewController {
         page.onError = { message in
             Logger.general.error(category: "NSH", message: message)
         }
-        page.params = ["locale": locale, "theme": theme, "nativeImage": true]
+        var params: [String: Any] = ["locale": locale, "theme": theme, "nativeImage": true]
+        if let marketID {
+            params["marketId"] = marketID
+        }
+        page.params = params
         page.locale = Locale(identifier: locale)
         page.register(component: "MixinImage") { NshImage(context: $0) }
         NotificationCenter.default.addObserver(self, selector: #selector(sendOrientation), name: SceneDelegate.orientationDidChange, object: nil)

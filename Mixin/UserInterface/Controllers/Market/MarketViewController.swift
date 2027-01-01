@@ -1211,7 +1211,7 @@ extension MarketViewController {
             timer?.invalidate()
             requestTask?.cancel()
             session.client.logs.general.debug(category: "MarketRequester", message: "Request data")
-            requestTask = Task { [weak self, session, id, refreshInterval, onNotFound] in
+            requestTask = Task { @MainActor [weak self, session, id, refreshInterval, onNotFound] in
                 do {
                     let market = try await session.route.markets.market(id: id)
                     let record = try UserStore.MarketRecord(

@@ -121,7 +121,7 @@ extension SwapQuotePeriodicRequester {
         delegate?.swapQuotePeriodicRequesterWillUpdate(self)
         session.client.logs.general.debug(category: "SwapQuote", message: "\(opaquePointer) Request quote")
         lastRequest?.cancel()
-        lastRequest = Task { [weak self, session, request, quoteDraft] in
+        lastRequest = Task { @MainActor [weak self, session, request, quoteDraft] in
             do {
                 let response = try await session.route.spot.quote(request: request)
                 guard let self, isRunning, !Task.isCancelled else {

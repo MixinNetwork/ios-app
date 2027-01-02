@@ -133,20 +133,33 @@ final class CheckSessionEnvironmentViewController: LoginLoadingViewController {
                 }
                 try Task.checkCancellation()
                 let intent = defaults.global.accountVerificationIntent
-                let signalReady = defaults.crypto[.isPrekeyLoaded]
-                    && defaults.crypto[.isSessionSynchronized]
-                    && defaults.user[.isCircleSynchronized]
                 if account.hasEmptyName {
                     logger.info(category: "CheckSessionEnv", message: "Create username")
                     let username = UsernameViewController(client: client)
                     reload(content: GeneralAppearanceNavigationController(rootViewController: username))
                     return
-                } else if try await DatabaseUpgradeViewController.needsUpgrade(session: session) {
-                    // Chat restoration saves to the databases. Create them before that.
+                }
+                
+                // Chat restoration saves to the databases. Create them before that.
+                switch try await DatabaseUpgradeViewController.requirement(session: session) {
+                case .upToDate:
+                    break
+                case .creation:
+                    logger.info(category: "CheckSessionEnv", message: "Create db")
+                    operation = "Database creation"
+                    try await DatabaseUpgradeViewController.upgrade(session: session, sessionHost: sessionHost)
+                    try Task.checkCancellation()
+                    operation = "Session verification"
+                case .migration:
                     logger.info(category: "CheckSessionEnv", message: "Upgrade db")
                     reload(content: DatabaseUpgradeViewController(session: session, sessionHost: sessionHost))
                     return
-                } else if defaults.account[.canRestoreFromPhone] {
+                }
+                
+                let signalReady = defaults.crypto[.isPrekeyLoaded]
+                    && defaults.crypto[.isSessionSynchronized]
+                    && defaults.user[.isCircleSynchronized]
+                if defaults.account[.canRestoreFromPhone] {
                     logger.info(category: "CheckSessionEnv", message: "Restore chat")
                     let restore = RestoreChatViewController(session: session)
                     let navigationController = GeneralAppearanceNavigationController(rootViewController: restore)

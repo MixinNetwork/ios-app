@@ -1,3 +1,4 @@
+import os
 import Foundation
 import AVFoundation
 import MixinFoundation
@@ -35,10 +36,13 @@ final class OggOpusPlayer {
     
     fileprivate let reader: OggOpusReader
     
-    @Synchronized(value: .stopped)
     fileprivate(set) var status: Status {
-        didSet {
-            self.onStatusChanged?(self)
+        get {
+            statusLock.withLock { $0 }
+        }
+        set {
+            statusLock.withLock { $0 = newValue }
+            onStatusChanged?(self)
         }
     }
     
@@ -46,6 +50,7 @@ final class OggOpusPlayer {
     
     private let sampleRate: Float64 = 48000
     private let numberOfBuffers = 3
+    private let statusLock = OSAllocatedUnfairLock(initialState: Status.stopped)
     
     private var buffers = [AudioQueueBufferRef]()
     

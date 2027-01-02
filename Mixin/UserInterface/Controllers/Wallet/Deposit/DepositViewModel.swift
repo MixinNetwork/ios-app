@@ -1,6 +1,7 @@
 import Foundation
+import MixinClient
 import OrderedCollections
-import MixinServices
+import MixinFoundation
 
 struct DepositViewModel {
     
@@ -11,7 +12,7 @@ struct DepositViewModel {
     let infos: [Info]
     let limitation: DepositAmountLimitation?
     
-    init(token: MixinTokenItem, entry: DepositEntry) {
+    init(session: SignedInSession, token: MixinTokenItem, entry: DepositEntry) {
         let (switchableTokens, selectedTokenIndex): ([SwitchableToken], Int?) = {
             for tokens in Self.switchableTokens {
                 let index = tokens.firstIndex {
@@ -79,7 +80,7 @@ struct DepositViewModel {
                     )
                 }
                 var actions: [Entry.Action] = [.copy, .share]
-                if DepositLink.availableForSettingAmount(address: entry.destination, token: token) {
+                if DepositLink.availableForSettingAmount(session: session, address: entry.destination, token: token) {
                     actions.insert(.setAmount, at: 1)
                 }
                 return .general(
@@ -102,10 +103,8 @@ struct DepositViewModel {
                     actions: []
                 ),
             ]
-            if token.chainID == ChainID.lightning,
-               let identityNumber = LoginManager.shared.account?.identityNumber
-            {
-                let address = identityNumber + "@mixin.id"
+            if token.chainID == ChainID.lightning {
+                let address = session.client.identityNumber + "@mixin.id"
                 let info = Info(
                     title: R.string.localizable.lightning_address(),
                     description: address,
@@ -146,7 +145,7 @@ struct DepositViewModel {
         self.limitation = limitation
     }
     
-    init(token: Web3TokenItem, address: String, switchableChainIDs: Set<String>) {
+    init(session: SignedInSession, token: Web3TokenItem, address: String, switchableChainIDs: Set<String>) {
         let (switchableTokens, selectedTokenIndex): ([SwitchableToken], Int?) = {
             for tokens in Self.switchableTokens {
                 let availableTokens = tokens.filter { token in
@@ -162,7 +161,7 @@ struct DepositViewModel {
             return ([], nil)
         }()
         var actions: [Entry.Action] = [.copy, .share]
-        if DepositLink.availableForSettingAmount(address: address, token: token) {
+        if DepositLink.availableForSettingAmount(session: session, address: address, token: token) {
             actions.insert(.setAmount, at: 1)
         }
         self.switchableTokens = switchableTokens

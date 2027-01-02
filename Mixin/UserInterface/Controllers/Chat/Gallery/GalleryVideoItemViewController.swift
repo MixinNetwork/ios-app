@@ -1,6 +1,6 @@
 import UIKit
+import MixinReporting
 import AVKit
-import MixinServices
 
 final class GalleryVideoItemViewController: GalleryItemViewController, GalleryAnimatable {
     
@@ -23,8 +23,8 @@ final class GalleryVideoItemViewController: GalleryItemViewController, GalleryAn
     
     var isPlayable: Bool {
         if let item = item {
-            return item.mediaStatus == .DONE
-                || item.mediaStatus == .READ
+            return item.mediaStatus == .done
+                || item.mediaStatus == .read
                 || item.category == .live
         } else {
             return false
@@ -41,28 +41,6 @@ final class GalleryVideoItemViewController: GalleryItemViewController, GalleryAn
     
     override var image: UIImage? {
         return videoView.coverImageView.image
-    }
-    
-    override var isDownloadingAttachment: Bool {
-        guard let item = item else {
-            return false
-        }
-        let jobId = AttachmentDownloadJob.jobId(transcriptId: item.transcriptId, messageId: item.messageId)
-        return ConcurrentJobQueue.shared.isExistJob(jodId: jobId)
-    }
-    
-    override var shouldDownloadAutomatically: Bool {
-        guard item?.category == .video else {
-            return false
-        }
-        switch AppGroupUserDefaults.User.autoDownloadVideos {
-        case .wifiAndCellular:
-            return true
-        case .wifi:
-            return ReachabilityManger.shared.isReachableOnEthernetOrWiFi
-        case .never:
-            return false
-        }
     }
     
     override var isFocused: Bool {
@@ -148,24 +126,6 @@ final class GalleryVideoItemViewController: GalleryItemViewController, GalleryAn
         videoView.coverImageView.isHidden = false
         player.replaceCurrentItem(with: nil)
         hidePlayControlAfterPlaybackBegins = false
-    }
-    
-    override func beginDownload() {
-        guard let item = item, item.category == .video else {
-            return
-        }
-        let job = AttachmentDownloadJob(transcriptId: item.transcriptId, messageId: item.messageId)
-        ConcurrentJobQueue.shared.addJob(job: job)
-        layout(mediaStatus: .PENDING)
-    }
-    
-    override func cancelDownload() {
-        guard let item = item else {
-            return
-        }
-        let jobId = AttachmentDownloadJob.jobId(transcriptId: item.transcriptId, messageId: item.messageId)
-        ConcurrentJobQueue.shared.cancelJob(jobId: jobId)
-        layout(mediaStatus: .CANCELED)
     }
     
     override func set(thumbnail: GalleryItem.Thumbnail) {
@@ -524,7 +484,7 @@ extension GalleryVideoItemViewController {
         
         func showReloadAndReport(error: Error?) {
             if let error = error {
-                reporter.report(error: error)
+                ErrorReporting.report(error: error)
             }
             controlView.style.remove(.loading)
             controlView.playControlStyle = .reload

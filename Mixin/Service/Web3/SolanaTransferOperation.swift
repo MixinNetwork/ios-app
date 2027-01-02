@@ -1,6 +1,6 @@
 import Foundation
 import WalletConnectSign
-import MixinServices
+import MixinClient
 
 class SolanaTransferOperation: Web3TransferOperation {
     
@@ -27,17 +27,19 @@ class SolanaTransferOperation: Web3TransferOperation {
     fileprivate let lamportsPerSignature: UInt64 = 5000
     
     fileprivate init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         toAddress: String,
         chain: Web3Chain,
         simulationDisplay: SimulationDisplay,
         isFeeWaived: Bool,
-    ) throws {
-        guard let feeToken = try chain.feeToken(walletID: wallet.walletID) else {
+    ) async throws {
+        guard let feeToken = try await chain.feeToken(walletID: wallet.walletID, web3Store: signedInSession.web3Store) else {
             throw InitError.noFeeToken(chain.feeTokenAssetID)
         }
         super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: toAddress,
@@ -62,11 +64,11 @@ class SolanaTransferOperation: Web3TransferOperation {
         transaction: Solana.Transaction,
         with pin: String,
     ) async throws -> Solana.SignedTransaction {
-        Logger.web3.info(category: "SolanaTransfer", message: "Start")
-        let privateKey = try await wallet.solanaPrivateKey(pin: pin, address: fromAddress)
+        signedInSession.client.logs.web3.info(category: "SolanaTransfer", message: "Start")
+        let privateKey = try await wallet.solanaPrivateKey(session: signedInSession, pin: pin, address: fromAddress)
         let blockhash: Data?
         if transaction.requiresRecentBlockhash {
-            let recentBlockhash = try await RouteAPI.solanaLatestBlockhash()
+            let recentBlockhash = try await signedInSession.route.rpc.solanaLatestBlockhash()
             guard let data = Data(base58EncodedString: recentBlockhash) else {
                 throw SigningError.invalidBlockhash
             }
@@ -74,7 +76,7 @@ class SolanaTransferOperation: Web3TransferOperation {
         } else {
             blockhash = nil
         }
-        Logger.web3.info(category: "SolanaTransfer", message: "Will sign")
+        signedInSession.client.logs.web3.info(category: "SolanaTransfer", message: "Will sign")
         return try transaction.sign(
             withPrivateKeyFrom: privateKey,
             recentBlockhash: blockhash
@@ -85,8 +87,8 @@ class SolanaTransferOperation: Web3TransferOperation {
         signedTransaction: Solana.SignedTransaction,
         fee: Web3DisplayFee?,
     ) async throws {
-        Logger.web3.info(category: "SolanaTransfer", message: "Will send tx")
-        let rawTransaction = try await RouteAPI.postTransaction(
+        signedInSession.client.logs.web3.info(category: "SolanaTransfer", message: "Will send tx")
+        let rawTransaction = try await signedInSession.route.web3.postTransaction(
             chainID: ChainID.solana,
             from: fromAddress.destination,
             rawTransaction: signedTransaction.rawTransaction,
@@ -95,15 +97,15 @@ class SolanaTransferOperation: Web3TransferOperation {
         let pendingTransaction = Web3Transaction(
             rawTransaction: rawTransaction,
             fee: fee,
-            myAddress: fromAddress.destination
+            myAddress: fromAddress.destination,
         )
-        Web3TransactionDAO.shared.save(transactions: [pendingTransaction]) { db in
+        await signedInSession.web3Store.transactions.savePending(pendingTransaction) { db in
             try rawTransaction.save(db)
         }
         let hash = rawTransaction.hash
         // The signing account's signature can differ from the broadcast transaction's ID.
         try await respond(signature: signedTransaction.signature, transactionHash: hash)
-        Logger.web3.info(category: "SolanaTransfer", message: "Txn sent, hash: \(hash)")
+        signedInSession.client.logs.web3.info(category: "SolanaTransfer", message: "Txn sent, hash: \(hash)")
         await MainActor.run {
             self.updateState(.success)
         }
@@ -118,25 +120,27 @@ class ArbitraryTransactionSolanaTransferOperation: SolanaTransferOperation {
     private let broadcastsTransaction: Bool
     
     @MainActor init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         transaction: Solana.Transaction,
         fromAddress: Web3Address,
         toAddress: String,
         chain: Web3Chain,
         broadcastsTransaction: Bool,
-    ) throws {
+    ) async throws {
         guard transaction.requiresSigner(address: fromAddress.destination) else {
             throw InitError.mismatchedFromAddress
         }
         self.transaction = transaction
         self.broadcastsTransaction = broadcastsTransaction
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: toAddress,
             chain: chain,
             simulationDisplay: .byRemote,
-            isFeeWaived: false
+            isFeeWaived: false,
         )
         self.updateState(.ready)
     }
@@ -153,9 +157,9 @@ class ArbitraryTransactionSolanaTransferOperation: SolanaTransferOperation {
     }
     
     override func simulateTransaction() async throws -> TransactionSimulation {
-        try await RouteAPI.simulateSolanaTransaction(
+        try await signedInSession.route.web3.simulateSolanaTransaction(
             from: fromAddress.destination,
-            rawTransaction: transaction.rawTransaction
+            rawTransaction: transaction.rawTransaction,
         )
     }
     
@@ -167,7 +171,7 @@ class ArbitraryTransactionSolanaTransferOperation: SolanaTransferOperation {
         do {
             signedTransaction = try await sign(transaction: transaction, with: pin)
         } catch {
-            Logger.web3.error(category: "SolanaTransfer", message: "Failed to sign: \(error)")
+            signedInSession.client.logs.web3.error(category: "SolanaTransfer", message: "Failed to sign: \(error)")
             await MainActor.run {
                 self.updateState(.signingFailed(error))
             }
@@ -182,7 +186,7 @@ class ArbitraryTransactionSolanaTransferOperation: SolanaTransferOperation {
                 do {
                     try await send(signedTransaction: signedTransaction, fee: fee)
                 } catch {
-                    Logger.web3.error(category: "SolanaTransfer", message: "Failed to send: \(error)")
+                    signedInSession.client.logs.web3.error(category: "SolanaTransfer", message: "Failed to send: \(error)")
                     await MainActor.run {
                         self.updateState(.sendingFailed(error))
                     }
@@ -190,7 +194,7 @@ class ArbitraryTransactionSolanaTransferOperation: SolanaTransferOperation {
                 }
             } else {
                 let error: BroadcastError = .notFullySigned
-                Logger.web3.error(category: "SolanaTransfer", message: "Trying to broadcast a partial signed tx")
+                signedInSession.client.logs.web3.error(category: "SolanaTransfer", message: "Trying to broadcast a partial signed tx")
                 await MainActor.run {
                     self.updateState(.sendingFailed(error))
                 }
@@ -204,7 +208,7 @@ class ArbitraryTransactionSolanaTransferOperation: SolanaTransferOperation {
                     self.updateState(.success)
                 }
             } catch {
-                Logger.web3.error(category: "SolanaTransfer", message: "Failed to respond: \(error)")
+                signedInSession.client.logs.web3.error(category: "SolanaTransfer", message: "Failed to respond: \(error)")
                 await MainActor.run {
                     self.updateState(.sendingFailed(error))
                 }
@@ -214,11 +218,11 @@ class ArbitraryTransactionSolanaTransferOperation: SolanaTransferOperation {
     }
     
     override func respond(signature: String, transactionHash: String?) async throws {
-        Logger.web3.info(category: "SolanaTransfer", message: "Respond sig: \(signature)")
+        signedInSession.client.logs.web3.info(category: "SolanaTransfer", message: "Respond sig: \(signature)")
     }
     
     override func reject() {
-        Logger.web3.info(category: "SolanaTransfer", message: "Rejected")
+        signedInSession.client.logs.web3.info(category: "SolanaTransfer", message: "Rejected")
     }
     
     func transactionContainsSetAuthority() -> Bool {
@@ -233,16 +237,18 @@ final class SolanaTransferWithWalletConnectOperation: ArbitraryTransactionSolana
     let request: WalletConnectSign.Request
     
     @MainActor init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         transaction: Solana.Transaction,
         fromAddress: Web3Address,
         chain: Web3Chain,
         session: WalletConnectSession,
-        request: WalletConnectSign.Request
-    ) throws {
+        request: WalletConnectSign.Request,
+    ) async throws {
         self.session = session
         self.request = request
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             transaction: transaction,
             fromAddress: fromAddress,
@@ -280,17 +286,19 @@ final class SolanaTransferWithCustomRespondingOperation: ArbitraryTransactionSol
     private let rejectImpl: (() -> Void)?
     
     @MainActor init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         transaction: Solana.Transaction,
         fromAddress: Web3Address,
         chain: Web3Chain,
         broadcastsTransaction: Bool,
         respondWith respondImpl: ((_ signerSignature: String, _ transactionHash: String?) async throws -> Void)?,
-        rejectWith rejectImpl: (() -> Void)?
-    ) throws {
+        rejectWith rejectImpl: (() -> Void)?,
+    ) async throws {
         self.respondImpl = respondImpl
         self.rejectImpl = rejectImpl
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             transaction: transaction,
             fromAddress: fromAddress,
@@ -330,10 +338,11 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
     private let feePolicy: FeePolicy
     
     init(
+        signedInSession: SignedInSession,
         payment: Web3SendingTokenToAddressPayment,
         decimalAmount: Decimal,
         feePolicy: FeePolicy,
-    ) throws {
+    ) async throws {
         guard let amount = payment.token.nativeAmount(decimalAmount: decimalAmount) else {
             throw InitError.invalidAmount(decimalAmount)
         }
@@ -347,7 +356,8 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
         self.decimalAmount = decimalAmount
         self.amount = amount.uint64Value
         self.feePolicy = feePolicy
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: payment.wallet,
             fromAddress: payment.fromAddress,
             toAddress: payment.toAddress,
@@ -363,29 +373,30 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
             do {
                 let receiverAccountExists: Bool
                 if payment.sendingNativeToken {
-                    receiverAccountExists = try await RouteAPI.solanaAccountExists(
-                        pubkey: payment.toAddress
+                    receiverAccountExists = try await signedInSession.route.rpc.solanaAccountExists(
+                        pubkey: payment.toAddress,
                     )
                 } else {
-                    let tokenProgramID = try await RouteAPI
+                    let tokenProgramID = try await signedInSession.route.rpc
                         .solanaGetAccountInfo(pubkey: payment.token.assetKey)
                         .owner
                     let ata = try Solana.tokenAssociatedAccount(
                         walletAddress: payment.toAddress,
                         mint: payment.token.assetKey,
-                        tokenProgramID: tokenProgramID
+                        tokenProgramID: tokenProgramID,
                     )
-                    receiverAccountExists = try await RouteAPI.solanaAccountExists(pubkey: ata)
+                    receiverAccountExists = try await signedInSession.route.rpc.solanaAccountExists(pubkey: ata)
                 }
-                let fees = try await RouteAPI.gaslessFees(
+                let fees = try await signedInSession.route.web3.gaslessFees(
                     from: payment.fromAddress.destination,
                     to: payment.toAddress,
                     assetID: payment.token.assetID,
-                    chainID: payment.token.chainID
+                    chainID: payment.token.chainID,
                 )
                 let tokens = try await Self.tokens(
                     walletID: payment.wallet.walletID,
-                    assetIDs: fees.map(\.assetID)
+                    assetIDs: fees.map(\.assetID),
+                    session: signedInSession,
                 )
                 let options = fees.compactMap { fee in
                     if let token = tokens[fee.assetID] {
@@ -406,42 +417,42 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
                 }
                 return fee
             } catch {
-                Logger.web3.error(category: "SolanaTransfer", message: "Gasless unavailable: \(error)")
+                signedInSession.client.logs.web3.error(category: "SolanaTransfer", message: "Gasless unavailable: \(error)")
                 return try await reloadNativeFee()
             }
         case .prefersGaslessTrade:
             do {
                 let receiverAccountExists: Bool
                 if payment.sendingNativeToken {
-                    receiverAccountExists = try await RouteAPI.solanaAccountExists(
-                        pubkey: payment.toAddress
+                    receiverAccountExists = try await signedInSession.route.rpc.solanaAccountExists(
+                        pubkey: payment.toAddress,
                     )
                 } else {
-                    let tokenProgramID = try await RouteAPI
+                    let tokenProgramID = try await signedInSession.route.rpc
                         .solanaGetAccountInfo(pubkey: payment.token.assetKey)
                         .owner
                     let ata = try Solana.tokenAssociatedAccount(
                         walletAddress: payment.toAddress,
                         mint: payment.token.assetKey,
-                        tokenProgramID: tokenProgramID
+                        tokenProgramID: tokenProgramID,
                     )
-                    receiverAccountExists = try await RouteAPI.solanaAccountExists(pubkey: ata)
+                    receiverAccountExists = try await signedInSession.route.rpc.solanaAccountExists(pubkey: ata)
                 }
                 let amount = decimalAmount.formatted(
-                    payment.token.canonicalFormatStyle
+                    payment.token.canonicalFormatStyle,
                 )
-                let proposal = try await RouteAPI.gaslessPrepare(
+                let proposal = try await signedInSession.route.web3.gaslessPrepare(
                     from: payment.fromAddress.destination,
                     to: payment.toAddress,
                     assetID: payment.token.assetID,
                     amount: amount,
                     feeAssetID: payment.token.assetID,
                     feeAmount: nil,
-                    chainID: payment.token.chainID
+                    chainID: payment.token.chainID,
                 )
                 let option = Web3GaslessTradingFee(
                     token: payment.token,
-                    proposal: proposal
+                    proposal: proposal,
                 )
                 let fee = Fee(options: [option], selectedIndex: 0)
                 await MainActor.run {
@@ -452,7 +463,7 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
                 }
                 return fee
             } catch {
-                Logger.web3.error(category: "SolanaTransfer", message: "Gasless unavailable: \(error)")
+                signedInSession.client.logs.web3.error(category: "SolanaTransfer", message: "Gasless unavailable: \(error)")
                 return try await reloadNativeFee()
             }
         case .alwaysNative:
@@ -465,7 +476,7 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
             throw SigningError.noFeeLoaded
         }
         if fee.gasless {
-            Logger.web3.info(category: "SolanaTransfer(Gasless)", message: "Start")
+            signedInSession.client.logs.web3.info(category: "SolanaTransfer(Gasless)", message: "Start")
             await MainActor.run {
                 updateState(.signing)
             }
@@ -477,12 +488,12 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
                     proposal = fee.proposal
                 } else {
                     let amount = decimalAmount.formatted(
-                        payment.token.canonicalFormatStyle
+                        payment.token.canonicalFormatStyle,
                     )
                     let feeAmount = fee.amount.formatted(
-                        fee.token.canonicalFormatStyle
+                        fee.token.canonicalFormatStyle,
                     )
-                    proposal = try await RouteAPI.gaslessPrepare(
+                    proposal = try await signedInSession.route.web3.gaslessPrepare(
                         from: payment.fromAddress.destination,
                         to: payment.toAddress,
                         assetID: payment.token.assetID,
@@ -498,11 +509,11 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
                 guard case let .solana(transaction) = proposal.payload else {
                     throw SigningError.gaslessPayloadMismatch
                 }
-                Logger.web3.info(category: "SolanaTransfer(Gasless)", message: "Will sign")
-                let privateKey = try await wallet.solanaPrivateKey(pin: pin, address: fromAddress)
+                signedInSession.client.logs.web3.info(category: "SolanaTransfer(Gasless)", message: "Will sign")
+                let privateKey = try await wallet.solanaPrivateKey(session: signedInSession, pin: pin, address: fromAddress)
                 signedTransaction = try transaction.sign(withPrivateKeyFrom: privateKey, recentBlockhash: nil)
             } catch {
-                Logger.web3.error(category: "SolanaTransfer(Gasless)", message: "Failed to sign: \(error)")
+                signedInSession.client.logs.web3.error(category: "SolanaTransfer(Gasless)", message: "Failed to sign: \(error)")
                 await MainActor.run {
                     updateState(.signingFailed(error))
                 }
@@ -514,7 +525,7 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
             do {
                 try await send(signedTransaction: signedTransaction, fee: fee)
             } catch {
-                Logger.web3.error(category: "SolanaTransfer(Gasless)", message: "Failed to send: \(error)")
+                signedInSession.client.logs.web3.error(category: "SolanaTransfer(Gasless)", message: "Failed to send: \(error)")
                 await MainActor.run {
                     self.updateState(.sendingFailed(error))
                 }
@@ -543,7 +554,7 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
             do {
                 signedTransaction = try await sign(transaction: transaction, with: pin)
             } catch {
-                Logger.web3.error(category: "SolanaTransfer", message: "Failed to sign: \(error)")
+                signedInSession.client.logs.web3.error(category: "SolanaTransfer", message: "Failed to sign: \(error)")
                 await MainActor.run {
                     self.updateState(.signingFailed(error))
                 }
@@ -556,7 +567,7 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
             do {
                 try await send(signedTransaction: signedTransaction, fee: fee)
             } catch {
-                Logger.web3.error(category: "SolanaTransfer", message: "Failed to send: \(error)")
+                signedInSession.client.logs.web3.error(category: "SolanaTransfer", message: "Failed to send: \(error)")
                 await MainActor.run {
                     self.updateState(.sendingFailed(error))
                 }
@@ -566,7 +577,7 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
     }
     
     override func respond(signature: String, transactionHash: String?) async throws {
-        payment.markAddressUsed()
+        await payment.markAddressUsed(client: signedInSession.client)
     }
     
     override func reject() {
@@ -585,19 +596,19 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
     }
     
     private func reloadNativeFee() async throws -> Fee {
-        let tokenProgramID = try await RouteAPI.solanaGetAccountInfo(pubkey: payment.token.assetKey).owner
+        let tokenProgramID = try await signedInSession.route.rpc.solanaGetAccountInfo(pubkey: payment.token.assetKey).owner
         let receiverAccountExists: Bool
         let createAssociatedTokenAccountForReceiver: Bool
         if payment.sendingNativeToken {
-            receiverAccountExists = try await RouteAPI.solanaAccountExists(pubkey: payment.toAddress)
+            receiverAccountExists = try await signedInSession.route.rpc.solanaAccountExists(pubkey: payment.toAddress)
             createAssociatedTokenAccountForReceiver = false
         } else {
             let ata = try Solana.tokenAssociatedAccount(
                 walletAddress: payment.toAddress,
                 mint: payment.token.assetKey,
-                tokenProgramID: tokenProgramID
+                tokenProgramID: tokenProgramID,
             )
-            receiverAccountExists = try await RouteAPI.solanaAccountExists(pubkey: ata)
+            receiverAccountExists = try await signedInSession.route.rpc.solanaAccountExists(pubkey: ata)
             createAssociatedTokenAccountForReceiver = !receiverAccountExists
         }
         let transaction = try Solana.Transaction(
@@ -609,19 +620,19 @@ final class SolanaTransferToAddressOperation: SolanaTransferOperation {
             amount: amount,
             decimals: UInt8(payment.token.precision),
             priorityFee: nil,
-            token: payment.token
+            token: payment.token,
         )
         
         let baseFee = try baseFee(for: transaction)
-        let priorityFee = try await RouteAPI.solanaPriorityFee(base64Transaction: transaction.rawTransaction)
+        let priorityFee = try await signedInSession.route.rpc.solanaPriorityFee(base64Transaction: transaction.rawTransaction)
         let fee = Fee.native(
             token: nativeFeeToken,
-            amount: baseFee.amount + priorityFee.decimalCount
+            amount: baseFee.amount + priorityFee.decimalCount,
         )
         let nativeTransferContext = NativeTransferContext(
             createAssociatedTokenAccountForReceiver: createAssociatedTokenAccountForReceiver,
             tokenProgramID: tokenProgramID,
-            priorityFee: priorityFee
+            priorityFee: priorityFee,
         )
         
         await MainActor.run {

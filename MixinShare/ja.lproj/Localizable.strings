@@ -1,7 +1,11 @@
 
 "action_cancel" = "キャンセル";
+"done" = "完了";
+"sending" = "送信中";
 
 "chat_forward_chats" = "チャット";
 "chat_forward_contacts" = "連絡先";
 
 "search_placeholder_contact" = "Mixin ID, 名前, 電話番号";
+
+"open_main_app_to_finish_sharing" = "Mixinを開いて共有を完了してください。";

@@ -1,6 +1,5 @@
 import UIKit
 import SDWebImage
-import MixinServices
 
 final class ExploreMoreActionCell: UICollectionViewCell {
     
@@ -30,35 +29,39 @@ final class ExploreMoreActionCell: UICollectionViewCell {
         )
     }
     
-    func load(action: ExploreMoreAction) {
+    func load(
+        action: ExploreMoreAction,
+        badges: BadgeManager,
+        isDesktopLoggedIn: Bool,
+    ) {
         switch action {
         case .buy:
             iconImageView.image = R.image.explore.buy()
             iconImageView.tintColor = R.color.text()
             titleLabel.text = R.string.localizable.buy()
             subtitleLabel.text = R.string.localizable.buy_crypto_with_cash()
-            badgeView.isHidden = BadgeManager.shared.hasViewed(identifier: .buy)
+            badgeView.isHidden = badges.hasViewed(.buy)
         case .trade:
             iconImageView.image = R.image.explore.trade()
             iconImageView.tintColor = R.color.text()
             titleLabel.text = R.string.localizable.trade()
             subtitleLabel.text = R.string.localizable.trade_native_tokens()
-            badgeView.isHidden = BadgeManager.shared.hasViewed(identifier: .trade)
+            badgeView.isHidden = badges.hasViewed(.trade)
         case .membership:
             iconImageView.image = R.image.explore.membership()
             iconImageView.tintColor = R.color.text()
             titleLabel.text = R.string.localizable.mixin_one()
             subtitleLabel.text = R.string.localizable.mixin_one_desc()
-            badgeView.isHidden = BadgeManager.shared.hasViewed(identifier: .membership)
+            badgeView.isHidden = badges.hasViewed(.membership)
         case .referral:
             iconImageView.image = referralIconImage
             iconImageView.tintColor = nil
             titleLabel.text = R.string.localizable.referral()
             subtitleLabel.text = R.string.localizable.referral_description()
-            badgeView.isHidden = BadgeManager.shared.hasViewed(identifier: .referral)
+            badgeView.isHidden = badges.hasViewed(.referral)
         case .linkDesktop:
             titleLabel.text = R.string.localizable.link_desktop()
-            if AppGroupUserDefaults.Account.isDesktopLoggedIn {
+            if isDesktopLoggedIn {
                 iconImageView.image = R.image.explore.desktop_logged_in()
                 subtitleLabel.text = R.string.localizable.logined()
             } else {

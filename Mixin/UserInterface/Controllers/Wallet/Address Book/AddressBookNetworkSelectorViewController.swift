@@ -119,7 +119,7 @@ extension AddressBookNetworkSelectorViewController {
         }
         
         func load(network: AddressBookNetwork, isChecked: Bool) {
-            if let iconURL = network.chain?.iconUrl, let url = URL(string: iconURL) {
+            if let iconURL = network.chain?.iconURL, let url = URL(string: iconURL) {
                 iconView.setIcon(tokenIconURL: url)
             } else {
                 iconView.image = R.image.unknown_session()

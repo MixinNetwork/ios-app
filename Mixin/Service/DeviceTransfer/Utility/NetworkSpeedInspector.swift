@@ -1,5 +1,4 @@
 import Foundation
-import MixinServices
 
 final class NetworkSpeedInspector {
     
@@ -14,17 +13,17 @@ final class NetworkSpeedInspector {
     private var byteCount: Int64 = 0
     
     func clear() {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         byteCount = 0
     }
     
     func add(byteCount: Int) {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         self.byteCount += Int64(byteCount)
     }
     
     func drain(timeUnit: String = "s") -> String {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         let count = self.byteCount
         self.byteCount = 0
         let string = formatter.string(fromByteCount: count)

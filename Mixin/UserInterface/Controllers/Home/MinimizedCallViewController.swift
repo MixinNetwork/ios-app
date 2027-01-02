@@ -1,10 +1,12 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class MinimizedCallViewController: HomeOverlayViewController {
     
     @IBOutlet weak var imageView: UIImageView!
     @IBOutlet weak var statusLabel: UILabel!
+    
+    weak var callPresenter: CallPresenter?
     
     weak var call: Call? {
         didSet {
@@ -27,6 +29,10 @@ class MinimizedCallViewController: HomeOverlayViewController {
     
     private weak var timer: Timer?
     
+    deinit {
+        timer?.invalidate()
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         statusLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .regular)
@@ -37,7 +43,7 @@ class MinimizedCallViewController: HomeOverlayViewController {
     }
     
     @IBAction func maximizeAction(_ sender: Any) {
-        CallService.shared.setInterfaceMinimized(false, animated: true)
+        callPresenter?.setInterfaceMinimized(false, animated: true, completion: nil)
     }
     
     @objc private func callStateDidChange(_ notification: Notification) {
@@ -48,13 +54,19 @@ class MinimizedCallViewController: HomeOverlayViewController {
         guard timer == nil else {
             return
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true, block: { (_) in
-            if let call = self.call {
-                self.statusLabel.text = call.briefLocalizedState
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                if let call = self.call {
+                    self.statusLabel.text = call.briefLocalizedState
+                }
+                self.updateViewSize()
+                self.panningController.stickViewToEdgeIfNotPanning(animated: true)
             }
-            self.updateViewSize()
-            self.panningController.stickViewToEdgeIfNotPanning(animated: true)
-        })
+        }
     }
     
     private func endUpdatingDuration() {
@@ -70,7 +82,7 @@ class MinimizedCallViewController: HomeOverlayViewController {
             endUpdatingDuration()
             statusLabel.text = nil
             setViewHidden(true)
-            Logger.call.warn(category: "MinimizedCallViewController", message: "Update label without a call")
+            callPresenter?.client.logs.call.warning(category: "MinimizedCallViewController", message: "Update label without a call")
             return
         }
         statusLabel.text = call.briefLocalizedState

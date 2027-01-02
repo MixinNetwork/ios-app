@@ -1,12 +1,12 @@
 import UIKit
 import QRCode
-import MixinServices
+import MixinClient
 
 class QRCodeViewController: UIViewController {
     
     enum CenterContent {
         case avatar((AvatarImageView) -> Void)
-        case asset(MixinTokenItem)
+        case asset((BadgeIconView) -> Void)
     }
     
     @IBOutlet weak var titleView: PopupTitleView!
@@ -77,14 +77,14 @@ class QRCodeViewController: UIViewController {
                 make.width.height.equalTo(centerViewDimension)
             }
             avatarSetter(avatarImageView)
-        case .asset(let asset):
+        case .asset(let setIcon):
             let iconView = BadgeIconView()
             centerContentWrapperView.addSubview(iconView)
             iconView.snp.makeConstraints { make in
                 make.center.equalToSuperview()
                 make.width.height.equalTo(centerViewDimension)
             }
-            iconView.setIcon(token: asset)
+            setIcon(iconView)
         }
         
         qrCodeView.setDefaultCornerCurve()

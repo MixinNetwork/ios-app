@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class ConversationDateHeaderView: UITableViewHeaderFooterView {
     
@@ -32,7 +31,6 @@ final class ConversationDateHeaderView: UITableViewHeaderFooterView {
             label.heightAnchor.constraint(equalToConstant: 24),
             label.widthAnchor.constraint(greaterThanOrEqualToConstant: 100),
         ])
-        updateFontSize()
     }
     
     required init?(coder: NSCoder) {
@@ -42,16 +40,11 @@ final class ConversationDateHeaderView: UITableViewHeaderFooterView {
     override func prepareForReuse() {
         super.prepareForReuse()
         alpha = 1
-        updateFontSize()
     }
     
     override func addInteraction(_ interaction: any UIInteraction) {
         // Prevent UITableView from adding _UIScrollPocketContainerInteraction,
         // which extends the scroll view's topEdgeEffect into floating headers on iOS 27.
-    }
-    
-    private func updateFontSize() {
-        label.font = MessageFontSet.systemMessage.scaled
     }
     
 }

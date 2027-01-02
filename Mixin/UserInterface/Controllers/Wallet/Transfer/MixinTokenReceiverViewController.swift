@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class MixinTokenReceiverViewController: TokenReceiverViewController {
     
@@ -15,9 +15,9 @@ final class MixinTokenReceiverViewController: TokenReceiverViewController {
     private var destinations: [Destination] = []
     private var cashAccount: CashAccount?
     
-    init(token: MixinTokenItem) {
+    init(session: SignedInSession, token: MixinTokenItem) {
         self.token = token
-        super.init(nibName: nil, bundle: nil)
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -38,29 +38,30 @@ final class MixinTokenReceiverViewController: TokenReceiverViewController {
         tableView.delegate = self
         
         var destinations: [Destination] = [.addressBook, .cashAccount, .contact]
-        DispatchQueue.global().async { [weak self, token] in
-            let hasReceivingWallet = Web3WalletDAO.shared.hasWallet(chainID: token.chainID)
-            || SafeWalletDAO.shared.hasSafeWallet(chainID: token.chainID)
-            if hasReceivingWallet {
-                destinations.append(.myWallets)
-            }
-            let cashAccount = PropertiesDAO.shared.jsonObject(
-                forKey: .cashAccount,
-                type: CashAccount.self
-            )
-            DispatchQueue.main.async {
+        Task { [weak self, token, session] in
+            do {
+                let store = session.web3Store
+                let hasWallet = try await store.wallets.hasWallet(chainID: token.chainID)
+                let hasSafeWallet = try await store.safeWallets.hasSafeWallet(chainID: token.chainID)
+                if hasWallet || hasSafeWallet {
+                    destinations.append(.myWallets)
+                }
+                let cashAccount: CashAccount? = try await session.client.properties.jsonObject(forKey: .cashAccount)
                 guard let self else {
                     return
                 }
                 self.destinations = destinations
                 self.cashAccount = cashAccount
                 self.tableView.reloadData()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "MixinTokenReceiverViewController")
             }
         }
     }
     
     override func continueAction(inputAddress: String) {
         AddressValidator.validate(
+            session: session,
             string: inputAddress,
             withdrawing: token,
         ) { [weak self] result in
@@ -73,18 +74,20 @@ final class MixinTokenReceiverViewController: TokenReceiverViewController {
                 self.navigationController?.pushViewController(input, animated: true)
             case let .addressVerified(token, destination):
                 self.nextButton?.isBusy = false
-                let inputAmount = WithdrawInputAmountViewController(tokenItem: token, destination: destination)
+                let inputAmount = WithdrawInputAmountViewController(session: session, tokenItem: token, destination: destination)
                 self.navigationController?.pushViewController(inputAmount, animated: true)
-                reporter.report(event: .sendRecipient, tags: ["type": destination.reportingType])
+                EventReporting.report(event: .sendRecipient, tags: ["type": destination.reportingType])
             case let .insufficientBalance(withdrawing, fee, destination):
                 self.nextButton?.isBusy = false
                 let insufficient = InsufficientBalanceViewController(
+                    session: session,
                     intent: .withdraw(withdrawing: withdrawing, fee: fee),
                     receiver: .withdrawal(destination),
                 )
                 self.present(insufficient, animated: true)
             case let .withdrawPayment(payment, destination, fee):
                 payment.checkPreconditions(
+                    session: session,
                     withdrawTo: destination,
                     fee: fee,
                     on: self
@@ -97,7 +100,7 @@ final class MixinTokenReceiverViewController: TokenReceiverViewController {
                         self.showError(description: message)
                     }
                 } onSuccess: { (operation, issues) in
-                    reporter.report(event: .sendRecipient, tags: ["type": destination.reportingType])
+                    EventReporting.report(event: .sendRecipient, tags: ["type": destination.reportingType])
                     self.nextButton?.isBusy = false
                     let preview = WithdrawPreviewViewController(
                         issues: issues,
@@ -160,11 +163,12 @@ extension MixinTokenReceiverViewController: UITableViewDelegate {
         tableView.deselectRow(at: indexPath, animated: true)
         switch destinations[indexPath.row] {
         case .contact:
-            let selector = TransferReceiverViewController()
+            let selector = TransferReceiverViewController(client: session.client)
             selector.onSelect = { [token] (user) in
                 self.dismiss(animated: true) {
-                    reporter.report(event: .sendRecipient, tags: ["type": "contact"])
+                    EventReporting.report(event: .sendRecipient, tags: ["type": "contact"])
                     let inputAmount = TransferInputAmountViewController(
+                        session: self.session,
                         tokenItem: token,
                         receiver: .user(user)
                     )
@@ -174,14 +178,15 @@ extension MixinTokenReceiverViewController: UITableViewDelegate {
             self.present(selector, animated: true)
         case .cashAccount:
             if let account = cashAccount {
-                let input = AddCashInputAmountViewController(account: account, tokenItem: token)
+                let input = AddCashInputAmountViewController(session: session, account: account, tokenItem: token)
                 navigationController?.pushViewController(input, animated: true)
             } else {
                 UIApplication.shared.homeNavigationController?.presentCashPage()
             }
         case .myWallets:
-            reporter.report(event: .sendRecipient, tags: ["type": "wallet"])
+            EventReporting.report(event: .sendRecipient, tags: ["type": "wallet"])
             let selector = WalletSelectorViewController(
+                session: session,
                 intent: .pickReceiver,
                 excluding: .privacy,
                 supportingChainWith: token.chainID
@@ -189,10 +194,11 @@ extension MixinTokenReceiverViewController: UITableViewDelegate {
             selector.delegate = self
             present(selector, animated: true)
         case .addressBook:
-            let book = AddressBookViewController(intent: .pickUp(token: token, onSelect: { [token] (address) in
+            let book = AddressBookViewController(session: session, intent: .pickUp(token: token, onSelect: { [token] (address) in
                 self.dismiss(animated: true) {
-                    reporter.report(event: .sendRecipient, tags: ["type": "address_book"])
+                    EventReporting.report(event: .sendRecipient, tags: ["type": "address_book"])
                     let inputAmount = WithdrawInputAmountViewController(
+                        session: self.session,
                         tokenItem: token,
                         destination: .address(address)
                     )
@@ -207,32 +213,41 @@ extension MixinTokenReceiverViewController: UITableViewDelegate {
 extension MixinTokenReceiverViewController: WalletSelectorViewController.Delegate {
     
     func walletSelectorViewController(_ viewController: WalletSelectorViewController, didSelectWallet wallet: Wallet) {
-        switch wallet {
-        case .privacy:
-            assertionFailure("Never transfer between Mixin Wallets through crypto network")
-        case .common(let wallet):
-            let address = Web3AddressDAO.shared.address(
-                walletID: wallet.walletID,
-                chainID: token.chainID
-            )
-            guard let address else {
-                return
+        Task {
+            do {
+                switch wallet {
+                case .privacy:
+                    assertionFailure("Never transfer between Mixin Wallets through crypto network")
+                case .common(let wallet):
+                    let address = try await session.web3Store.addresses.address(
+                        walletID: wallet.walletID,
+                        chainID: token.chainID
+                    )
+                    guard let address else {
+                        return
+                    }
+                    let inputAmount = WithdrawInputAmountViewController(
+                        session: session,
+                        tokenItem: token,
+                        destination: .commonWallet(wallet, address)
+                    )
+                    navigationController?.pushViewController(inputAmount, animated: true)
+                case .safe(let wallet):
+                    let inputAmount = WithdrawInputAmountViewController(
+                        session: session,
+                        tokenItem: token,
+                        destination: .safeWallet(wallet),
+                    )
+                    navigationController?.pushViewController(inputAmount, animated: true)
+                }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "MixinTokenReceiverViewController")
             }
-            let inputAmount = WithdrawInputAmountViewController(
-                tokenItem: token,
-                destination: .commonWallet(wallet, address)
-            )
-            navigationController?.pushViewController(inputAmount, animated: true)
-        case .safe(let wallet):
-            let inputAmount = WithdrawInputAmountViewController(
-                tokenItem: token,
-                destination: .safeWallet(wallet),
-            )
-            navigationController?.pushViewController(inputAmount, animated: true)
         }
+
     }
     
-    func walletSelectorViewController(_ viewController: WalletSelectorViewController, didSelectMultipleWallets wallets: [MixinServices.Wallet]) {
+    func walletSelectorViewController(_ viewController: WalletSelectorViewController, didSelectMultipleWallets wallets: [Wallet]) {
         
     }
     

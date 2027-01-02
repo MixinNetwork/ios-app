@@ -1,9 +1,13 @@
 import UIKit
+import MixinClient
 
 final class LoginNavigationController: GeneralAppearanceNavigationController {
     
-    init() {
-        let onboarding = OnboardingViewController()
+    let client: OnboardingClient
+    
+    init(client: OnboardingClient) {
+        self.client = client
+        let onboarding = OnboardingViewController(client: client)
         super.init(rootViewController: onboarding)
     }
     

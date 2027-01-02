@@ -1,5 +1,5 @@
-import Foundation
-import MixinServices
+import UIKit
+import MixinClient
 
 class SearchResult {
     

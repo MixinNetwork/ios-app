@@ -1,86 +1,82 @@
 import Foundation
 import WebRTC
-import MixinServices
+import MixinClient
 
-class OutgoingPeerCall: PeerCall {
+@MainActor
+final class OutgoingPeerCall: PeerCall {
     
-    init(uuid: UUID, remoteUser: UserItem) {
-        super.init(uuid: uuid,
-                   remoteUserId: remoteUser.userId,
-                   remoteUsername: remoteUser.fullName,
-                   isOutgoing: true,
-                   state: .outgoing)
-        self.rtcClient.delegate = self
+    private var restartTask: Task<Void, Never>?
+    
+    init(
+        uuid: UUID,
+        client: MixinClient,
+        remoteUser: UserItem,
+    ) {
+        super.init(
+            uuid: uuid,
+            client: client,
+            remoteUserID: remoteUser.userId,
+            remoteUsername: remoteUser.fullName,
+            isOutgoing: true,
+            state: .outgoing,
+        )
         self.remoteUser = remoteUser
     }
     
-}
-
-// MARK: - WebRTCClientDelegate
-extension OutgoingPeerCall: WebRTCClientDelegate {
-    
-    func webRTCClient(_ client: WebRTCClient, didGenerateLocalCandidate candidate: RTCIceCandidate) {
-        sendLocalCandidate(candidate)
+    override func connect() async throws {
+        guard state == .outgoing else {
+            throw CallError.invalidState(description: "connect with: \(state)")
+        }
+        scheduleUnansweredTimer()
+        let sdp = try await rtcClient.offer(key: nil, restartIce: false)
+        guard state == .outgoing else {
+            throw CallError.invalidState(description: "connect cancelled")
+        }
+        let signal = WebRTCSignalRequest(
+            messageID: uuidString,
+            conversationID: conversationId,
+            recipientID: remoteUserId,
+            category: .webRTCAudioOffer,
+            content: sdp,
+            quoteMessageID: nil,
+        )
+        try await client.enqueueWebRTCSignal(signal)
     }
     
-    func webRTCClientDidConnected(_ client: WebRTCClient) {
-        queue.async {
-            guard self.internalState != .disconnecting else {
+    override func willEnd() {
+        restartTask?.cancel()
+        restartTask = nil
+    }
+    
+    override func didLoseConnection() {
+        log(.info, "Restarting the call")
+        restartTask?.cancel()
+        restartTask = Task { @MainActor [weak self] in
+            guard let self else {
                 return
             }
-            DispatchQueue.main.sync {
-                guard self.connectedDate == nil else {
+            do {
+                let sdp = try await self.rtcClient.offer(key: nil, restartIce: true)
+                guard !Task.isCancelled, self.state != .disconnecting else {
                     return
                 }
-                self.connectedDate = Date()
-            }
-            self.internalState = .connected
-        }
-    }
-    
-    func webRTCClientDidDisconnected(_ client: WebRTCClient) {
-        
-    }
-    
-    func webRTCClient(_ client: WebRTCClient, didChangeIceConnectionStateTo newState: RTCIceConnectionState) {
-        queue.async {
-            guard newState == .failed else {
-                return
-            }
-            Logger.call.warn(category: "OutgoingPeerCall", message: "[\(self.uuidString)] WebRTC client reports ICE connection failed")
-            guard self.internalState == .connected else {
-                return
-            }
-            self.internalState = .restarting
-            Logger.call.info(category: "PeerCall", message: "[\(self.uuidString)] Restarting the call")
-            self.rtcClient.offer(key: nil, restartIce: true) { result in
-                switch result {
-                case .success(let sdp):
-                    let offer = Message.createWebRTCMessage(messageId: UUID().uuidString.lowercased(),
-                                                            conversationId: self.conversationId,
-                                                            userId: myUserId,
-                                                            category: .WEBRTC_AUDIO_OFFER,
-                                                            content: sdp,
-                                                            mediaDuration: nil,
-                                                            status: .SENDING,
-                                                            quoteMessageId: self.uuidString)
-                    SendMessageService.shared.sendMessage(message: offer,
-                                                          ownerUser: self.remoteUser,
-                                                          isGroupMessage: false)
-                case .failure(let error):
-                    Logger.call.error(category: "PeerCall", message: "[\(self.uuidString)] Failed to generate restarting offer: \(error)")
-                    self.end(reason: .failed, by: .local)
+                let signal = WebRTCSignalRequest(
+                    messageID: UUID().uuidString.lowercased(),
+                    conversationID: self.conversationId,
+                    recipientID: self.remoteUserId,
+                    category: .webRTCAudioOffer,
+                    content: sdp,
+                    quoteMessageID: self.uuidString,
+                )
+                try await self.client.enqueueWebRTCSignal(signal)
+            } catch {
+                guard !Task.isCancelled, self.state != .disconnecting else {
+                    return
                 }
+                self.log(.error, "Failed to generate restarting offer: \(error)")
+                self.fail()
             }
         }
-    }
-    
-    func webRTCClient(_ client: WebRTCClient, senderPublicKeyForUserWith userId: String, sessionId: String) -> Data? {
-        nil
-    }
-    
-    func webRTCClient(_ client: WebRTCClient, didAddReceiverWith streamId: StreamId, trackDisabled: Bool) {
-        
     }
     
 }
@@ -88,58 +84,17 @@ extension OutgoingPeerCall: WebRTCClientDelegate {
 // MARK: - Transactions
 extension OutgoingPeerCall {
     
-    func sendOffer(completion: @escaping Call.Completion) {
-        queue.async {
-            guard self.internalState == .outgoing else {
-                completion(CallError.invalidState(description: "sendOffer with: \(self.internalState)"))
-                return
-            }
-            let remoteUser = DispatchQueue.main.sync { self.remoteUser }
-                ?? UserDAO.shared.getUser(userId: self.remoteUserId)
-            guard let remoteUser = remoteUser else {
-                completion(CallError.missingUser(userId: self.remoteUserId))
-                return
-            }
-            DispatchQueue.main.sync {
-                self.remoteUser = remoteUser
-            }
-            self.scheduleUnansweredTimer()
-            self.rtcClient.offer(key: nil, restartIce: false) { result in
-                switch result {
-                case .success(let sdp):
-                    let offer = Message.createWebRTCMessage(messageId: self.uuidString,
-                                                            conversationId: self.conversationId,
-                                                            category: .WEBRTC_AUDIO_OFFER,
-                                                            content: sdp,
-                                                            status: .SENDING)
-                    SendMessageService.shared.sendMessage(message: offer,
-                                                          ownerUser: remoteUser,
-                                                          isGroupMessage: false)
-                    completion(nil)
-                case .failure(let error):
-                    completion(error)
-                }
-            }
+    func takeRemoteAnswer(sdp: RTCSessionDescription) async throws {
+        guard state == .outgoing || state == .restarting else {
+            throw CallError.invalidState(description: "takeRemoteAnswer with: \(state)")
         }
-    }
-    
-    func takeRemoteAnswer(sdp: RTCSessionDescription, completion: @escaping Call.Completion) {
-        queue.async {
-            guard self.internalState == .outgoing else {
-                completion(CallError.invalidState(description: "takeRemoteAnswer with: \(self.internalState)"))
-                return
-            }
-            self.invalidateUnansweredTimer()
-            self.rtcClient.setRemoteSDP(sdp) { error in
-                if let error = error {
-                    completion(error)
-                } else {
-                    self.queue.async {
-                        self.internalState = .connecting
-                        completion(nil)
-                    }
-                }
-            }
+        invalidateUnansweredTimer()
+        try await rtcClient.setRemoteSDP(sdp)
+        guard state != .disconnecting else {
+            throw CallError.invalidState(description: "Call ended while setting remote answer")
+        }
+        if state == .outgoing {
+            state = .connecting
         }
     }
     

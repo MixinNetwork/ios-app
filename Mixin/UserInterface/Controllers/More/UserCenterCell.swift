@@ -1,6 +1,6 @@
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 protocol UserCenterCellDelegate: AnyObject {
     func userCenterCellDidSelectQRCode(_ cell: UserCenterCell)
@@ -44,7 +44,7 @@ final class UserCenterCell: UICollectionViewCell {
     func load(account: Account) {
         avatarImageView.setImage(with: account)
         nameLabel.text = account.fullName
-        membershipImageView.image = account.membership?.badgeImage
+        membershipImageView.image = account.userMembership?.unexpiredPlan?.contactBadge
         membershipImageView.isHidden = membershipImageView.image == nil
         let identityNumber = R.string.localizable.contact_mixin_id(account.identityNumber)
         identityNumberLabel.text = identityNumber

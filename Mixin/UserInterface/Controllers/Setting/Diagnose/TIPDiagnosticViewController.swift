@@ -1,8 +1,10 @@
 #if DEBUG
 import UIKit
-import MixinServices
+import MixinClient
 
 class TIPDiagnosticViewController: SettingsTableViewController {
+    
+    private let session: SignedInSession
     
     private let dataSource = SettingsDataSource(sections: [
         SettingsSection(header: "Failure Tests", rows: [
@@ -23,6 +25,15 @@ class TIPDiagnosticViewController: SettingsTableViewController {
             SettingsRow(title: "Back to Home", titleStyle: .destructive)
         ]),
     ])
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -63,8 +74,16 @@ extension TIPDiagnosticViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         switch indexPath.section {
         case 2:
-            AppGroupKeychain.encryptedTIPPriv = nil
-            showAutoHiddenHud(style: .notification, text: "Removed")
+            Task {
+                do {
+                    try await session.client.secrets { store in
+                        try store.removeData(for: .tipEncryptedPrivateKey)
+                    }
+                    showAutoHiddenHud(style: .notification, text: "Removed")
+                } catch {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
+            }
         case 3:
             navigationController?.popToRootViewController(animated: true)
         default:

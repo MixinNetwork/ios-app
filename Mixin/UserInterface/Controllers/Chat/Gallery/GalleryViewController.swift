@@ -1,6 +1,6 @@
+import MessagingEngine
 import UIKit
 import AVKit
-import MixinServices
 
 protocol GalleryViewControllerDelegate: AnyObject {
     func galleryViewController(_ viewController: GalleryViewController, cellFor item: GalleryItem) -> GalleryTransitionSource?
@@ -67,6 +67,8 @@ final class GalleryViewController: UIViewController, GalleryAnimatable {
         }
     }
     
+    let session: SignedInSession
+    
     var conversationId: String? {
         get {
             return modelController.conversationId
@@ -83,7 +85,8 @@ final class GalleryViewController: UIViewController, GalleryAnimatable {
     private weak var sceneDelegate: SceneDelegate?
     private weak var pipSource: (UIViewController & GalleryViewControllerDelegate)?
     
-    private var modelController = GalleryItemModelController()
+    private var eventTask: Task<Void, Never>?
+    private var modelController: GalleryItemModelController
     private var pipModelController: GalleryItemModelController?
     private var presentationState: PresentationState = .hidden
     private var isStatusBarHidden = false
@@ -101,7 +104,9 @@ final class GalleryViewController: UIViewController, GalleryAnimatable {
         return pageViewController.viewControllers?.first as? GalleryItemViewController
     }
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
+        self.modelController = GalleryItemModelController(client: session.client)
         let spacing = NSNumber(value: interPageSpacing.native)
         pageViewController = UIPageViewController(transitionStyle: .scroll,
                                                   navigationOrientation: .horizontal,
@@ -115,6 +120,7 @@ final class GalleryViewController: UIViewController, GalleryAnimatable {
     }
     
     deinit {
+        eventTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
     
@@ -153,7 +159,14 @@ final class GalleryViewController: UIViewController, GalleryAnimatable {
         
         longPressRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(longPressAction(_:)))
         view.addGestureRecognizer(longPressRecognizer)
-        NotificationCenter.default.addObserver(self, selector: #selector(willRecallMessage(_:)), name: SendMessageService.willRecallMessageNotification, object: nil)
+        eventTask = Task { @MainActor [weak self, client = modelController.client] in
+            for await event in await client.events() {
+                guard !Task.isCancelled else {
+                    return
+                }
+                self?.willRecallMessage(event)
+            }
+        }
     }
     
     override func viewDidDisappear(_ animated: Bool) {
@@ -161,8 +174,17 @@ final class GalleryViewController: UIViewController, GalleryAnimatable {
         currentItemViewController?.isFocused = false
     }
     
-    @objc func willRecallMessage(_ notification: Notification) {
-        guard let messageId = notification.userInfo?[SendMessageService.UserInfoKey.messageId] as? String else {
+    private func willRecallMessage(_ event: MessagingEvent) {
+        guard let messageId = currentItemViewController?.item?.messageId else {
+            return
+        }
+        switch event {
+        case .messageRecalled(messageId, _, _):
+            break
+        case let .messagesExpired(_, ids) where ids.contains(messageId),
+             let .messagesDeleted(_, ids) where ids.contains(messageId):
+            break
+        default:
             return
         }
         guard currentItemViewController?.item?.messageId == messageId else {
@@ -481,7 +503,7 @@ final class GalleryViewController: UIViewController, GalleryAnimatable {
             pageViewController.setViewControllers([UIViewController()], direction: .forward, animated: false, completion: nil)
             pageViewController.view.alpha = 0
             // Keep the PiP item's browsing context intact while another gallery is opened.
-            let nextModelController = GalleryItemModelController()
+            let nextModelController = GalleryItemModelController(client: session.client)
             nextModelController.galleryViewController = self
             nextModelController.conversationId = modelController.conversationId
             nextModelController.direction = modelController.direction
@@ -530,7 +552,7 @@ final class GalleryViewController: UIViewController, GalleryAnimatable {
         if !didBeginTransition, presentationState != .tornDown {
             // PiP is already starting; finish the handoff without a transition overlay.
             pageViewController.setViewControllers([UIViewController()], direction: .forward, animated: false, completion: nil)
-            let nextModelController = GalleryItemModelController()
+            let nextModelController = GalleryItemModelController(client: session.client)
             nextModelController.galleryViewController = self
             nextModelController.conversationId = modelController.conversationId
             nextModelController.direction = modelController.direction
@@ -550,28 +572,30 @@ final class GalleryViewController: UIViewController, GalleryAnimatable {
         guard let item = currentItemViewController?.item else {
             return
         }
-        let message: MessageItem?
-        if let transcriptId = item.transcriptId {
-            message = TranscriptMessageDAO.shared.messageItem(transcriptId: transcriptId, messageId: item.messageId)
-        } else {
-            message = MessageDAO.shared.getFullMessage(messageId: item.messageId)
-        }
-        guard let message = message else {
-            return
-        }
-        if message.category.hasSuffix("_LIVE"), let live = message.live, !(live.isShareable ?? true) {
-            alert(R.string.localizable.live_shareable_false())
-            return
-        }
-        let content: MessageReceiverViewController.MessageContent
-        if let transcriptId = item.transcriptId {
-            content = .transcriptMessage(transcriptId: transcriptId, item: message)
-        } else {
-            content = .messages([message])
-        }
-        let receiver = MessageReceiverViewController.instance(content: content)
-        dismissForNavigation {
-            UIApplication.shared.homeNavigationController?.pushViewController(receiver, animated: true)
+        Task { [weak self] in
+            let messageID = item.messageId
+            let transcriptID = item.transcriptId
+            let message = try? await self?.modelController.client.messages.fetchItem(
+                id: messageID,
+                transcriptID: transcriptID,
+            )
+            guard let message, let self, self.currentItemViewController?.item == item else {
+                return
+            }
+            if message.category.hasSuffix("_LIVE"), let live = message.live, !(live.isShareable ?? true) {
+                alert(R.string.localizable.live_shareable_false())
+                return
+            }
+            let content: MessageReceiverViewController.MessageContent
+            if let transcriptId = item.transcriptId {
+                content = .transcriptMessage(transcriptId: transcriptId, item: message)
+            } else {
+                content = .messages([message])
+            }
+            let receiver = MessageReceiverViewController(session: session, content: content)
+            dismissForNavigation {
+                UIApplication.shared.homeNavigationController?.pushViewController(receiver, animated: true)
+            }
         }
     }
     
@@ -657,7 +681,7 @@ final class GalleryViewController: UIViewController, GalleryAnimatable {
         if let url = (itemViewController as? GalleryImageItemViewController)?.detectedUrl {
             alert.addAction(UIAlertAction(title: R.string.localizable.scan_qr_code(), style: .default, handler: { (_) in
                 self.dismissForNavigation {
-                    UrlWindow.checkQrCodeDetection(string: url.absoluteString, clearNavigationStack: false)
+                    self.session.urlRouter.scan(url.absoluteString, clearsNavigationStack: false)
                 }
             }))
         }

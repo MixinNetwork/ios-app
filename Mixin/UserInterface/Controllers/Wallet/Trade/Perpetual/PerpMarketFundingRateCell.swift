@@ -43,7 +43,7 @@ final class PerpMarketFundingRateCell: UICollectionViewCell {
         delegate?.perpMarketFundingRateCellDidRequestInfo(self)
     }
     
-    func startCountDown(nextFundingDate: Date, totalInterval: TimeInterval) {
+    func startCountDown(nextFundingDate: Date?, totalInterval: TimeInterval) {
         countDownTimer?.invalidate()
         self.nextFundingDate = nextFundingDate
         self.totalInterval = totalInterval
@@ -64,6 +64,8 @@ final class PerpMarketFundingRateCell: UICollectionViewCell {
     private func countDown(_ timer: Timer) {
         guard let nextFundingDate, let totalInterval else {
             timer.invalidate()
+            countDownLabel.text = nil
+            progressView.setProgress(0, animationDuration: nil)
             return
         }
         let remaining = max(0, nextFundingDate.timeIntervalSinceNow)

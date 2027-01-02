@@ -1,92 +1,75 @@
 import Foundation
-import CallKit
-import MixinServices
+import MixinClient
 
+@MainActor
 class Call: NSObject {
     
-    static let timeoutInterval: TimeInterval = 60
+    nonisolated static let timeoutInterval: TimeInterval = 60
     
-    // userInfo dictionary will contain old value for UserInfoKey.oldState
     static let stateDidChangeNotification = Notification.Name("one.mixin.messenger.Call.StateDidChange")
-    
-    // userInfo dictionary will contain reason for UserInfoKey.endedReason, side for UserInfoKey.side
-    static let didEndNotification = Notification.Name("one.mixin.messenger.Call.DidEnd")
-    
     static let mutenessDidChangeNotification = Notification.Name("one.mixin.messenger.Call.MutenessDidChange")
-    static let localizedNameDidUpdateNotification = Notification.Name("one.mixin.messenger.Call.LocalizedNameDidUpdate")
     
     let uuid: UUID
     let uuidString: String
     let conversationId: String
+    let client: MixinClient
     let rtcClient: WebRTCClient
-    let queue: Queue
     let isOutgoing: Bool
     
-    var internalState: State {
-        didSet {
-            assert(queue.isCurrent)
-            Logger.call.info(category: "Call", message: "[\(uuidString)] internalState did change to: \(internalState)")
-            DispatchQueue.main.sync {
-                self.state = internalState
-            }
-        }
-    }
+    var onEvent: ((Event) -> Void)?
     
     var state: State {
         didSet {
-            assert(Thread.isMainThread)
             guard state != oldValue else {
                 return
             }
-            NotificationCenter.default.post(name: Self.stateDidChangeNotification,
-                                            object: self,
-                                            userInfo: [Self.UserInfoKey.oldState: oldValue])
+            log(.info, "state did change to: \(state)")
+            onEvent?(.stateChanged(old: oldValue, new: state))
+            NotificationCenter.default.post(name: Self.stateDidChangeNotification, object: self)
         }
     }
     
     var isMuted = false {
         didSet {
-            assert(Thread.isMainThread)
             rtcClient.isMuted = isMuted
             NotificationCenter.default.post(name: Self.mutenessDidChangeNotification, object: self)
-            Logger.call.info(category: "Call", message: "[\(uuidString)] isMuted: \(isMuted)")
+            log(.info, "isMuted: \(isMuted)")
         }
     }
     
     var localizedName: String {
         didSet {
-            assert(Thread.isMainThread)
-            NotificationCenter.default.post(name: Self.localizedNameDidUpdateNotification, object: self)
+            onEvent?(.localizedNameUpdated(localizedName))
         }
     }
     
     var connectedDate: Date?
     
-    private weak var unansweredTimer: Timer?
-    
-    var cxHandle: CXHandle {
-        fatalError("")
-    }
-    
     var localizedState: String {
         switch state {
         case .connected:
-            return formattedConnectionDuration ?? state.localizedDescription
+            formattedConnectionDuration ?? state.localizedDescription
         default:
-            return state.localizedDescription
+            state.localizedDescription
         }
     }
     
     var briefLocalizedState: String? {
         switch state {
         case .connected:
-            return formattedConnectionDuration
+            formattedConnectionDuration
         case .disconnecting:
-            return R.string.localizable.done()
+            R.string.localizable.done()
         default:
-            return R.string.localizable.waiting()
+            R.string.localizable.waiting()
         }
     }
+    
+    private let logger: MixinLogger
+    
+    private weak var unansweredTimer: Timer?
+    
+    private var endTask: Task<Void, Never>?
     
     private var formattedConnectionDuration: String? {
         guard let date = connectedDate else {
@@ -96,51 +79,130 @@ class Call: NSObject {
         return CallDurationFormatter.string(from: duration)
     }
     
-    init(uuid: UUID, conversationId: String, isOutgoing: Bool, state: State, localizedName: String) {
+    init(
+        uuid: UUID,
+        conversationID: String,
+        client: MixinClient,
+        isOutgoing: Bool,
+        state: State,
+        localizedName: String,
+    ) {
         let uuidString = uuid.uuidString.lowercased()
+        let logger = client.logs.call
         self.uuid = uuid
         self.uuidString = uuidString
-        self.conversationId = conversationId
-        self.rtcClient = WebRTCClient()
-        self.queue = Queue(label: "one.mixin.messenger.Call-" + uuidString, qos: .userInitiated)
+        self.conversationId = conversationID
+        self.client = client
+        self.logger = logger
+        self.rtcClient = WebRTCClient(
+            localUserID: client.userID,
+            logger: logger,
+            loadTurnServers: { [client] in
+                try await client.turnServers()
+            },
+        )
         self.isOutgoing = isOutgoing
-        self.internalState = state
         self.state = state
         self.localizedName = localizedName
         super.init()
     }
     
-    func end(reason: EndedReason, by side: EndedSide, completion: (() -> Void)? = nil) {
+    /// Starts an outgoing call, or answers an incoming one.
+    func connect() async throws {
+        fatalError("Must override")
+    }
+    
+    @discardableResult
+    func end(
+        reason: EndedReason,
+        by side: EndedSide,
+        sendSignal: Bool,
+        recordHistory: Bool,
+    ) -> Task<Void, Never> {
+        if let endTask {
+            return endTask
+        }
+        state = .disconnecting
+        log(.info, "End with reason: \(reason), side: \(side)")
+        invalidateUnansweredTimer()
+        willEnd()
+        rtcClient.close(permanently: true)
+        let task = Task { @MainActor in
+            await self.performEnd(
+                reason: reason,
+                by: side,
+                sendSignal: sendSignal,
+                recordHistory: recordHistory,
+            )
+            self.onEvent?(.ended(reason: reason, side: side))
+        }
+        endTask = task
+        return task
+    }
+    
+    /// Ends the call because of a local failure.
+    @discardableResult
+    func fail() -> Task<Void, Never> {
+        end(
+            reason: .failed,
+            by: .local,
+            sendSignal: true,
+            recordHistory: true,
+        )
+    }
+    
+    func log(_ level: MixinLogLevel, _ message: String) {
+        logger.log(
+            level: level,
+            category: String(describing: type(of: self)),
+            message: "[\(uuidString)] \(message)",
+            metadata: [:],
+        )
+    }
+    
+    func willEnd() {
+        
+    }
+    
+    func performEnd(
+        reason: EndedReason,
+        by side: EndedSide,
+        sendSignal: Bool,
+        recordHistory: Bool,
+    ) async {
         fatalError("Must override")
     }
     
     // MARK: - Unanswered Timer
+    
     func scheduleUnansweredTimer() {
-        Queue.main.autoSync {
-            guard self.unansweredTimer == nil else {
-                Logger.call.warn(category: "Call", message: "[\(self.uuidString)] Unanswered timer gets scheduled multiple times")
-                return
-            }
-            self.unansweredTimer = Timer.scheduledTimer(timeInterval: Self.timeoutInterval,
-                                                        target: self,
-                                                        selector: #selector(answeringTimedOut),
-                                                        userInfo: nil,
-                                                        repeats: false)
+        guard unansweredTimer == nil else {
+            log(.warning, "Unanswered timer gets scheduled multiple times")
+            return
         }
+        unansweredTimer = Timer.scheduledTimer(
+            timeInterval: Self.timeoutInterval,
+            target: self,
+            selector: #selector(answeringTimedOut),
+            userInfo: nil,
+            repeats: false,
+        )
     }
     
     func invalidateUnansweredTimer() {
-        Queue.main.autoSync {
-            self.unansweredTimer?.invalidate()
-            self.unansweredTimer = nil
-        }
+        unansweredTimer?.invalidate()
+        unansweredTimer = nil
     }
     
     @objc private func answeringTimedOut() {
-        assert(Thread.isMainThread)
-        Logger.call.info(category: "Call", message: "[\(uuidString)] Answering timed out")
+        log(.info, "Answering timed out")
         invalidateUnansweredTimer()
-        end(reason: .cancelled, by: .local)
+        end(
+            reason: .cancelled,
+            by: .local,
+            sendSignal: true,
+            recordHistory: true,
+        )
     }
     
 }
@@ -148,7 +210,13 @@ class Call: NSObject {
 // MARK: - Definitions
 extension Call {
     
-    enum State {
+    enum Event: Sendable {
+        case stateChanged(old: State, new: State)
+        case localizedNameUpdated(String)
+        case ended(reason: EndedReason, side: EndedSide)
+    }
+    
+    enum State: Sendable {
         
         case incoming
         case outgoing
@@ -160,28 +228,28 @@ extension Call {
         var localizedDescription: String {
             switch self {
             case .incoming:
-                return R.string.localizable.incoming_voice_call()
+                R.string.localizable.incoming_voice_call()
             case .outgoing:
-                return R.string.localizable.calling()
+                R.string.localizable.calling()
             case .connecting:
-                return R.string.localizable.connecting()
+                R.string.localizable.connecting()
             case .connected:
-                return R.string.localizable.connected()
+                R.string.localizable.connected()
             case .restarting:
-                return R.string.localizable.connection_unstable()
+                R.string.localizable.connection_unstable()
             case .disconnecting:
-                return R.string.localizable.disconnecting()
+                R.string.localizable.disconnecting()
             }
         }
         
     }
     
-    enum EndedSide {
+    enum EndedSide: Sendable {
         case local
         case remote
     }
     
-    enum EndedReason {
+    enum EndedReason: Sendable {
         
         case busy
         case declined
@@ -189,31 +257,17 @@ extension Call {
         case ended
         case failed
         
-        init(error: Error) {
-            if let error = error as? CXErrorCodeIncomingCallError, [.filteredByBlockList, .filteredByDoNotDisturb].contains(error.code) {
+        init(error: CallError) {
+            switch error {
+            case .busy:
+                self = .busy
+            case .microphonePermissionDenied, .callKitBlocked:
                 self = .declined
-            } else if let error = error as? CallError {
-                switch error {
-                case .busy:
-                    self = .busy
-                case .microphonePermissionDenied:
-                    self = .declined
-                default:
-                    self = .failed
-                }
-            } else {
+            default:
                 self = .failed
             }
         }
         
     }
-    
-    enum UserInfoKey {
-        static let oldState = "olst"
-        static let endedReason = "enre"
-        static let endedSide = "ensi"
-    }
-    
-    typealias Completion = (Error?) -> Void
     
 }

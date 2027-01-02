@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class LegacyTransactionViewController: UIViewController {
     
@@ -14,6 +14,7 @@ class LegacyTransactionViewController: UIViewController {
     
     private let cellReuseId = "cell"
     
+    private var session: SignedInSession!
     private var asset: AssetItem!
     private var snapshot: SnapshotItem!
     private var contents: [(title: String, subtitle: String?)]!
@@ -28,17 +29,16 @@ class LegacyTransactionViewController: UIViewController {
         symbolLabel.contentInset = UIEdgeInsets(top: 2, left: 0, bottom: 0, right: 0)
         assetIconView.setIcon(asset: asset)
         amountLabel.text = CurrencyFormatter.localizedString(from: snapshot.amount, format: .precision, sign: .always)
-        if snapshot.type == SnapshotType.pendingDeposit.rawValue {
-            amountLabel.textColor = UIColor(displayP3RgbValue: 0xAAAAAA)
+        if snapshot.amount.hasMinusPrefix {
+            amountLabel.textColor = R.color.market_red()
         } else {
-            if snapshot.amount.hasMinusPrefix {
-                amountLabel.textColor = R.color.market_red()
-            } else {
-                amountLabel.textColor = R.color.market_green()
-            }
+            amountLabel.textColor = R.color.market_green()
         }
         amountLabel.setFont(scaledFor: .condensed(size: 34), adjustForContentSize: true)
-        fiatMoneyValueLabel.text = R.string.localizable.value_now(Currency.current.symbol + getFormatValue(priceUsd: asset.priceUsd)) + "\n "
+        let currency = session.client.fiatCurrency
+        fiatMoneyValueLabel.text = R.string.localizable.value_now(
+            currency.symbol + getFormatValue(priceUsd: asset.priceUsd, currency: currency)
+        ) + "\n "
         symbolLabel.text = snapshot.assetSymbol
         if ScreenHeight.current >= .extraLong {
             assetIconView.badgeIconDiameter = 28
@@ -86,8 +86,13 @@ class LegacyTransactionViewController: UIViewController {
         UIMenuController.shared.showMenu(from: amountLabel, rect: amountLabel.bounds)
     }
     
-    class func instance(asset: AssetItem, snapshot: SnapshotItem) -> UIViewController {
+    class func instance(
+        session: SignedInSession,
+        asset: AssetItem,
+        snapshot: SnapshotItem,
+    ) -> UIViewController {
         let vc = R.storyboard.wallet.transaction()!
+        vc.session = session
         vc.asset = asset
         vc.snapshot = snapshot
         return vc
@@ -114,20 +119,22 @@ extension LegacyTransactionViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard snapshot.type == SnapshotType.transfer.rawValue, indexPath.row == 3 else {
+        guard snapshot.type == SnapshotType.transfer.rawValue,
+              indexPath.row == 3,
+              let opponentID = snapshot.opponentId,
+              !opponentID.isEmpty,
+              let session = self.session
+        else {
             return
         }
-        guard let userId = snapshot.opponentId, !userId.isEmpty else {
-            return
-        }
-        DispatchQueue.global().async {
-            guard let user = UserDAO.shared.getUser(userId: userId) else {
+        Task { @MainActor [weak self] in
+            guard let self,
+                  let user = try? await session.client.users.fetchItem(id: opponentID)
+            else {
                 return
             }
-            DispatchQueue.main.async { [weak self] in
-                let vc = UserProfileViewController(user: user)
-                self?.present(vc, animated: true, completion: nil)
-            }
+            let profile = UserProfileViewController(session: session, user: user)
+            self.present(profile, animated: true)
         }
     }
     
@@ -168,18 +175,18 @@ extension LegacyTransactionViewController {
     }
     
     private func fetchThatTimePrice() {
-        AssetAPI.ticker(asset: snapshot.assetId, offset: snapshot.createdAt) { [weak self](result) in
-            guard let self = self else {
+        Task { @MainActor [weak self] in
+            guard let self else {
                 return
             }
-            switch result {
-            case let .success(asset):
-                let nowValue = Currency.current.symbol + self.getFormatValue(priceUsd: self.asset.priceUsd)
-                let thenValue = asset.priceUsd.doubleValue > 0 ? Currency.current.symbol + self.getFormatValue(priceUsd: asset.priceUsd) : R.string.localizable.na()
-                self.fiatMoneyValueLabel.text = R.string.localizable.value_now(nowValue) + "\n" + R.string.localizable.value_then(thenValue)
-            case .failure:
-                break
+            let client = self.session.client
+            guard let ticker = try? await client.http.legacyTicker(assetID: snapshot.assetId, offset: snapshot.createdAt) else {
+                return
             }
+            let currency = client.fiatCurrency
+            let nowValue = currency.symbol + self.getFormatValue(priceUsd: self.asset.priceUsd, currency: currency)
+            let thenValue = ticker.priceUSD.doubleValue > 0 ? currency.symbol + self.getFormatValue(priceUsd: ticker.priceUSD, currency: currency) : R.string.localizable.na()
+            self.fiatMoneyValueLabel.text = R.string.localizable.value_now(nowValue) + "\n" + R.string.localizable.value_then(thenValue)
         }
     }
     
@@ -187,52 +194,29 @@ extension LegacyTransactionViewController {
         var shouldRefreshSnapshot = snapshot.snapshotHash.isNilOrEmpty
         if snapshot.type == SnapshotType.withdrawal.rawValue && snapshot.transactionHash.isNilOrEmpty {
             shouldRefreshSnapshot = true
-        } else if snapshot.type == SnapshotType.pendingDeposit.rawValue {
-            let assetId = asset.assetId
-            let snapshotId = snapshot.snapshotId
-            for entry in asset.depositEntries {
-                AssetAPI.pendingDeposits(assetId: assetId, destination: entry.destination, tag: entry.tag) { [weak self](result) in
-                    switch result {
-                    case let .success(deposits):
-                        DispatchQueue.global().async {
-                            guard let snapshotItem = SnapshotDAO.shared.replacePendingDeposits(assetId: assetId, pendingDeposits: deposits, snapshotId: snapshotId) else {
-                                return
-                            }
-                            DispatchQueue.main.async {
-                                self?.snapshot = snapshotItem
-                                self?.makeContents()
-                                self?.tableView.reloadData()
-                            }
-                        }
-                    case .failure:
-                        break
-                    }
-                }
-            }
         }
         if shouldRefreshSnapshot {
-            SnapshotAPI.snapshot(snapshotId: snapshot.snapshotId) { [weak self](result) in
-                switch result {
-                case let .success(snapshot):
-                    DispatchQueue.global().async {
-                        guard let snapshotItem = SnapshotDAO.shared.saveSnapshot(snapshot: snapshot) else {
-                            return
-                        }
-                        DispatchQueue.main.async {
-                            self?.snapshot = snapshotItem
-                            self?.makeContents()
-                            self?.tableView.reloadData()
-                        }
-                    }
-                case .failure:
-                    break
+            let snapshotId = snapshot.snapshotId
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    return
+                }
+                let client = self.session.client
+                guard let snapshot: Snapshot = try? await client.http.legacySnapshot(id: snapshotId) else {
+                    return
+                }
+                try? await client.saveLegacySnapshot(snapshot)
+                if let snapshotItem = try? await client.legacySnapshotItem(id: snapshot.snapshotId) {
+                    self.snapshot = snapshotItem
+                    self.makeContents()
+                    self.tableView.reloadData()
                 }
             }
         }
     }
     
-    private func getFormatValue(priceUsd: String) -> String {
-        let fiatMoneyValue = snapshot.amount.doubleValue * priceUsd.doubleValue * Currency.current.rate
+    private func getFormatValue(priceUsd: String, currency: FiatCurrency) -> String {
+        let fiatMoneyValue = snapshot.amount.doubleValue * priceUsd.doubleValue * currency.rate
         return CurrencyFormatter.localizedString(from: fiatMoneyValue, format: .fiatMoneyPrecision, sign: .never) ?? ""
     }
     
@@ -244,18 +228,6 @@ extension LegacyTransactionViewController {
         }
         contents.append((title: R.string.localizable.asset_type(), subtitle: asset.name))
         switch snapshot.type {
-        case SnapshotType.deposit.rawValue, SnapshotType.pendingDeposit.rawValue:
-            contents.append((title: R.string.localizable.transaction_type(), subtitle: R.string.localizable.deposit()))
-            if snapshot.type == SnapshotType.pendingDeposit.rawValue, let finished = snapshot.confirmations, let total = asset?.confirmations {
-                contents.append((title: R.string.localizable.status(), subtitle: R.string.localizable.pending_confirmations(finished, total)))
-            }
-            contents.append((title: R.string.localizable.transaction_hash(), subtitle: snapshot.transactionHash))
-            if snapshot.hasSender {
-                contents.append((title: R.string.localizable.address(), subtitle: snapshot.sender))
-            }
-            if snapshot.hasMemo {
-                contents.append((title: asset.memoLabel, subtitle: snapshot.memo))
-            }
         case SnapshotType.transfer.rawValue:
             contents.append((title: R.string.localizable.transaction_type(), subtitle: R.string.localizable.transfer()))
             if snapshot.amount.doubleValue > 0 {
@@ -308,7 +280,7 @@ extension LegacyTransactionViewController {
         if !snapshot.closingBalance.isEmpty {
             contents.append((title: R.string.localizable.closing_balance(), subtitle: "\(formatedBalance(snapshot.closingBalance)) \(asset.symbol)"))
         }
-        contents.append((title: R.string.localizable.date(), subtitle: DateFormatter.dateFull.string(from: snapshot.createdAt.toUTCDate())))
+        contents.append((title: R.string.localizable.date(), subtitle: DateFormatter.dateFull.string(fromRFC3339: snapshot.createdAt) ?? ""))
     }
     
     private func formatedBalance(_ balance: String) -> String {
@@ -329,7 +301,6 @@ extension LegacyTransactionViewController {
              R.string.localizable.transaction_hash(),
              R.string.localizable.memo(),
              asset.memoLabel,
-             R.string.localizable.address(),
              R.string.localizable.from(),
              R.string.localizable.to(),
              R.string.localizable.snapshot_hash():

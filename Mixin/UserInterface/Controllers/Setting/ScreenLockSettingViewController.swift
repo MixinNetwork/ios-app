@@ -1,7 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ScreenLockSettingViewController: SettingsTableViewController {
+    
+    private let client: MixinClient
     
     static let screenLockTimeoutDidUpdateNotification = Notification.Name("one.mixin.messenger.setting.ScreenLockSettingViewController.screenLockTimeoutDidUpdate")
     
@@ -10,17 +12,26 @@ final class ScreenLockSettingViewController: SettingsTableViewController {
     private let dataSource = SettingsDataSource(sections: [])
     
     private lazy var biometricSwitchRow = SettingsRow(title: R.string.localizable.lock_with_biometric(BiometryType.lockScreen.localizedName),
-                                                      accessory: .switch(isOn: AppGroupUserDefaults.User.lockScreenWithBiometricAuthentication))
+                                                      accessory: .switch(isOn: client.userDefaults.user[.lockScreenWithBiometricAuthentication]))
     
     private lazy var timeoutIntervalRow = SettingsRow(title: R.string.localizable.auto_lock(),
-                                                      subtitle: ScreenLockTimeFormatter.string(from: AppGroupUserDefaults.User.lockScreenTimeoutInterval),
+                                                      subtitle: ScreenLockTimeFormatter.string(from: client.userDefaults.user[.lockScreenTimeoutInterval]),
                                                       accessory: .disclosure)
+    
+    init(client: MixinClient) {
+        self.client = client
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.screen_lock()
         var rows = [biometricSwitchRow]
-        if AppGroupUserDefaults.User.lockScreenWithBiometricAuthentication {
+        if client.userDefaults.user[.lockScreenWithBiometricAuthentication] {
             rows.append(timeoutIntervalRow)
         }
         let biometricFooter =  R.string.localizable.screen_lock_enable_biometric_hint(BiometryType.lockScreen.localizedName)
@@ -57,14 +68,14 @@ extension ScreenLockSettingViewController: UITableViewDelegate {
 extension ScreenLockSettingViewController {
     
     @objc private func biometricScreenLockDidChange(_ notification: Notification) {
-        AppGroupUserDefaults.User.lockScreenWithBiometricAuthentication.toggle()
-        let needsInsertIntervalRow = AppGroupUserDefaults.User.lockScreenWithBiometricAuthentication
+        client.userDefaults.user.modify(.lockScreenWithBiometricAuthentication) { $0.toggle() }
+        let needsInsertIntervalRow = client.userDefaults.user[.lockScreenWithBiometricAuthentication]
             && dataSource.sections[0].rows.count == 1
-        let needsRemoveIntervalRow = !AppGroupUserDefaults.User.lockScreenWithBiometricAuthentication
+        let needsRemoveIntervalRow = !client.userDefaults.user[.lockScreenWithBiometricAuthentication]
             && dataSource.sections[0].rows.count == 2
         if needsInsertIntervalRow {
             dataSource.appendRows([timeoutIntervalRow], into: 0, animation: .automatic)
-            AppGroupUserDefaults.User.lastLockScreenBiometricVerifiedDate = Date()
+            client.userDefaults.user[.lastLockScreenBiometricVerifiedDate] = Date()
         } else if needsRemoveIntervalRow {
             let indexPath = IndexPath(row: 1, section: 0)
             dataSource.deleteRow(at: indexPath, animation: .automatic)
@@ -73,9 +84,9 @@ extension ScreenLockSettingViewController {
     }
     
     private func setNewTimeoutInterval(_ interval: Double) {
-        AppGroupUserDefaults.User.lastLockScreenBiometricVerifiedDate = Date()
-        AppGroupUserDefaults.User.lockScreenTimeoutInterval = interval
-        let subtitle = ScreenLockTimeFormatter.string(from: AppGroupUserDefaults.User.lockScreenTimeoutInterval)
+        client.userDefaults.user[.lastLockScreenBiometricVerifiedDate] = Date()
+        client.userDefaults.user[.lockScreenTimeoutInterval] = interval
+        let subtitle = ScreenLockTimeFormatter.string(from: client.userDefaults.user[.lockScreenTimeoutInterval])
         timeoutIntervalRow.subtitle = .text(subtitle)
         NotificationCenter.default.post(name: Self.screenLockTimeoutDidUpdateNotification, object: nil)
     }

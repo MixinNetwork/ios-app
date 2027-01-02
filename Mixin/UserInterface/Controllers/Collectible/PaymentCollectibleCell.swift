@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class PaymentCollectibleCell: UITableViewCell {
     

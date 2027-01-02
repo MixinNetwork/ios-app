@@ -1,10 +1,10 @@
 import UIKit
 import AVKit
 import PhotosUI
-import MixinServices
 
+@MainActor
 protocol QRCodeScannerViewControllerDelegate: AnyObject {
-    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, shouldRecognizeString string: String) -> Bool
+    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, didScan string: String)
 }
 
 final class QRCodeScannerViewController: UIViewController, PopupNavigationAnimating {
@@ -286,10 +286,7 @@ extension QRCodeScannerViewController {
     private func handleQrCodeDetection(string: String) {
         navigationController?.popViewController(animated: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-            if let delegate = self.delegate, !delegate.qrCodeScannerViewController(self, shouldRecognizeString: string) {
-                return
-            }
-            UrlWindow.checkQrCodeDetection(string: string)
+            self.delegate?.qrCodeScannerViewController(self, didScan: string)
         }
     }
     

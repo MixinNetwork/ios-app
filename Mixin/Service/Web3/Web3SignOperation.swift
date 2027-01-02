@@ -1,6 +1,7 @@
 import Foundation
+import MixinFoundation
 import WalletConnectSign
-import MixinServices
+import MixinClient
 
 class Web3SignOperation {
     
@@ -26,6 +27,7 @@ class Web3SignOperation {
     let proposer: Web3DappProposer
     let signable: WalletConnectDecodedSigningRequest.Signable
     let humanReadableMessage: String
+    let logger: MixinLogger
     
     @Published
     fileprivate(set) var state: State = .pending
@@ -40,6 +42,7 @@ class Web3SignOperation {
         proposer: Web3DappProposer,
         signable: WalletConnectDecodedSigningRequest.Signable,
         humanReadableMessage: String,
+        logger: MixinLogger,
     ) {
         self.wallet = wallet
         self.chain = chain
@@ -47,19 +50,20 @@ class Web3SignOperation {
         self.proposer = proposer
         self.signable = signable
         self.humanReadableMessage = humanReadableMessage
+        self.logger = logger
     }
     
-    func start(with pin: String) {
+    func start(session: SignedInSession, with pin: String) {
         state = .signing
-        Task.detached { [wallet, chain, address, signable] in
-            Logger.web3.info(category: "Sign", message: "Will sign")
+        Task.detached { [wallet, chain, address, signable, logger] in
+            logger.info(category: "Sign", message: "Will sign")
             let signature: String
             do {
                 switch chain.specification {
                 case .bitcoin, .pearl:
                     throw SigningError.unsupportedChain
                 case .evm(let chainID):
-                    let privateKey = try await wallet.evmPrivateKey(pin: pin, address: address)
+                    let privateKey = try await wallet.evmPrivateKey(session: session, pin: pin, address: address)
                     signature = switch signable {
                     case .raw(let data):
                         try EVM.signPersonalMessage(data, privateKey: privateKey)
@@ -69,7 +73,7 @@ class Web3SignOperation {
                 case .solana:
                     switch signable {
                     case .raw(let message):
-                        let priv = try await wallet.solanaPrivateKey(pin: pin, address: address)
+                        let priv = try await wallet.solanaPrivateKey(session: session, pin: pin, address: address)
                         signature = try Solana.sign(
                             message: message,
                             withPrivateKeyFrom: priv,
@@ -80,13 +84,13 @@ class Web3SignOperation {
                     }
                 }
             } catch {
-                Logger.web3.error(category: "Sign", message: "Failed to sign: \(error)")
+                logger.error(category: "Sign", message: "Failed to sign: \(error)")
                 await MainActor.run {
                     self.state = .signingFailed(error)
                 }
                 return
             }
-            Logger.web3.info(category: "Sign", message: "Will send")
+            logger.info(category: "Sign", message: "Will send")
             await MainActor.run {
                 self.signature = signature
                 self.state = .sending
@@ -103,7 +107,7 @@ class Web3SignOperation {
         guard !hasSignatureSent else {
             return
         }
-        Logger.web3.info(category: "Sign", message: "Rejected by dismissing")
+        logger.info(category: "Sign", message: "Rejected by dismissing")
         reject()
     }
     
@@ -112,7 +116,7 @@ class Web3SignOperation {
             return
         }
         state = .sending
-        Logger.web3.info(category: "Sign", message: "Will resend")
+        logger.info(category: "Sign", message: "Will resend")
         Task.detached {
             await self.send(signature: signature)
         }
@@ -135,6 +139,7 @@ final class Web3SignWithWalletConnectOperation: Web3SignOperation {
         address: Web3Address,
         session: WalletConnectSession,
         request: WalletConnectDecodedSigningRequest,
+        logger: MixinLogger,
     ) {
         self.session = session
         self.request = request
@@ -145,16 +150,17 @@ final class Web3SignWithWalletConnectOperation: Web3SignOperation {
             proposer: Web3DappProposer(name: session.name, host: session.host),
             signable: request.signable,
             humanReadableMessage: request.humanReadable,
+            logger: logger,
         )
     }
     
-    override func start(with pin: String) {
+    override func start(session: SignedInSession, with pin: String) {
         guard address.destination.lowercased() == request.address.lowercased() else {
-            Logger.web3.error(category: "Sign", message: "Mismatched Address")
+            logger.error(category: "Sign", message: "Mismatched Address")
             state = .signingFailed(SigningError.mismatchedAddress)
             return
         }
-        super.start(with: pin)
+        super.start(session: session, with: pin)
     }
     
     override func send(signature: String) async {
@@ -172,13 +178,13 @@ final class Web3SignWithWalletConnectOperation: Web3SignOperation {
                 requestId: request.raw.id,
                 response: response
             )
-            Logger.web3.info(category: "Sign", message: "Signature sent")
+            logger.info(category: "Sign", message: "Signature sent")
             await MainActor.run {
                 self.state = .success
                 self.hasSignatureSent = true
             }
         } catch {
-            Logger.web3.error(category: "Sign", message: "Failed to send: \(error)")
+            logger.error(category: "Sign", message: "Failed to send: \(error)")
             await MainActor.run {
                 self.state = .sendingFailed(error)
             }
@@ -212,6 +218,7 @@ final class Web3SignWithBrowserWalletOperation: Web3SignOperation {
         proposer: Web3DappProposer,
         signable: WalletConnectDecodedSigningRequest.Signable,
         humanReadableMessage: String,
+        logger: MixinLogger,
         sendWith sendImpl: @escaping ((String) async throws -> Void),
         rejectWith rejectImpl: @escaping (() -> Void)
     ) {
@@ -223,7 +230,8 @@ final class Web3SignWithBrowserWalletOperation: Web3SignOperation {
             address: address,
             proposer: proposer,
             signable: signable,
-            humanReadableMessage: humanReadableMessage
+            humanReadableMessage: humanReadableMessage,
+            logger: logger,
         )
     }
     
@@ -253,13 +261,13 @@ final class Web3SignWithBrowserWalletOperation: Web3SignOperation {
                     try await sendImpl?(json.hexEncodedString())
                 }
             }
-            Logger.web3.info(category: "Sign", message: "Signature sent")
+            logger.info(category: "Sign", message: "Signature sent")
             await MainActor.run {
                 self.state = .success
                 self.hasSignatureSent = true
             }
         } catch {
-            Logger.web3.error(category: "Sign", message: "Failed to send: \(error)")
+            logger.error(category: "Sign", message: "Failed to send: \(error)")
             await MainActor.run {
                 self.state = .sendingFailed(error)
             }

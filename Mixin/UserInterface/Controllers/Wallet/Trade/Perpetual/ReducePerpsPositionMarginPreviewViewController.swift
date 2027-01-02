@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ReducePerpsPositionMarginPreviewViewController: WalletIdentifyingAuthenticationPreviewViewController {
     
@@ -12,6 +12,7 @@ final class ReducePerpsPositionMarginPreviewViewController: WalletIdentifyingAut
     private var hasSucceeded = false
     
     init(
+        session: SignedInSession,
         wallet: Wallet,
         marketViewModel: PerpetualMarketViewModel,
         positionViewModel: PerpetualPositionViewModel,
@@ -23,7 +24,7 @@ final class ReducePerpsPositionMarginPreviewViewController: WalletIdentifyingAut
         self.positionViewModel = positionViewModel
         self.reducingMargin = reducingMargin
         self.onDismissAfterSuccess = onDismissAfterSuccess
-        super.init(wallet: wallet, warnings: [])
+        super.init(session: session, wallet: wallet, warnings: [])
     }
     
     required init?(coder: NSCoder) {
@@ -37,50 +38,52 @@ final class ReducePerpsPositionMarginPreviewViewController: WalletIdentifyingAut
         tableHeaderView.titleLabel.text = R.string.localizable.perps_confirm_reduce_margin()
         tableHeaderView.subtitleTextView.text = R.string.localizable.signature_request_from(.mixin)
         
-        let receivingToken = TokenDAO.shared.tokenItem(
-            assetID: positionViewModel.position.settleAssetID
-        )
-        
-        var rows: [Row] = [
-            .perpsPositions([(
-                iconURL: marketViewModel.iconURL,
-                name: marketViewModel.market.displaySymbol,
-                side: positionViewModel.side,
-                leverage: nil
-            )])
-        ]
-        if let token = receivingToken {
-            let count = CurrencyFormatter.localizedString(
-                from: reducingMargin,
-                format: .precision,
-                sign: .always,
-                symbol: .custom(token.symbol),
+        Task { [session] in
+            let receivingToken = try? await session.client.tokenItem(
+                assetID: positionViewModel.position.settleAssetID
             )
-            let change = StyledAssetChange(
-                token: token,
-                amount: count,
-                amountStyle: .secondary,
+            
+            var rows: [Row] = [
+                .perpsPositions([(
+                    iconURL: marketViewModel.iconURL,
+                    name: marketViewModel.market.displaySymbol,
+                    side: positionViewModel.side,
+                    leverage: nil
+                )])
+            ]
+            if let token = receivingToken {
+                let count = CurrencyFormatter.localizedString(
+                    from: reducingMargin,
+                    format: .precision,
+                    sign: .always,
+                    symbol: .custom(token.symbol),
+                )
+                let change = StyledAssetChange(
+                    token: token,
+                    amount: count,
+                    amountStyle: .secondary,
+                )
+                rows.append(.assetChanges(
+                    title: R.string.localizable.estimated_receive(),
+                    changes: [change],
+                ))
+            }
+            rows.append(
+                .wallet(caption: .receiver, wallet: wallet, threshold: nil)
             )
-            rows.append(.assetChanges(
-                title: R.string.localizable.estimated_receive(),
-                changes: [change],
-            ))
+            reloadData(with: rows)
         }
-        rows.append(
-            .wallet(caption: .receiver, wallet: wallet, threshold: nil)
-        )
-        reloadData(with: rows)
     }
     
     override func confirm(_ sender: Any) {
         super.confirm(sender)
-        reporter.report(event: .tradePerpsReduceMarginPreviewConfirm)
+        EventReporting.report(event: .tradePerpsReduceMarginPreviewConfirm)
     }
     
     override func close(_ sender: Any) {
         super.close(sender)
         if !hasSucceeded {
-            reporter.report(event: .tradePerpsReduceMarginPreviewCancel)
+            EventReporting.report(event: .tradePerpsReduceMarginPreviewCancel)
         }
     }
     
@@ -98,57 +101,52 @@ final class ReducePerpsPositionMarginPreviewViewController: WalletIdentifyingAut
         )
         Task {
             do {
-                try await AccountAPI.verify(pin: pin)
-                try await RouteAPI.decreasePerpsMargin(
+                try await session.tip.verifyPIN(pin)
+                try await session.route.perps.decreaseMargin(
                     positionID: positionID,
                     amount: amount,
                 )
                 UIDevice.current.playPaymentSuccess()
-                await MainActor.run {
-                    canDismissInteractively = true
-                    hasSucceeded = true
-                    tableHeaderView.setIcon(progress: .success)
-                    layoutTableHeaderView(
-                        title: R.string.localizable.perps_margin_submitted(),
-                        subtitle: R.string.localizable.position_submitted_description(),
-                    )
-                    tableView.setContentOffset(.zero, animated: true)
-                    loadFinishedTrayView()
-                    if let onDismissAfterSuccess {
-                        onDismiss = onDismissAfterSuccess
-                    }
-                    reporter.report(event: .tradePerpsReduceMarginEnd)
+                canDismissInteractively = true
+                hasSucceeded = true
+                tableHeaderView.setIcon(progress: .success)
+                layoutTableHeaderView(
+                    title: R.string.localizable.perps_margin_submitted(),
+                    subtitle: R.string.localizable.position_submitted_description(),
+                )
+                tableView.setContentOffset(.zero, animated: true)
+                loadFinishedTrayView()
+                if let onDismissAfterSuccess {
+                    onDismiss = onDismissAfterSuccess
                 }
+                EventReporting.report(event: .tradePerpsReduceMarginEnd)
             } catch {
-                let errorDescription = if let error = error as? MixinAPIError, PINVerificationFailureHandler.canHandle(error: error) {
-                    await PINVerificationFailureHandler.handle(error: error)
-                } else {
-                    error.localizedDescription
-                }
-                await MainActor.run {
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .failure)
-                    layoutTableHeaderView(
-                        title: R.string.localizable.perps_reducing_margin_failed(),
-                        subtitle: errorDescription,
-                        style: .destructive
+                let errorDescription = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .failure)
+                layoutTableHeaderView(
+                    title: R.string.localizable.perps_reducing_margin_failed(),
+                    subtitle: errorDescription,
+                    style: .destructive
+                )
+                tableView.setContentOffset(.zero, animated: true)
+                switch error {
+                case HTTPClient.HTTPClientError.response(.malformedPin),
+                     HTTPClient.HTTPClientError.response(.incorrectPIN),
+                     TIPNode.Error.response(.incorrectPIN),
+                     TIPNode.Error.response(.internalServer):
+                    loadDoubleButtonTrayView(
+                        leftTitle: R.string.localizable.cancel(),
+                        leftAction: #selector(close(_:)),
+                        rightTitle: R.string.localizable.retry(),
+                        rightAction: #selector(confirm(_:)),
+                        animation: .vertical
                     )
-                    tableView.setContentOffset(.zero, animated: true)
-                    switch error {
-                    case MixinAPIResponseError.malformedPin, MixinAPIResponseError.incorrectPin, TIPNode.Error.response(.incorrectPIN), TIPNode.Error.response(.internalServer):
-                        loadDoubleButtonTrayView(
-                            leftTitle: R.string.localizable.cancel(),
-                            leftAction: #selector(close(_:)),
-                            rightTitle: R.string.localizable.retry(),
-                            rightAction: #selector(confirm(_:)),
-                            animation: .vertical
-                        )
-                    default:
-                        loadSingleButtonTrayView(
-                            title: R.string.localizable.got_it(),
-                            action: #selector(close(_:))
-                        )
-                    }
+                default:
+                    loadSingleButtonTrayView(
+                        title: R.string.localizable.got_it(),
+                        action: #selector(close(_:))
+                    )
                 }
             }
         }

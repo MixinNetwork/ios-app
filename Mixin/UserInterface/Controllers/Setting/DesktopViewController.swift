@@ -1,7 +1,10 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class DesktopViewController: SettingsTableViewController {
+    
+    private let session: SignedInSession
+    private var eventTask: Task<Void, Never>?
     
     private let dataSource = SettingsDataSource(sections: [])
     
@@ -13,6 +16,19 @@ class DesktopViewController: SettingsTableViewController {
         SettingsRow(title: R.string.localizable.log_out_from_desktop(), titleStyle: .highlighted)
     ])
     
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
+    deinit {
+        eventTask?.cancel()
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.mixin_messenger_desktop()
@@ -20,17 +36,22 @@ class DesktopViewController: SettingsTableViewController {
         reloadData()
         dataSource.tableViewDelegate = self
         dataSource.tableView = tableView
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(reloadData),
-                                               name: ReceiveMessageService.userSessionDidChangeNotification,
-                                               object: nil)
+        eventTask = Task { [weak self, client = session.client] in
+            let events = await client.events()
+            self?.reloadData()
+            for await event in events {
+                if case .extensionSessionChanged = event {
+                    self?.reloadData()
+                }
+            }
+        }
     }
     
     @objc func reloadData() {
-        if AppGroupUserDefaults.Account.isDesktopLoggedIn {
+        if session.client.userDefaults.account[.extensionSession]?.isEmpty == false {
             dataSource.reloadSections([logoutSection])
         } else {
-            if let lastLoginDate = AppGroupUserDefaults.Account.lastDesktopLoginDate {
+            if let lastLoginDate = session.client.userDefaults.account[.lastDesktopLoginDate] {
                 let time = formattedString(from: lastLoginDate)
                 loginSection.footer = R.string.localizable.last_active_time(time)
             } else {
@@ -57,13 +78,12 @@ extension DesktopViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        if let sessionID = AppGroupUserDefaults.Account.extensionSession {
-            let desktopSession = DesktopSessionValidationViewController(intent: .logout(sessionID: sessionID))
-            let authentication = AuthenticationViewController(intent: desktopSession)
+        if let sessionID = session.client.userDefaults.account[.extensionSession] {
+            let desktopSession = DesktopSessionValidationViewController(session: session, intent: .logout(sessionID: sessionID))
+            let authentication = AuthenticationViewController(session: session, intent: desktopSession)
             present(authentication, animated: true)
         } else {
-            let scanner = QRCodeScannerViewController()
-            navigationController?.pushViewController(scanner, animated: true)
+            UIApplication.shared.homeNavigationController?.pushQRCodeScannerViewController()
         }
     }
     

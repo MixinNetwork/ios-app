@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 struct TokenEarningViewModel {
     
@@ -50,7 +51,6 @@ struct TokenEarningViewModel {
     let topProductionID: String
     
     init?(token: MixinTokenItem, products: [EarnProduct]) {
-        assert(!Thread.isMainThread)
         let relatingProducts = products.filter { product in
             product.assetID == token.assetID
         }.map { product in

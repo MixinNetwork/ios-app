@@ -1,9 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class MarketDashboardViewController: UIViewController {
     
-    private let queue = OperationQueue()
     private let bannerSectionBottomInset: CGFloat = 16
     private let bannerController: AdvertisementBannerController
     
@@ -32,7 +32,9 @@ final class MarketDashboardViewController: UIViewController {
     private var perpsMarketLoader: PerpetualMarketLoader?
     
     private weak var addToWatchlistButton: UIButton?
-    private weak var userInitiatedOperation: Operation?
+    private var reloadTask: Task<Void, Never>?
+    private var bannerLoadTask: Task<Void, Never>?
+    private var isUserInitiatedReload = false
     
     private var areBannersAboveVisibleBounds: Bool {
         guard let bannerSectionIndex = dataSource.index(for: .banners) else {
@@ -49,27 +51,33 @@ final class MarketDashboardViewController: UIViewController {
         return visibleTop >= headerAttributes.frame.minY - bannerSectionBottomInset
     }
     
-    init() {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
         let category: Category
-        if let rawValue = AppGroupUserDefaults.User.marketCategory,
+        if let rawValue = session.client.userDefaults.user[.marketCategory],
            let savedCategory = Category(rawValue: rawValue)
         {
             category = savedCategory
         } else {
             category = .crypto
         }
-        let subCategoryIndex = category.defaultSubCategoryIndex
+        let subCategoryIndex = category.defaultSubCategoryIndex(userDefaults: session.client.userDefaults)
         self.category = category
         self.subCategoryIndex = subCategoryIndex
         self.order = .derived(
             category: category,
-            subCategoryIndex: subCategoryIndex
+            subCategoryIndex: subCategoryIndex,
+            cryptoMarketChangePeriod: session.client.userDefaults.user.cryptoMarketChangePeriod,
         )
         self.allDataLoader = AllDataLoader(
+            session: session,
             excludingCategory: category,
             excludingSubCategoryIndex: subCategoryIndex
         )
         self.bannerController = AdvertisementBannerController(
+            session: session,
             outlineInBannerCell: true,
             sectionBottomInset: bannerSectionBottomInset,
         )
@@ -144,7 +152,10 @@ final class MarketDashboardViewController: UIViewController {
             self.categorySelectorHeightConstraint.constant = newValue.height
             self.view.layoutIfNeeded()
         }
-        let categoryController = CategoryController(collectionView: categorySelectorCollectionView)
+        let categoryController = CategoryController(
+            collectionView: categorySelectorCollectionView,
+            userDefaults: session.client.userDefaults,
+        )
         categoryController.dashboard = self
         categorySelectorCollectionView.register(R.nib.segmentCell)
         categorySelectorCollectionView.dataSource = categoryController
@@ -261,7 +272,12 @@ final class MarketDashboardViewController: UIViewController {
             case let .market(id, info):
                 let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.favorable_market, for: indexPath)!
                 if let self, let market = self.markets[id] {
-                    cell.reloadData(market: market, info: info)
+                    cell.reloadData(
+                        market: market,
+                        info: info,
+                        changePeriod: self.session.client.userDefaults.user.cryptoMarketChangePeriod,
+                        currency: self.session.client.fiatCurrency,
+                    )
                     cell.delegate = self
                 }
                 return cell
@@ -276,8 +292,8 @@ final class MarketDashboardViewController: UIViewController {
                 let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.watchlist_recommendation_item, for: indexPath)!
                 switch category {
                 case .crypto:
-                    if let market = self?.markets[id] {
-                        cell.loadCrypto(market: market)
+                    if let self, let market = self.markets[id] {
+                        cell.loadCrypto(market: market, currency: self.session.client.fiatCurrency)
                     }
                 case .perps:
                     if let market = self?.perpsMarkets[id] {
@@ -308,6 +324,7 @@ final class MarketDashboardViewController: UIViewController {
                     withReuseIdentifier: R.reuseIdentifier.market_ordering_header,
                     for: indexPath
                 )!
+                let cryptoChangePeriod = self.session.client.userDefaults.user.cryptoMarketChangePeriod
                 switch self.category {
                 case .watchlist:
                     header.categoriesMargin = .large
@@ -315,7 +332,7 @@ final class MarketDashboardViewController: UIViewController {
                     header.leftOrderingField = .volume
                     switch WatchlistSubCategory.allCases[self.subCategoryIndex] {
                     case .crypto:
-                        header.changePeriod = AppGroupUserDefaults.User.cryptoMarketChangePeriod
+                        header.changePeriod = cryptoChangePeriod
                     case .perps:
                         header.changePeriod = .twentyFourHours
                     }
@@ -324,7 +341,7 @@ final class MarketDashboardViewController: UIViewController {
                     header.categoriesMargin = .medium
                     header.subCategories = CryptoSubCategory.allCases.map(\.subCategoryDisplay)
                     header.leftOrderingField = subCategory == .all ? .marketCap : .volume
-                    header.changePeriod = AppGroupUserDefaults.User.cryptoMarketChangePeriod
+                    header.changePeriod = cryptoChangePeriod
                 case .perps:
                     header.categoriesMargin = .medium
                     header.subCategories = PerpsSubCategory.allCases.map(\.subCategoryDisplay)
@@ -336,7 +353,7 @@ final class MarketDashboardViewController: UIViewController {
                     header.leftOrderingField = .volume
                     switch StockSubCategory.allCases[self.subCategoryIndex] {
                     case .crypto:
-                        header.changePeriod = AppGroupUserDefaults.User.cryptoMarketChangePeriod
+                        header.changePeriod = cryptoChangePeriod
                     case .perps:
                         header.changePeriod = .twentyFourHours
                     }
@@ -348,7 +365,8 @@ final class MarketDashboardViewController: UIViewController {
                 header.loopbackOrder = {
                     let derivation: MarketDashboardOrder = .derived(
                         category: self.category,
-                        subCategoryIndex: self.subCategoryIndex
+                        subCategoryIndex: self.subCategoryIndex,
+                        cryptoMarketChangePeriod: cryptoChangePeriod,
                     )
                     if header.iconButton(ordering: derivation) == nil {
                         return derivation
@@ -443,7 +461,7 @@ final class MarketDashboardViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(updateMarketIndicator(_:)),
-            name: PropertiesDAO.propertyDidUpdateNotification,
+            name: UserStore.Properties.globalMarketDidChangeNotification,
             object: nil
         )
         NotificationCenter.default.addObserver(
@@ -455,7 +473,7 @@ final class MarketDashboardViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadDataOnCurrencyUpdate(_:)),
-            name: Currency.currentCurrencyDidChangeNotification,
+            name: AppSessionHost.fiatCurrencyDidChangeNotification,
             object: nil
         )
         reloadData(
@@ -467,8 +485,8 @@ final class MarketDashboardViewController: UIViewController {
             debugReason: "Initial",
         )
         allDataLoader.start()
-        DispatchQueue.global(qos: .background).async {
-            MarketDAO.shared.deleteOrphanRecords()
+        Task(priority: .background) { [client = session.client] in
+            try? await client.deleteOrphanMarkets()
         }
     }
     
@@ -477,13 +495,14 @@ final class MarketDashboardViewController: UIViewController {
         isViewAppearing = true
         if allDataLoader.isFinished() {
             let loader = AllDataLoader(
+                session: session,
                 excludingCategory: category,
                 excludingSubCategoryIndex: subCategoryIndex
             )
             self.allDataLoader = loader
             loader.start()
         } else {
-            Logger.general.debug(category: "MarketDashboard", message: "Skip all data reloading")
+            session.client.logs.general.debug(category: "MarketDashboard", message: "Skip all data reloading")
         }
         bannerController.viewWillAppear()
         marketLoader?.start()
@@ -554,83 +573,130 @@ final class MarketDashboardViewController: UIViewController {
         isUserInitiated: Bool,
         debugReason: StaticString,
     ) {
-        Logger.general.debug(category: "MarketDashboard", message: "\(debugReason): Reload \(category.rawValue), subCategory: \(subCategoryIndex), order: \(order?.debugDescription ?? "(null)"), loadFromRemote: \(scheduleRemoteLoader)")
+        session.client.logs.general.debug(category: "MarketDashboard", message: "\(debugReason): Reload \(category.rawValue), subCategory: \(subCategoryIndex), order: \(order?.debugDescription ?? "(null)"), loadFromRemote: \(scheduleRemoteLoader)")
         if let pendingHeaderScroll,
            pendingHeaderScroll.category != category || pendingHeaderScroll.subCategoryIndex != subCategoryIndex
         {
             self.pendingHeaderScroll = nil
         }
-        queue.cancelAllOperations()
+        bannerLoadTask?.cancel()
+        reloadTask?.cancel()
         if scheduleRemoteLoader {
             marketLoader?.pause()
             marketLoader = nil
             perpsMarketLoader?.stop()
             perpsMarketLoader = nil
         }
-        let op: ReloadDataOperation
-        switch category {
-        case .watchlist:
-            op = ReloadWatchlistOperation(
-                subCategoryIndex: subCategoryIndex,
-                order: order,
-                scheduleRemoteLoader: scheduleRemoteLoader,
-                viewController: self,
-            )
-        case .crypto:
-            op = ReloadCryptoMarketsOperation(
-                subCategoryIndex: subCategoryIndex,
-                order: order?.cryptoOrdering,
-                scheduleRemoteLoader: scheduleRemoteLoader,
-                viewController: self,
-            )
-        case .perps:
-            op = ReloadPerpsMarketsOperation(
-                subCategoryIndex: subCategoryIndex,
-                order: order?.perpsOrdering,
-                scheduleRemoteLoader: scheduleRemoteLoader,
-                viewController: self,
-            )
-        case .stock:
-            op = ReloadStockMarketsOperation(
-                subCategoryIndex: subCategoryIndex,
-                order: order,
-                scheduleRemoteLoader: scheduleRemoteLoader,
-                viewController: self,
-            )
-        case .indicator:
-            self.userInitiatedOperation = nil
+        if category == .indicator {
+            self.isUserInitiatedReload = false
             self.category = .indicator
             self.subCategoryIndex = 0
             var snapshot = DataSourceSnapshot()
             if marketIndicator == nil {
                 snapshot.appendSections([.busyIndicator])
                 snapshot.appendItems([.busyIndicator], toSection: .busyIndicator)
-                DispatchQueue.global().async { [weak self] in
-                    let market = PropertiesDAO.shared.jsonObject(forKey: .globalMarket, type: GlobalMarket.self)
-                    guard let market else {
+                Task { [weak self, session] in
+                    guard let market = try? await session.client.globalMarket() else {
                         return
                     }
-                    DispatchQueue.main.async {
-                        self?.reloadGlobalMarket(market)
-                        ConcurrentJobQueue.shared.addJob(job: ReloadGlobalMarketJob())
-                    }
+                    self?.reloadGlobalMarket(market)
+                    session.managedTasks.submit(ReloadGlobalMarketTask())
                 }
             } else {
                 snapshot.appendSections([.marketIndicator])
                 snapshot.appendItems([.marketIndicator], toSection: .marketIndicator)
-                ConcurrentJobQueue.shared.addJob(job: ReloadGlobalMarketJob())
+                session.managedTasks.submit(ReloadGlobalMarketTask())
             }
             applySnapshotWithBanners(snapshot, cachedBanners: [], completion: nil)
             return
         }
-        if isUserInitiated {
-            self.userInitiatedOperation = op
+        self.isUserInitiatedReload = isUserInitiated
+        let startReload: @MainActor ([AdvertisementBanner]) -> Void = { [weak self] cachedBanners in
+            guard let self else {
+                return
+            }
+            self.reloadTask = Task { [weak self] in
+                guard let self else {
+                    return
+                }
+                let changePeriod = self.session.client.userDefaults.user.cryptoMarketChangePeriod
+                switch category {
+                case .watchlist:
+                    switch WatchlistSubCategory.allCases[subCategoryIndex] {
+                    case .crypto:
+                        let resolvedOrder = order?.cryptoOrdering ?? .derived(subCategory: .watchlist, changePeriod: changePeriod)
+                        await self.reloadCryptoWatchlist(
+                            order: resolvedOrder,
+                            displayCategory: .watchlist,
+                            displaySubCategoryIndex: subCategoryIndex,
+                            scheduleRemoteLoader: scheduleRemoteLoader,
+                            cachedBanners: cachedBanners,
+                        )
+                    case .perps:
+                        let resolvedOrder = order?.perpsOrdering ?? .derived(subCategory: .watchlist)
+                        await self.reloadPerpsWatchlist(
+                            order: resolvedOrder,
+                            displayCategory: .watchlist,
+                            displaySubCategoryIndex: subCategoryIndex,
+                            scheduleRemoteLoader: scheduleRemoteLoader,
+                            cachedBanners: cachedBanners,
+                        )
+                    }
+                case .crypto:
+                    let subCategory = CryptoSubCategory.allCases[subCategoryIndex]
+                    let resolvedOrder = order?.cryptoOrdering ?? .derived(subCategory: subCategory, changePeriod: changePeriod)
+                    await self.reloadCryptoMarkets(
+                        subCategoryIndex: subCategoryIndex,
+                        subCategory: subCategory,
+                        order: resolvedOrder,
+                        scheduleRemoteLoader: scheduleRemoteLoader,
+                        cachedBanners: cachedBanners,
+                    )
+                case .perps:
+                    let subCategory = PerpsSubCategory.allCases[subCategoryIndex]
+                    let resolvedOrder = order?.perpsOrdering ?? .derived(subCategory: subCategory)
+                    await self.reloadPerpsMarkets(
+                        subCategoryIndex: subCategoryIndex,
+                        subCategory: subCategory,
+                        order: resolvedOrder,
+                        scheduleRemoteLoader: scheduleRemoteLoader,
+                        cachedBanners: cachedBanners,
+                    )
+                case .stock:
+                    await self.reloadStockMarkets(
+                        subCategoryIndex: subCategoryIndex,
+                        order: order,
+                        scheduleRemoteLoader: scheduleRemoteLoader,
+                        cachedBanners: cachedBanners,
+                    )
+                case .indicator:
+                    break
+                }
+                if !Task.isCancelled {
+                    // Failed reloads must not block the following database updates
+                    self.isUserInitiatedReload = false
+                }
+            }
         }
-        queue.addOperation(op)
+        guard let placement = category.bannerPlacement else {
+            startReload([])
+            return
+        }
+        bannerLoadTask = Task { [weak self, client = session.client] in
+            let banners = try? await AppBanner.loadFromCache(
+                client: client,
+                placement: placement,
+                chainIDs: nil,
+            )
+            guard !Task.isCancelled, self != nil else {
+                return
+            }
+            startReload(banners?.map(AdvertisementBanner.remote) ?? [])
+        }
     }
     
     private func reloadGlobalMarket(_ market: GlobalMarket) {
-        let indicator = MarketIndicator(market: market)
+        let indicator = MarketIndicator(market: market, currency: session.client.fiatCurrency)
         self.marketIndicator = indicator
         guard category == .indicator else {
             return
@@ -825,34 +891,29 @@ final class MarketDashboardViewController: UIViewController {
 extension MarketDashboardViewController {
     
     @objc private func searchCoins(_ sender: Any) {
-        let search = SearchMarketViewController()
+        let search = SearchMarketViewController(session: session)
         navigationController?.pushViewController(search, animated: true)
     }
     
     @objc private func scanQRCode(_ sender: Any) {
-        UIApplication.shared.homeNavigationController?.pushQRCodeScannerViewController()
+        (navigationController as? HomeNavigationController)?.pushQRCodeScannerViewController()
     }
     
     @objc private func openSettings(_ sender: Any) {
-        let settings = SettingsViewController()
+        let settings = SettingsViewController(session: session)
         navigationController?.pushViewController(settings, animated: true)
     }
     
     @objc private func updateMarketIndicator(_ notification: Notification) {
-        guard
-            let change = notification.userInfo?[PropertiesDAO.Key.globalMarket],
-            let change = change as? PropertiesDAO.Change,
-            case let .saved(market) = change,
-            let market = market as? GlobalMarket
-        else {
+        guard let market = notification.object as? GlobalMarket else {
             return
         }
         reloadGlobalMarket(market)
     }
     
     @objc private func reloadDataOnDatabaseUpdate(_ notification: Notification) {
-        guard userInitiatedOperation == nil else {
-            Logger.general.debug(category: "MarketDashboard", message: "Skip reloading for user op")
+        guard !isUserInitiatedReload else {
+            session.client.logs.general.debug(category: "MarketDashboard", message: "Skip reloading for user op")
             return
         }
         let cryptoDataSource = notification.userInfo?[MarketDAO.UserInfoKey.dataSource]
@@ -903,7 +964,7 @@ extension MarketDashboardViewController {
                 reloadDataOnViewAppear = true
             }
         } else {
-            Logger.general.debug(category: "MarketDashboard", message: "Skip reloading")
+            session.client.logs.general.debug(category: "MarketDashboard", message: "Skip reloading")
         }
     }
     
@@ -932,12 +993,12 @@ extension MarketDashboardViewController {
                     forElementKind: UICollectionView.elementKindSectionHeader,
                     at: IndexPath(item: 0, section: section)
                 ) as? MarketOrderingHeaderView {
-                    headerView.changePeriod = AppGroupUserDefaults.User.cryptoMarketChangePeriod
+                    headerView.changePeriod = self.session.client.userDefaults.user.cryptoMarketChangePeriod
                 }
             }
         case .change:
             let order = Market.Ordering(
-                field: .change(AppGroupUserDefaults.User.cryptoMarketChangePeriod),
+                field: .change(session.client.userDefaults.user.cryptoMarketChangePeriod),
                 direction: order.direction
             )
             reloadData(
@@ -966,10 +1027,10 @@ extension MarketDashboardViewController: UICollectionViewDelegate {
             bannerController.handleSelection(of: banner)
         case let .market(id, _):
             if let market = markets[id] {
-                let controller = MarketViewController(market: market)
+                let controller = MarketViewController(session: session, market: market)
                 controller.pushingViewController = self
                 navigationController?.pushViewController(controller, animated: true)
-                reporter.report(
+                EventReporting.report(
                     event: .marketDetail,
                     tags: ["type": "spot", "source": "markets_list"]
                 )
@@ -978,10 +1039,11 @@ extension MarketDashboardViewController: UICollectionViewDelegate {
             if let market = perpsMarkets[id] {
                 let viewModel = PerpetualMarketViewModel(market: market)
                 let market = PerpetualMarketViewController(
+                    session: session,
                     wallet: .privacy,
                     viewModel: viewModel,
                 )
-                reporter.report(
+                EventReporting.report(
                     event: .marketDetail,
                     tags: ["type": "perps", "source": "markets_list"]
                 )
@@ -1018,13 +1080,15 @@ extension MarketDashboardViewController: MarketHeaderView.Delegate {
             isUserInitiated: true,
             debugReason: "SubCategorySwitch",
         )
-        AppGroupUserDefaults.User.marketSubCategoryIndices[category.rawValue] = index
+        session.client.userDefaults.user.modify(.marketSubCategoryIndices) { indices in
+            indices[category.rawValue] = index
+        }
         
         var reportingTags = ["level": "secondary"]
         if let tab = reportingSecondaryTabName(index: index) {
             reportingTags["tab"] = tab
         }
-        reporter.report(event: .marketsTabSwitch, tags: reportingTags)
+        EventReporting.report(event: .marketsTabSwitch, tags: reportingTags)
     }
     
 }
@@ -1044,36 +1108,42 @@ extension MarketDashboardViewController: MarketOrderingHeaderView.Delegate {
             switch WatchlistSubCategory.allCases[subCategoryIndex] {
             case .crypto:
                 settings = MarketDisplaySettingsViewController(
+                    client: session.client,
                     rows: [.quoteColor, .priceChange],
-                    reportingTags: tags
+                    reportingTags: tags,
                 )
             case .perps:
                 settings = MarketDisplaySettingsViewController(
+                    client: session.client,
                     rows: [.quoteColor],
-                    reportingTags: tags
+                    reportingTags: tags,
                 )
             }
         case .crypto:
             settings = MarketDisplaySettingsViewController(
+                client: session.client,
                 rows: [.quoteColor, .priceChange],
-                reportingTags: tags
+                reportingTags: tags,
             )
         case .perps:
             settings = MarketDisplaySettingsViewController(
+                client: session.client,
                 rows: [.quoteColor],
-                reportingTags: tags
+                reportingTags: tags,
             )
         case .stock:
             switch StockSubCategory.allCases[subCategoryIndex] {
             case .crypto:
                 settings = MarketDisplaySettingsViewController(
+                    client: session.client,
                     rows: [.quoteColor, .priceChange],
-                    reportingTags: tags
+                    reportingTags: tags,
                 )
             case .perps:
                 settings = MarketDisplaySettingsViewController(
+                    client: session.client,
                     rows: [.quoteColor],
-                    reportingTags: tags
+                    reportingTags: tags,
                 )
             }
         case .indicator:
@@ -1143,7 +1213,7 @@ extension MarketDashboardViewController: MarketOrderingHeaderView.Delegate {
                 "descending"
             }
         }
-        reporter.report(event: .marketsListSort, tags: tags)
+        EventReporting.report(event: .marketsListSort, tags: tags)
     }
     
 }
@@ -1164,41 +1234,41 @@ extension MarketDashboardViewController: FavorableMarketCell.Delegate {
         collectionView.isUserInteractionEnabled = false
         if market.isFavorite {
             cell.favoriteButton.setFavorite(false, animated: true)
-            RouteAPI.unfavoriteMarket(coinID: market.coinID) { [weak self] result in
-                self?.collectionView.isUserInteractionEnabled = true
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        MarketDAO.shared.unfavorite(coinIDs: [market.coinID])
-                    }
+            Task { [weak self, session] in
+                defer {
+                    self?.collectionView.isUserInteractionEnabled = true
+                }
+                do {
+                    try await session.route.markets.unfavorite(coinID: market.coinID)
+                    try await session.client.unfavoriteMarkets(coinIDs: [market.coinID])
                     market.isFavorite = false
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.watchlist_remove_desc(market.symbol))
-                case .failure(let error):
+                } catch {
                     cell.favoriteButton.setFavorite(true, animated: false)
                     showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistRemove,
                 tags: ["type": "spot", "source": "markets"]
             )
         } else {
             cell.favoriteButton.setFavorite(true, animated: true)
-            RouteAPI.favoriteMarket(coinID: market.coinID) { [weak self] result in
-                self?.collectionView.isUserInteractionEnabled = true
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        MarketDAO.shared.favorite(coinIDs: [market.coinID])
-                    }
+            Task { [weak self, session] in
+                defer {
+                    self?.collectionView.isUserInteractionEnabled = true
+                }
+                do {
+                    try await session.route.markets.favorite(coinID: market.coinID)
+                    try await session.client.favoriteMarkets(coinIDs: [market.coinID])
                     market.isFavorite = true
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.watchlist_add_desc(market.symbol))
-                case .failure(let error):
+                } catch {
                     cell.favoriteButton.setFavorite(false, animated: false)
                     showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistAdd,
                 tags: ["type": "spot", "source": "markets"]
             )
@@ -1223,41 +1293,41 @@ extension MarketDashboardViewController: FavorablePerpsMarketCell.Delegate {
         collectionView.isUserInteractionEnabled = false
         if market.isFavorite {
             cell.favoriteButton.setFavorite(false, animated: true)
-            RouteAPI.unfavoritePerpsMarket(marketID: market.marketID) { [weak self] result in
-                self?.collectionView.isUserInteractionEnabled = true
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        PerpsMarketDAO.shared.unfavorite(marketIDs: [market.marketID])
-                    }
+            Task { [weak self, session] in
+                defer {
+                    self?.collectionView.isUserInteractionEnabled = true
+                }
+                do {
+                    try await session.route.perps.unfavoriteMarket(marketID: market.marketID)
+                    try await session.perpsStore.markets.unfavorite(marketIDs: [market.marketID])
                     market.isFavorite = false
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.watchlist_remove_desc(market.displaySymbol))
-                case .failure(let error):
+                } catch {
                     cell.favoriteButton.setFavorite(true, animated: false)
                     showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistRemove,
                 tags: ["type": "perps", "source": "markets"]
             )
         } else {
             cell.favoriteButton.setFavorite(true, animated: true)
-            RouteAPI.favoritePerpsMarket(marketID: market.marketID) { [weak self] result in
-                self?.collectionView.isUserInteractionEnabled = true
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        PerpsMarketDAO.shared.favorite(marketIDs: [market.marketID])
-                    }
+            Task { [weak self, session] in
+                defer {
+                    self?.collectionView.isUserInteractionEnabled = true
+                }
+                do {
+                    try await session.route.perps.favoriteMarket(marketID: market.marketID)
+                    try await session.perpsStore.markets.favorite(marketIDs: [market.marketID])
                     market.isFavorite = true
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.watchlist_add_desc(market.displaySymbol))
-                case .failure(let error):
+                } catch {
                     cell.favoriteButton.setFavorite(false, animated: false)
                     showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistAdd,
                 tags: ["type": "perps", "source": "markets"]
             )
@@ -1292,54 +1362,40 @@ extension MarketDashboardViewController: WatchlistRecommendationFooterView.Deleg
         if !marketCoinIDs.isEmpty {
             collectionView.isUserInteractionEnabled = false
             footerView.actionButton.isBusy = true
-            RouteAPI.favoriteMarkets(coinIDs: marketCoinIDs) { [weak self] result in
-                footerView.actionButton.isBusy = false
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        MarketDAO.shared.favorite(coinIDs: marketCoinIDs) {
-                            guard let self else {
-                                return
-                            }
-                            self.collectionView.isUserInteractionEnabled = true
-                            self.reloadDataWithCurrentSettings(isUserInitiated: true, debugReason: "ApplyRcmd")
-                        }
-                    }
-                case .failure(let error):
-                    if let self {
-                        self.collectionView.isUserInteractionEnabled = true
-                        showAutoHiddenHud(style: .error, text: error.localizedDescription)
-                    }
+            Task { [weak self, session] in
+                defer {
+                    footerView.actionButton.isBusy = false
+                    self?.collectionView.isUserInteractionEnabled = true
+                }
+                do {
+                    try await session.route.markets.favorite(coinIDs: marketCoinIDs)
+                    try await session.client.favoriteMarkets(coinIDs: marketCoinIDs)
+                    self?.reloadDataWithCurrentSettings(isUserInitiated: true, debugReason: "ApplyRcmd")
+                } catch {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistAdd,
                 tags: ["type": "spot", "source": "markets"]
             )
         } else if !perpsMarketIDs.isEmpty {
             collectionView.isUserInteractionEnabled = false
             footerView.actionButton.isBusy = true
-            RouteAPI.favoritePerpsMarkets(marketIDs: perpsMarketIDs) { [weak self] result in
-                footerView.actionButton.isBusy = false
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        PerpsMarketDAO.shared.favorite(marketIDs: perpsMarketIDs) {
-                            guard let self else {
-                                return
-                            }
-                            self.collectionView.isUserInteractionEnabled = true
-                            self.reloadDataWithCurrentSettings(isUserInitiated: true, debugReason: "ApplyRcmd")
-                        }
-                    }
-                case .failure(let error):
-                    if let self {
-                        self.collectionView.isUserInteractionEnabled = true
-                        showAutoHiddenHud(style: .error, text: error.localizedDescription)
-                    }
+            Task { [weak self, session] in
+                defer {
+                    footerView.actionButton.isBusy = false
+                    self?.collectionView.isUserInteractionEnabled = true
+                }
+                do {
+                    try await session.route.perps.favoriteMarkets(marketIDs: perpsMarketIDs)
+                    try await session.perpsStore.markets.favorite(marketIDs: perpsMarketIDs)
+                    self?.reloadDataWithCurrentSettings(isUserInitiated: true, debugReason: "ApplyRcmd")
+                } catch {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistAdd,
                 tags: ["type": "perps", "source": "markets"]
             )
@@ -1392,8 +1448,8 @@ extension MarketDashboardViewController {
         case stock
         case indicator
         
-        var defaultSubCategoryIndex: Int {
-            let index = AppGroupUserDefaults.User.marketSubCategoryIndices[rawValue]
+        func defaultSubCategoryIndex(userDefaults: UserDefaultsService) -> Int {
+            let index = userDefaults.user[.marketSubCategoryIndices][rawValue]
             return switch self {
             case .watchlist:
                 if let index, index < WatchlistSubCategory.allCases.count {
@@ -1575,10 +1631,15 @@ extension MarketDashboardViewController {
         }
         
         private let collectionView: UICollectionView
+        private let userDefaults: UserDefaultsService
         private let categories: [Category] = Category.allCases
         
-        init(collectionView: UICollectionView) {
+        init(
+            collectionView: UICollectionView,
+            userDefaults: UserDefaultsService,
+        ) {
             self.collectionView = collectionView
+            self.userDefaults = userDefaults
             super.init()
         }
         
@@ -1621,14 +1682,14 @@ extension MarketDashboardViewController {
             let category = categories[indexPath.item]
             dashboard?.reloadData(
                 category: category,
-                subCategoryIndex: category.defaultSubCategoryIndex,
+                subCategoryIndex: category.defaultSubCategoryIndex(userDefaults: userDefaults),
                 order: nil,
                 scheduleRemoteLoader: true,
                 isUserInitiated: true,
                 debugReason: "CategorySwitch",
             )
-            AppGroupUserDefaults.User.marketCategory = category.rawValue
-            reporter.report(
+            userDefaults.user[.marketCategory] = category.rawValue
+            EventReporting.report(
                 event: .marketsTabSwitch,
                 tags: ["level": "primary", "tab": category.reportingName]
             )
@@ -1636,39 +1697,20 @@ extension MarketDashboardViewController {
         
     }
     
-    private class ReloadDataOperation: Operation, @unchecked Sendable {
-        
-        weak var viewController: MarketDashboardViewController?
-        
-        init(
-            viewController: MarketDashboardViewController,
-        ) {
-            self.viewController = viewController
-            super.init()
-        }
-        
-        func loadCachedBanners(for category: Category) -> [AdvertisementBanner] {
-            if let placement = category.bannerPlacement  {
-                AppBanner
-                    .loadFromCache(placement: placement, chainIDs: nil)
-                    .map(AdvertisementBanner.remote)
-            } else {
-                []
-            }
-        }
-        
-        func reloadCryptoWatchlist(
-            order: Market.Ordering,
-            displayCategory: Category,
-            displaySubCategoryIndex: Int,
-            scheduleRemoteLoader: Bool,
-        ) {
+    private func reloadCryptoWatchlist(
+        order: Market.Ordering,
+        displayCategory: Category,
+        displaySubCategoryIndex: Int,
+        scheduleRemoteLoader: Bool,
+        cachedBanners: [AdvertisementBanner],
+    ) async {
+        do {
             var snapshot = DataSourceSnapshot()
-            let markets = MarketDAO.shared.markets(category: .watchlist, order: order)
+            let markets = try await session.client.markets(category: .watchlist, order: order, limit: nil)
             let showsRecommendations = markets.isEmpty
             let marketViewModels: [String: FavorableMarket]
             if showsRecommendations {
-                let recommendations = MarketDAO.shared.watchlistRecommendations()
+                let recommendations = try await session.client.watchlistMarketRecommendations()
                 if recommendations.isEmpty {
                     snapshot.appendSections([.busyIndicator])
                     snapshot.appendItems([.busyIndicator])
@@ -1690,58 +1732,63 @@ extension MarketDashboardViewController {
                     result[market.coinID] = market
                 }
             }
-            let cachedBanners = loadCachedBanners(for: displayCategory)
-            DispatchQueue.main.sync { [weak self] in
-                guard let self, !self.isCancelled, let viewController else {
-                    return
+            guard !Task.isCancelled else {
+                return
+            }
+            isUserInitiatedReload = false
+            category = displayCategory
+            subCategoryIndex = displaySubCategoryIndex
+            self.order = .crypto(order)
+            self.markets = marketViewModels
+            if showsRecommendations {
+                collectionView.allowsMultipleSelection = true
+                applySnapshotWithBanners(snapshot, cachedBanners: cachedBanners) { [weak self] in
+                    self?.selectAllRecommendationItems(snapshot: snapshot)
                 }
-                if viewController.userInitiatedOperation == self {
-                    viewController.userInitiatedOperation = nil
-                }
-                viewController.category = displayCategory
-                viewController.subCategoryIndex = displaySubCategoryIndex
-                viewController.order = .crypto(order)
-                viewController.markets = marketViewModels
+            } else {
+                collectionView.allowsMultipleSelection = false
+                applySnapshotWithBanners(
+                    snapshot,
+                    cachedBanners: cachedBanners,
+                    completion: nil,
+                )
+            }
+            if scheduleRemoteLoader {
+                let requester = MarketPeriodicRequester(session: session, category: .favorite)
+                marketLoader = requester
+                requester.delegate = self
+                requester.start()
+                
                 if showsRecommendations {
-                    viewController.collectionView.allowsMultipleSelection = true
-                    viewController.applySnapshotWithBanners(snapshot, cachedBanners: cachedBanners) {
-                        viewController.selectAllRecommendationItems(snapshot: snapshot)
-                    }
-                } else {
-                    viewController.collectionView.allowsMultipleSelection = false
-                    viewController.applySnapshotWithBanners(
-                        snapshot,
-                        cachedBanners: cachedBanners,
-                        completion: nil,
-                    )
-                }
-                if scheduleRemoteLoader {
-                    let requester = MarketPeriodicRequester(category: .favorite)
-                    viewController.marketLoader = requester
-                    requester.delegate = viewController
-                    requester.start()
-                    
-                    if showsRecommendations {
-                        ConcurrentJobQueue.shared.addJob(
-                            job: ReloadWatchlistRecommendationJob(category: .crypto)
-                        )
-                    }
+                    session.managedTasks.submit(ReloadWatchlistRecommendationTask(category: .crypto))
                 }
             }
+        } catch {
+            guard !MixinClientError.isLifecycleInterruption(error) else {
+                return
+            }
+            session.client.logs.reportWalletError(error, category: "MarketDashboard")
         }
-        
-        func reloadPerpsWatchlist(
-            order: PerpetualMarket.Ordering,
-            displayCategory: Category,
-            displaySubCategoryIndex: Int,
-            scheduleRemoteLoader: Bool,
-        ) {
+    }
+    
+    private func reloadPerpsWatchlist(
+        order: PerpetualMarket.Ordering,
+        displayCategory: Category,
+        displaySubCategoryIndex: Int,
+        scheduleRemoteLoader: Bool,
+        cachedBanners: [AdvertisementBanner],
+    ) async {
+        do {
             var snapshot = DataSourceSnapshot()
-            let markets = PerpsMarketDAO.shared.availableMarkets(category: .watchlist, ordering: order)
+            let markets = try await session.perpsStore.markets.availableMarkets(
+                category: .watchlist,
+                ordering: order,
+                limit: nil,
+            )
             let showsRecommendations = markets.isEmpty
             let marketViewModels: [String: FavorablePerpetualMarket]
             if showsRecommendations {
-                let recommendations = PerpsMarketDAO.shared.watchlistRecommendations()
+                let recommendations = try await session.perpsStore.markets.watchlistRecommendations()
                 if recommendations.isEmpty {
                     snapshot.appendSections([.busyIndicator])
                     snapshot.appendItems([.busyIndicator])
@@ -1763,124 +1810,72 @@ extension MarketDashboardViewController {
                     result[market.marketID] = market
                 }
             }
-            let cachedBanners = loadCachedBanners(for: displayCategory)
-            DispatchQueue.main.sync { [weak self] in
-                guard let self, !self.isCancelled, let viewController else {
-                    return
+            guard !Task.isCancelled else {
+                return
+            }
+            isUserInitiatedReload = false
+            category = displayCategory
+            subCategoryIndex = displaySubCategoryIndex
+            self.order = .perps(order)
+            perpsMarkets = marketViewModels
+            if showsRecommendations {
+                collectionView.allowsMultipleSelection = true
+                applySnapshotWithBanners(snapshot, cachedBanners: cachedBanners) { [weak self] in
+                    self?.selectAllRecommendationItems(snapshot: snapshot)
                 }
-                if viewController.userInitiatedOperation == self {
-                    viewController.userInitiatedOperation = nil
-                }
-                viewController.category = displayCategory
-                viewController.subCategoryIndex = displaySubCategoryIndex
-                viewController.order = .perps(order)
-                viewController.perpsMarkets = marketViewModels
+            } else {
+                collectionView.allowsMultipleSelection = false
+                applySnapshotWithBanners(
+                    snapshot,
+                    cachedBanners: cachedBanners,
+                    completion: nil,
+                )
+            }
+            if scheduleRemoteLoader {
+                let requester = PerpetualMarketLoader(
+                    session: session,
+                    request: .multiple(.favorite),
+                    timeInterval: 30,
+                )
+                perpsMarketLoader = requester
+                requester.delegate = self
+                requester.start()
+                
                 if showsRecommendations {
-                    viewController.collectionView.allowsMultipleSelection = true
-                    viewController.applySnapshotWithBanners(snapshot, cachedBanners: cachedBanners) {
-                        viewController.selectAllRecommendationItems(snapshot: snapshot)
-                    }
-                } else {
-                    viewController.collectionView.allowsMultipleSelection = false
-                    viewController.applySnapshotWithBanners(
-                        snapshot,
-                        cachedBanners: cachedBanners,
-                        completion: nil,
-                    )
-                }
-                if scheduleRemoteLoader {
-                    let requester = PerpetualMarketLoader(
-                        request: .multiple(.favorite),
-                        timeInterval: 30
-                    )
-                    viewController.perpsMarketLoader = requester
-                    requester.delegate = viewController
-                    requester.start()
-                    
-                    if showsRecommendations {
-                        ConcurrentJobQueue.shared.addJob(
-                            job: ReloadWatchlistRecommendationJob(category: .perps)
-                        )
-                    }
+                    session.managedTasks.submit(ReloadWatchlistRecommendationTask(category: .perps))
                 }
             }
-        }
-        
-    }
-    
-    private class ReloadWatchlistOperation: ReloadDataOperation, @unchecked Sendable {
-        
-        private let subCategoryIndex: Int
-        private let order: MarketDashboardOrder?
-        private let scheduleRemoteLoader: Bool
-        
-        init(
-            subCategoryIndex: Int,
-            order: MarketDashboardOrder?,
-            scheduleRemoteLoader: Bool,
-            viewController: MarketDashboardViewController,
-        ) {
-            self.subCategoryIndex = subCategoryIndex
-            self.order = order
-            self.scheduleRemoteLoader = scheduleRemoteLoader
-            super.init(viewController: viewController)
-        }
-        
-        override func main() {
-            switch WatchlistSubCategory.allCases[subCategoryIndex] {
-            case .crypto:
-                let order = order?.cryptoOrdering ?? .derived(subCategory: .watchlist)
-                reloadCryptoWatchlist(
-                    order: order,
-                    displayCategory: .watchlist,
-                    displaySubCategoryIndex: subCategoryIndex,
-                    scheduleRemoteLoader: scheduleRemoteLoader,
-                )
-            case .perps:
-                let order = order?.perpsOrdering ?? .derived(subCategory: .watchlist)
-                reloadPerpsWatchlist(
-                    order: order,
-                    displayCategory: .watchlist,
-                    displaySubCategoryIndex: subCategoryIndex,
-                    scheduleRemoteLoader: scheduleRemoteLoader,
-                )
+        } catch {
+            guard !MixinClientError.isLifecycleInterruption(error) else {
+                return
             }
+            session.client.logs.reportWalletError(error, category: "MarketDashboard")
         }
-        
     }
     
-    private final class ReloadCryptoMarketsOperation: ReloadDataOperation, @unchecked Sendable {
-        
-        private let subCategoryIndex: Int
-        private let subCategory: CryptoSubCategory
-        private let order: Market.Ordering
-        private let scheduleRemoteLoader: Bool
-        
-        init(
-            subCategoryIndex: Int,
-            order: Market.Ordering?,
-            scheduleRemoteLoader: Bool,
-            viewController: MarketDashboardViewController,
-        ) {
-            let subCategory = CryptoSubCategory.allCases[subCategoryIndex]
-            self.subCategoryIndex = subCategoryIndex
-            self.subCategory = subCategory
-            self.order = order ?? .derived(subCategory: subCategory)
-            self.scheduleRemoteLoader = scheduleRemoteLoader
-            super.init(viewController: viewController)
-        }
-        
-        override func main() {
-            switch subCategory {
-            case .watchlist:
-                reloadCryptoWatchlist(
+    private func reloadCryptoMarkets(
+        subCategoryIndex: Int,
+        subCategory: CryptoSubCategory,
+        order: Market.Ordering,
+        scheduleRemoteLoader: Bool,
+        cachedBanners: [AdvertisementBanner],
+    ) async {
+        switch subCategory {
+        case .watchlist:
+            await reloadCryptoWatchlist(
+                order: order,
+                displayCategory: .crypto,
+                displaySubCategoryIndex: subCategoryIndex,
+                scheduleRemoteLoader: scheduleRemoteLoader,
+                cachedBanners: cachedBanners,
+            )
+        case .trending, .stock, .topGainer, .topLoser, .all:
+            do {
+                let markets = try await session.client.markets(
+                    category: subCategory.queryCategory,
                     order: order,
-                    displayCategory: .crypto,
-                    displaySubCategoryIndex: subCategoryIndex,
-                    scheduleRemoteLoader: scheduleRemoteLoader,
+                    limit: nil,
                 )
-            case .trending, .stock, .topGainer, .topLoser, .all:
-                let markets = MarketDAO.shared.markets(category: subCategory.queryCategory, order: order)
                 let info: CryptoMarketDisplayInfo = switch subCategory {
                 case .watchlist, .trending, .stock, .topGainer, .topLoser:
                         .volume
@@ -1901,84 +1896,70 @@ extension MarketDashboardViewController {
                     snapshot.appendSections([.market])
                     snapshot.appendItems(items, toSection: .market)
                 }
-                let cachedBanners = loadCachedBanners(for: .crypto)
-                DispatchQueue.main.sync { [weak self] in
-                    guard let self, !self.isCancelled, let viewController else {
-                        return
-                    }
-                    if viewController.userInitiatedOperation == self {
-                        viewController.userInitiatedOperation = nil
-                    }
-                    viewController.category = .crypto
-                    viewController.subCategoryIndex = subCategoryIndex
-                    viewController.order = .crypto(order)
-                    viewController.markets = viewModels
-                    viewController.collectionView.allowsMultipleSelection = false
-                    viewController.applySnapshotWithBanners(
-                        snapshot,
-                        cachedBanners: cachedBanners,
-                        completion: nil,
-                    )
-                    if scheduleRemoteLoader {
-                        let requester = MarketPeriodicRequester(category: subCategory.requestCategory)
-                        viewController.marketLoader = requester
-                        requester.start()
-                    }
+                guard !Task.isCancelled else {
+                    return
                 }
+                isUserInitiatedReload = false
+                category = .crypto
+                self.subCategoryIndex = subCategoryIndex
+                self.order = .crypto(order)
+                self.markets = viewModels
+                collectionView.allowsMultipleSelection = false
+                applySnapshotWithBanners(
+                    snapshot,
+                    cachedBanners: cachedBanners,
+                    completion: nil,
+                )
+                if scheduleRemoteLoader {
+                    let requester = MarketPeriodicRequester(session: session, category: subCategory.requestCategory)
+                    marketLoader = requester
+                    requester.start()
+                }
+            } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
+                }
+                session.client.logs.reportWalletError(error, category: "MarketDashboard")
             }
         }
-        
     }
     
-    private final class ReloadPerpsMarketsOperation: ReloadDataOperation, @unchecked Sendable {
-        
-        private let subCategoryIndex: Int
-        private let subCategory: PerpsSubCategory
-        private let order: PerpetualMarket.Ordering
-        private let scheduleRemoteLoader: Bool
-        
-        init(
-            subCategoryIndex: Int,
-            order: PerpetualMarket.Ordering?,
-            scheduleRemoteLoader: Bool,
-            viewController: MarketDashboardViewController,
-        ) {
-            let subCategory = PerpsSubCategory.allCases[subCategoryIndex]
-            self.subCategoryIndex = subCategoryIndex
-            self.subCategory = subCategory
-            self.order = order ?? .derived(subCategory: subCategory)
-            self.scheduleRemoteLoader = scheduleRemoteLoader
-            super.init(viewController: viewController)
+    private func reloadPerpsMarkets(
+        subCategoryIndex: Int,
+        subCategory: PerpsSubCategory,
+        order: PerpetualMarket.Ordering,
+        scheduleRemoteLoader: Bool,
+        cachedBanners: [AdvertisementBanner],
+    ) async {
+        let queryCategory: PerpetualMarket.QueryCategory
+        switch subCategory {
+        case .watchlist:
+            await reloadPerpsWatchlist(
+                order: order,
+                displayCategory: .perps,
+                displaySubCategoryIndex: subCategoryIndex,
+                scheduleRemoteLoader: scheduleRemoteLoader,
+                cachedBanners: cachedBanners,
+            )
+            return
+        case .trending, .topGainers, .topLosers:
+            queryCategory = .all
+        case .stock:
+            queryCategory = .categorized(.stocks)
+        case .memes:
+            queryCategory = .categorized(.memes)
+        case .indices:
+            queryCategory = .categorized(.indices)
+        case .commodities:
+            queryCategory = .categorized(.commodities)
+        case .forex:
+            queryCategory = .categorized(.forex)
         }
-        
-        override func main() {
-            let queryCategory: PerpetualMarket.QueryCategory
-            switch subCategory {
-            case .watchlist:
-                reloadPerpsWatchlist(
-                    order: order,
-                    displayCategory: .perps,
-                    displaySubCategoryIndex: subCategoryIndex,
-                    scheduleRemoteLoader: scheduleRemoteLoader,
-                )
-                return
-            case .trending, .topGainers, .topLosers:
-                queryCategory = .all
-            case .stock:
-                queryCategory = .categorized(.stocks)
-            case .memes:
-                queryCategory = .categorized(.memes)
-            case .indices:
-                queryCategory = .categorized(.indices)
-            case .commodities:
-                queryCategory = .categorized(.commodities)
-            case .forex:
-                queryCategory = .categorized(.forex)
-            }
-            
-            let markets = PerpsMarketDAO.shared.availableMarkets(
+        do {
+            let markets = try await session.perpsStore.markets.availableMarkets(
                 category: queryCategory,
-                ordering: order
+                ordering: order,
+                limit: nil,
             )
             let items: [Item] = markets.map { market in
                     .perps(id: market.marketID)
@@ -1994,176 +1975,161 @@ extension MarketDashboardViewController {
                 snapshot.appendSections([.perps])
                 snapshot.appendItems(items, toSection: .perps)
             }
-            let cachedBanners = loadCachedBanners(for: .perps)
-            DispatchQueue.main.sync { [weak self] in
-                guard let self, !self.isCancelled, let viewController else {
-                    return
-                }
-                if viewController.userInitiatedOperation == self {
-                    viewController.userInitiatedOperation = nil
-                }
-                viewController.category = .perps
-                viewController.subCategoryIndex = subCategoryIndex
-                viewController.order = .perps(order)
-                viewController.perpsMarkets = viewModels
-                viewController.collectionView.allowsMultipleSelection = false
-                viewController.applySnapshotWithBanners(
-                    snapshot,
-                    cachedBanners: cachedBanners,
-                    completion: nil,
-                )
-                if scheduleRemoteLoader {
-                    let requester = PerpetualMarketLoader(
-                        request: .multiple(.all),
-                        timeInterval: 30
-                    )
-                    viewController.perpsMarketLoader = requester
-                    requester.start()
-                }
+            guard !Task.isCancelled else {
+                return
             }
+            isUserInitiatedReload = false
+            category = .perps
+            self.subCategoryIndex = subCategoryIndex
+            self.order = .perps(order)
+            perpsMarkets = viewModels
+            collectionView.allowsMultipleSelection = false
+            applySnapshotWithBanners(
+                snapshot,
+                cachedBanners: cachedBanners,
+                completion: nil,
+            )
+            if scheduleRemoteLoader {
+                let requester = PerpetualMarketLoader(
+                    session: session,
+                    request: .multiple(.all),
+                    timeInterval: 30,
+                )
+                perpsMarketLoader = requester
+                requester.start()
+            }
+        } catch {
+            guard !MixinClientError.isLifecycleInterruption(error) else {
+                return
+            }
+            session.client.logs.reportWalletError(error, category: "MarketDashboard")
         }
-        
     }
     
-    private final class ReloadStockMarketsOperation: ReloadDataOperation, @unchecked Sendable {
-        
-        private let subCategoryIndex: Int
-        private let order: MarketDashboardOrder?
-        private let scheduleRemoteLoader: Bool
-        
-        init(
-            subCategoryIndex: Int,
-            order: MarketDashboardOrder?,
-            scheduleRemoteLoader: Bool,
-            viewController: MarketDashboardViewController,
-        ) {
-            self.subCategoryIndex = subCategoryIndex
-            self.order = order
-            self.scheduleRemoteLoader = scheduleRemoteLoader
-            super.init(viewController: viewController)
-        }
-        
-        override func main() {
-            switch StockSubCategory.allCases[subCategoryIndex] {
-            case .crypto:
-                reloadStockSpotMarkets()
-            case .perps:
-                reloadStockPerpsMarkets()
-            }
-        }
-        
-        private func reloadStockSpotMarkets() {
+    private func reloadStockMarkets(
+        subCategoryIndex: Int,
+        order: MarketDashboardOrder?,
+        scheduleRemoteLoader: Bool,
+        cachedBanners: [AdvertisementBanner],
+    ) async {
+        switch StockSubCategory.allCases[subCategoryIndex] {
+        case .crypto:
             let order = order?.cryptoOrdering ?? .stocksDefault
-            let markets = MarketDAO.shared.markets(category: .stock, order: order)
-            let items: [Item] = markets.map { market in
-                    .market(id: market.coinID, info: .volume)
-            }
-            let viewModels = markets.reduce(into: [:]) { result, market in
-                result[market.coinID] = market
-            }
-            var snapshot = DataSourceSnapshot()
-            if items.isEmpty {
-                snapshot.appendSections([.busyIndicator])
-                snapshot.appendItems([.busyIndicator], toSection: .busyIndicator)
-            } else {
-                snapshot.appendSections([.market])
-                snapshot.appendItems(items, toSection: .market)
-            }
-            let cachedBanners = loadCachedBanners(for: .stock)
-            DispatchQueue.main.sync { [weak self] in
-                guard let self, !self.isCancelled, let viewController else {
+            do {
+                let markets = try await session.client.markets(category: .stock, order: order, limit: nil)
+                let items: [Item] = markets.map { market in
+                        .market(id: market.coinID, info: .volume)
+                }
+                let viewModels = markets.reduce(into: [:]) { result, market in
+                    result[market.coinID] = market
+                }
+                var snapshot = DataSourceSnapshot()
+                if items.isEmpty {
+                    snapshot.appendSections([.busyIndicator])
+                    snapshot.appendItems([.busyIndicator], toSection: .busyIndicator)
+                } else {
+                    snapshot.appendSections([.market])
+                    snapshot.appendItems(items, toSection: .market)
+                }
+                guard !Task.isCancelled else {
                     return
                 }
-                if viewController.userInitiatedOperation == self {
-                    viewController.userInitiatedOperation = nil
-                }
-                viewController.category = .stock
-                viewController.subCategoryIndex = subCategoryIndex
-                viewController.order = .crypto(order)
-                viewController.markets = viewModels
-                viewController.collectionView.allowsMultipleSelection = false
-                viewController.applySnapshotWithBanners(
+                isUserInitiatedReload = false
+                category = .stock
+                self.subCategoryIndex = subCategoryIndex
+                self.order = .crypto(order)
+                self.markets = viewModels
+                collectionView.allowsMultipleSelection = false
+                applySnapshotWithBanners(
                     snapshot,
                     cachedBanners: cachedBanners,
                     completion: nil,
                 )
                 if scheduleRemoteLoader {
-                    let requester = MarketPeriodicRequester(category: .stocks)
-                    viewController.marketLoader = requester
+                    let requester = MarketPeriodicRequester(session: session, category: .stocks)
+                    marketLoader = requester
                     requester.start()
                 }
-            }
-        }
-        
-        private func reloadStockPerpsMarkets() {
-            let order = order?.perpsOrdering ?? .stocksDefault
-            let markets = PerpsMarketDAO.shared.availableMarkets(
-                category: .categorized(.stocks),
-                ordering: order
-            )
-            let items: [Item] = markets.map { market in
-                    .perps(id: market.marketID)
-            }
-            let viewModels = markets.reduce(into: [:]) { result, market in
-                result[market.marketID] = market
-            }
-            var snapshot = DataSourceSnapshot()
-            if items.isEmpty {
-                snapshot.appendSections([.busyIndicator])
-                snapshot.appendItems([.busyIndicator], toSection: .busyIndicator)
-            } else {
-                snapshot.appendSections([.perps])
-                snapshot.appendItems(items, toSection: .perps)
-            }
-            let cachedBanners = loadCachedBanners(for: .stock)
-            DispatchQueue.main.sync { [weak self] in
-                guard let self, !self.isCancelled, let viewController else {
+            } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
                     return
                 }
-                if viewController.userInitiatedOperation == self {
-                    viewController.userInitiatedOperation = nil
+                session.client.logs.reportWalletError(error, category: "MarketDashboard")
+            }
+        case .perps:
+            let order = order?.perpsOrdering ?? .stocksDefault
+            do {
+                let markets = try await session.perpsStore.markets.availableMarkets(
+                    category: .categorized(.stocks),
+                    ordering: order,
+                    limit: nil,
+                )
+                let items: [Item] = markets.map { market in
+                        .perps(id: market.marketID)
                 }
-                viewController.category = .stock
-                viewController.subCategoryIndex = subCategoryIndex
-                viewController.order = .perps(order)
-                viewController.perpsMarkets = viewModels
-                viewController.collectionView.allowsMultipleSelection = false
-                viewController.applySnapshotWithBanners(
+                let viewModels = markets.reduce(into: [:]) { result, market in
+                    result[market.marketID] = market
+                }
+                var snapshot = DataSourceSnapshot()
+                if items.isEmpty {
+                    snapshot.appendSections([.busyIndicator])
+                    snapshot.appendItems([.busyIndicator], toSection: .busyIndicator)
+                } else {
+                    snapshot.appendSections([.perps])
+                    snapshot.appendItems(items, toSection: .perps)
+                }
+                guard !Task.isCancelled else {
+                    return
+                }
+                isUserInitiatedReload = false
+                category = .stock
+                self.subCategoryIndex = subCategoryIndex
+                self.order = .perps(order)
+                perpsMarkets = viewModels
+                collectionView.allowsMultipleSelection = false
+                applySnapshotWithBanners(
                     snapshot,
                     cachedBanners: cachedBanners,
                     completion: nil,
                 )
                 if scheduleRemoteLoader {
                     let requester = PerpetualMarketLoader(
+                        session: session,
                         request: .multiple(.all),
-                        timeInterval: 30
+                        timeInterval: 30,
                     )
-                    viewController.perpsMarketLoader = requester
+                    perpsMarketLoader = requester
                     requester.start()
                 }
+            } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
+                }
+                session.client.logs.reportWalletError(error, category: "MarketDashboard")
             }
         }
-        
     }
     
     private final class AllDataLoader: MarketPeriodicRequester.Delegate, PerpetualMarketLoader.Delegate {
         
+        private let session: SignedInSession
         private let debugDescription: String
         
         private var cryptoRequesters: [MarketPeriodicRequester]
         private var cryptoRequestersFinishedCount = 0
         private var perpsLoaders: [PerpetualMarketLoader]
         private var perpsLoadersFinishedCount = 0
-        private var jobs: [AsynchronousJob]
         
         init(
+            session: SignedInSession,
             excludingCategory: Category,
             excludingSubCategoryIndex: Int,
         ) {
+            self.session = session
             var cryptoCategories = Set(Market.RequestCategory.allCases)
-            cryptoCategories.remove(.featured) // Loaded with ReloadWatchlistRecommendationJob
+            cryptoCategories.remove(.featured) // Loaded with ReloadWatchlistRecommendationTask
             var perpsCategories = Set(PerpetualMarket.RequestCategory.allCases)
-            perpsCategories.remove(.featured) // Loaded with ReloadWatchlistRecommendationJob
+            perpsCategories.remove(.featured) // Loaded with ReloadWatchlistRecommendationTask
             switch excludingCategory {
             case .watchlist:
                 let excludingSubCategory = WatchlistSubCategory.allCases[excludingSubCategoryIndex]
@@ -2210,22 +2176,15 @@ extension MarketDashboardViewController {
             }
             
             self.debugDescription = "Init Crypto: \(cryptoCategories.map(\.rawValue)), Perps: \(perpsCategories.map(\.rawValue))"
-            self.cryptoRequesters = cryptoCategories.map(
-                MarketPeriodicRequester.init(category:)
-            )
+            self.cryptoRequesters = cryptoCategories.map { MarketPeriodicRequester(session: session, category: $0) }
             self.perpsLoaders = perpsCategories.map { category in
-                PerpetualMarketLoader(request: .multiple(category), timeInterval: 30)
+                PerpetualMarketLoader(session: session, request: .multiple(category), timeInterval: 30)
             }
-            self.jobs = [
-                ReloadGlobalMarketJob(),
-                ReloadWatchlistRecommendationJob(category: .crypto),
-                ReloadWatchlistRecommendationJob(category: .perps),
-            ]
         }
         
         func start() {
             assert(Thread.isMainThread)
-            Logger.general.debug(category: "MarketDashboard", message: debugDescription)
+            session.client.logs.general.debug(category: "MarketDashboard", message: debugDescription)
             for requester in cryptoRequesters {
                 requester.delegate = self
                 requester.start()
@@ -2234,16 +2193,15 @@ extension MarketDashboardViewController {
                 loader.delegate = self
                 loader.start()
             }
-            for job in jobs {
-                ConcurrentJobQueue.shared.addJob(job: job)
-            }
+            session.managedTasks.submit(ReloadGlobalMarketTask())
+            session.managedTasks.submit(ReloadWatchlistRecommendationTask(category: .crypto))
+            session.managedTasks.submit(ReloadWatchlistRecommendationTask(category: .perps))
         }
         
         func isFinished() -> Bool {
             assert(Thread.isMainThread)
             return cryptoRequestersFinishedCount == cryptoRequesters.count
             && perpsLoadersFinishedCount == perpsLoaders.count
-            && jobs.allSatisfy(\.isFinished)
         }
         
         func marketPeriodicRequester(
@@ -2291,7 +2249,7 @@ extension MarketDashboardViewController: AdvertisementBannerController.Delegate 
         case (_, .background):
             "ad_banner_background"
         }
-        AdvertisementBannerActionHandler.perform(action, for: remote, source: source)
+        AdvertisementBannerActionHandler.perform(action, for: remote, source: source, session: session)
     }
     
     func advertisementBannerController(
@@ -2300,7 +2258,7 @@ extension MarketDashboardViewController: AdvertisementBannerController.Delegate 
     ) {
         switch banner {
         case .remote(let remote):
-            AdvertisementBannerActionHandler.dismiss(remote)
+            AdvertisementBannerActionHandler.dismiss(remote, client: session.client)
         case .embedded:
             break
         }

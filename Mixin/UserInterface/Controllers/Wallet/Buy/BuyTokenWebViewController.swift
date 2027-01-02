@@ -1,17 +1,23 @@
 import UIKit
+import MixinClient
+import MixinFoundation
 import WebKit
 import SafariServices
-import MixinServices
 
 final class BuyTokenWebViewController: PopupTitledWebViewController {
     
+    let session: SignedInSession
+    
+    private let currencyCode: String
     private let context: MixinWebContext
     
     private var isMessageHandlerAdded = true
     
-    private lazy var messageHandler = WebViewMessageHandler(delegate: self)
+    private lazy var messageHandler = WebViewMessageHandler(delegate: self, session: session)
     
-    init(tokenSymbol: String, url: URL) {
+    init(session: SignedInSession, currencyCode: String, tokenSymbol: String, url: URL) {
+        self.session = session
+        self.currencyCode = currencyCode
         self.context = MixinWebContext(conversationID: "", initialURL: url)
         super.init(
             title: R.string.localizable.buy_asset(tokenSymbol),
@@ -25,7 +31,7 @@ final class BuyTokenWebViewController: PopupTitledWebViewController {
     }
     
     deinit {
-        Logger.general.debug(category: "BuyToken", message: "WebViewController deinited")
+        MixinLogger.debug(category: "BuyToken", message: "WebViewController deinited")
     }
     
     override func replaceWebView(configuration: WKWebViewConfiguration) {
@@ -70,7 +76,8 @@ extension BuyTokenWebViewController: WKNavigationDelegate {
         }
         // Buying is presented modally, so it has a presenter rather than a parent.
         let isPresented = presentingViewController != nil && !isBeingDismissed
-        if isViewLoaded && isPresented && (UrlWindow.checkUrl(url: url, from: .webView(context)) || UrlWindow.checkWithdrawal(string: url.absoluteString)) {
+        if isViewLoaded && isPresented,
+           session.urlRouter.open(url, from: .webView(context)) || session.urlRouter.openWithdrawal(url.absoluteString) {
             decisionHandler(.cancel)
         } else if "file" == url.scheme {
             decisionHandler(.allow)
@@ -82,16 +89,13 @@ extension BuyTokenWebViewController: WKNavigationDelegate {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
             decisionHandler(.cancel)
         } else if let url = MixinURL(url: url), case .codes(let code) = url {
-            // Call `AuthorizeAPI.authorize` with an empty scope will cancel the auth request
-            // Cancel the request when webview is not visible, mostly because user has chosen to close it
-            UserAPI.codes(codeId: code) { (result) in
-                switch result {
-                case let .success(code):
-                    if let auth = code.authorization {
-                        AuthorizeAPI.authorize(authorizationId: auth.authorizationId, scopes: [], pin: nil) { _ in }
-                    }
-                case .failure:
-                    break
+            // Cancel the authorization request when the web view is no longer visible, usually because the user closed it.
+            // `declineAuthorization` sends an empty list of scopes to cancel the request.
+            Task { [session] in
+                do {
+                    try await session.client.http.declineAuthorization(codeID: code)
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "BuyTokenWebViewController")
                 }
             }
             decisionHandler(.cancel)
@@ -110,7 +114,7 @@ extension BuyTokenWebViewController: WKUIDelegate {
     
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         if prompt == WebViewMessageHandler.Name.mixinContext.rawValue + ".getContext()" {
-            completionHandler(context.appContextString)
+            completionHandler(context.appContextString(currencyCode: currencyCode))
         } else {
             completionHandler("")
         }
@@ -150,14 +154,15 @@ extension BuyTokenWebViewController: WebViewMessageHandler.Delegate {
                 webView.evaluateJavaScript(failureCallback)
                 return
             }
-            let tokens = TokenDAO.shared.appTokens(ids: assetIDs)
-            if let data = try? JSONEncoder.default.encode(tokens),
-               let string = String(data: data, encoding: .utf8)
-            {
-                let assets = string.replacingOccurrences(of: "'", with: "\\'")
-                webView.evaluateJavaScript("\(callback)('\(assets)');")
-            } else {
-                webView.evaluateJavaScript(failureCallback)
+            Task { [session] in
+                do {
+                    let tokens = try await session.client.tokens.fetchAppTokens(AppToken.self, ids: assetIDs)
+                    let data = try JSONEncoder.default.encode(tokens)
+                    let assets = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "'", with: "\\'")
+                    webView.evaluateJavaScript("\(callback)('\(assets)');", completionHandler: nil)
+                } catch {
+                    webView.evaluateJavaScript(failureCallback, completionHandler: nil)
+                }
             }
         case .web3Bridge:
             break

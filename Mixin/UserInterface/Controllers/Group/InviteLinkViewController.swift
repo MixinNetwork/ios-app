@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class InviteLinkViewController: UIViewController {
     
@@ -7,17 +7,11 @@ final class InviteLinkViewController: UIViewController {
     @IBOutlet weak var groupNameLabel: UILabel!
     @IBOutlet weak var linkLabel: UILabel!
     
-    private lazy var shareLinkController: UIActivityViewController? = {
-        if let codeUrl = conversation.codeUrl {
-            return UIActivityViewController(activityItems: [codeUrl], applicationActivities: nil)
-        } else {
-            return nil
-        }
-    }()
+    private let client: MixinClient
+    private let conversation: ConversationItem
     
-    private var conversation: ConversationItem
-    
-    init(conversation: ConversationItem) {
+    init(client: MixinClient, conversation: ConversationItem) {
+        self.client = client
         self.conversation = conversation
         let nib = R.nib.inviteLinkView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -37,18 +31,16 @@ final class InviteLinkViewController: UIViewController {
         )
         iconImageView.setGroupImage(with: conversation.iconUrl)
         groupNameLabel.text = conversation.name
-        updateUI()
-    }
-
-    private func updateUI() {
         linkLabel.text = conversation.codeUrl
     }
     
-    @IBAction func shareLinkAction(_ sender: Any) {
-        guard let shareLinkController = shareLinkController else {
+    @IBAction func shareLinkAction(_ sender: UITapGestureRecognizer) {
+        guard let codeURL = conversation.codeUrl else {
             return
         }
-        present(shareLinkController, animated: true, completion: nil)
+        let controller = UIActivityViewController(activityItems: [codeURL], applicationActivities: nil)
+        controller.popoverPresentationController?.sourceView = sender.view
+        present(controller, animated: true)
     }
     
     @IBAction func copyLinkAction(_ sender: Any) {
@@ -71,38 +63,32 @@ final class InviteLinkViewController: UIViewController {
         present(qrCode, animated: true)
     }
     
-    @objc private func confirmRevokeLink(_ button: BusyButton) {
+    @objc private func confirmRevokeLink(_ button: UIBarButtonItem) {
         let alc = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        alc.addAction(UIAlertAction(title: R.string.localizable.reset_link(), style: .default, handler: { [weak self] (_) in
-            self?.revokeLink(button: button)
-        }))
-        alc.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
-        self.present(alc, animated: true, completion: nil)
-    }
-    
-    private func revokeLink(button: BusyButton) {
-        guard !button.isBusy else {
-            return
-        }
-        button.isBusy = true
-        ConversationAPI.updateCodeId(conversationId: conversation.conversationId) { [weak self](result) in
-            guard let weakSelf = self else {
+        alc.addAction(UIAlertAction(title: R.string.localizable.reset_link(), style: .default) { [weak self] _ in
+            guard let self else {
                 return
             }
-            button.isBusy = false
-            switch result {
-            case let .success(response):
-                DispatchQueue.global().async {
-                    ConversationDAO.shared.updateCodeUrl(conversation: response)
-                    DispatchQueue.main.async {
-                        weakSelf.conversation = ConversationItem(response: response)
-                        weakSelf.updateUI()
+            navigationItem.rightBarButtonItem = .busyIndicator()
+            Task { [weak self, client, id = conversation.conversationId] in
+                defer { self?.navigationItem.rightBarButtonItem = button }
+                do {
+                    let response = try await client.http.rotateGroupInviteLink(conversationID: id)
+                    try await client.withMessaging {
+                        try await $0.updateGroupInviteLink(conversationID: id, codeURL: response.codeURL)
+                    }
+                    self?.conversation.codeUrl = response.codeURL
+                    self?.linkLabel.text = response.codeURL
+                } catch {
+                    if !MixinClientError.isLifecycleInterruption(error) {
+                        showAutoHiddenHud(style: .error, text: error.localizedDescription)
                     }
                 }
-            case let .failure(error):
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
-        }
+        })
+        alc.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel))
+        alc.popoverPresentationController?.sourceItem = button
+        present(alc, animated: true)
     }
-
+    
 }

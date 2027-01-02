@@ -1,899 +1,971 @@
 import Foundation
-import AVFoundation
-import PushKit
-import CallKit
 import WebRTC
-import MixinServices
+import MixinClient
 
-fileprivate let isCallKitForbidden = false
-fileprivate let listPendingMessageDelay: DispatchTimeInterval = .seconds(2)
-
-final class CallService: NSObject {
+@MainActor
+final class CallService {
     
-    enum AudioOutput {
-        case builtInReceiver
-        case builtInSpeaker
-        case other
-    }
-    
-    static let shared = CallService()
-    static let didActivateCallNotification = Notification.Name("one.mixin.messenger.CallService.DidActivateCall")
-    static let didDeactivateCallNotification = Notification.Name("one.mixin.messenger.CallService.DidDeactivateCall")
-    static let audioOutputDidChangeNotification = Notification.Name("one.mixin.messenger.CallService.AudioOutputDidChange")
-    static let callUserInfoKey = "call"
-    
-    let membersManager = GroupCallMembersManager()
-    
-    var isWebRTCLogEnabled = false {
-        didSet {
-            if isWebRTCLogEnabled {
-                if rtcFileLogger == nil {
-                    RTCSetMinDebugLogLevel(.warning)
-                    let logger = RTCFileLogger(dirPath: AppGroupContainer.webRTCLogURL.path,
-                                               maxFileSize: 2 * bytesPerMegaByte,
-                                               rotationType: .typeApp)
-                    logger.severity = .warning
-                    logger.start()
-                    rtcFileLogger = logger
-                }
+    private struct SyncVoIPTokenTask: ManagedTask {
+        
+        static let taskKey = "sync-voip-token"
+        
+        let key = Self.taskKey
+        let priority: TaskPriority = .utility
+        let requirements: TaskRequirements = [.network]
+        let retryPolicy = ManagedTaskQueue.RetryPolicy(
+            maxAttempts: nil,
+            shouldRetry: { !MixinClientError.isLifecycleInterruption($0) },
+        )
+        
+        let client: MixinClient
+        let tokenValue: String
+        let isRemoval: Bool
+        
+        func run(in context: Void) async throws {
+            _ = try await client.http.updateSession(
+                notificationToken: nil,
+                voipToken: tokenValue,
+                deviceCheckToken: nil,
+            )
+            if isRemoval {
+                client.logs.call.info(category: "CallService", message: "PushKit invalidated")
             } else {
-                if let logger = rtcFileLogger {
-                    RTCSetMinDebugLogLevel(.none)
-                    logger.stop()
-                    rtcFileLogger = nil
-                }
+                client.logs.call.info(category: "CallService", message: "PushKit registered")
             }
         }
+        
     }
     
-    private(set) var isInterfaceMinimized = false
-    private(set) var audioOutput: AudioOutput = .builtInReceiver
-    
-    // If PushKit is not registered, call notification is delivered with UserNotification
-    // That will be annoying if app is active, or user has already chose to pick or decline
-    // the call. Save any handled offer/invitation uuid here, user notifications will not
-    // present after then. See NotificationManager's
-    // [userNotificationCenter:willPresentNotification:withCompletionHandler:] for details.
-    // Access on main queue
-    private(set) var handledUUIDs: Set<UUID> = []
-    
-    private(set) var calls: [UUID: Call] = [:]
-    private(set) var activeCall: Call? {
-        didSet {
-            assert(Thread.isMainThread)
-            if let deactivatedCall = oldValue {
-                NotificationCenter.default.post(name: Self.didDeactivateCallNotification,
-                                                object: self,
-                                                userInfo: [Self.callUserInfoKey: deactivatedCall])
-            }
-            if let call = activeCall {
-                NotificationCenter.default.post(name: Self.didActivateCallNotification,
-                                                object: self,
-                                                userInfo: [Self.callUserInfoKey: call])
-            }
-        }
+    private struct CallEntry {
+        let id: UUID
+        let key: CallKey
+        let call: Call
+        let keepAlive: ProcessKeepAliveToken?
     }
     
-    private let ringtonePlayer = RingtonePlayer()
-    private let blazeProcessingQueue = DispatchQueue(label: "one.mixin.messenger.CallService.BlazeProcessing")
+    private struct PendingOfferEntry {
+        var signal: IncomingCallSignal
+        var task: Task<Void, Never>
+        var candidates: [IncomingCallSignal]
+    }
     
-    private lazy var callKitAdapter = CallKitAdapter(service: self)
+    private struct SignalTask {
+        let id: UUID
+        let task: Task<Void, Never>
+    }
     
-    private var adapter: CallAdapter!
-    private var rtcFileLogger: RTCFileLogger?
-    private var pushRegistry: PKPushRegistry?
-    private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
-    private var viewController: CallViewController?
+    private enum IncomingCallReportResult {
+        case ringing
+        case blocked
+    }
     
-    // CallKit identify a call with an *unique* UUID, any duplication will cause undocumented behavior
-    // Since there's no unique id provided by backend, but only one call is allowed per-conversation,
-    // We map conversation id to call's uuid here
-    private var groupCallUUIDs: [String: UUID] = [:]
+    private static let listPendingMessageDelay: Duration = .seconds(2)
+    private static let voipTokenRemoveValue = "REMOVE"
     
-    // Access these 2 on blazeProcessingQueue
-    private var listPendingWorkItems: [UUID: DispatchWorkItem] = [:]
-    private var listPendingCandidates: [UUID: [BlazeMessageData]] = [:]
+    nonisolated let client: MixinClient
+    nonisolated let membersManager: GroupCallMembersManager
+    
+    weak var presenter: CallPresenter?
+    
+    var audioOutput: CallAudioOutput {
+        callHost.audioController.audioOutput
+    }
     
     var hasCall: Bool {
-        assert(Thread.isMainThread)
-        return activeCall != nil || !calls.isEmpty
+        !entries.isEmpty
     }
     
-    override init() {
-        super.init()
-        reloadCallAdapter()
-        RTCAudioSession.sharedInstance().add(self)
-        let center = NotificationCenter.default
-        center.addObserver(self,
-                           selector: #selector(callStateDidChange(_:)),
-                           name: Call.stateDidChangeNotification,
-                           object: nil)
-        center.addObserver(self,
-                           selector: #selector(callDidEnd(_:)),
-                           name: Call.didEndNotification,
-                           object: nil)
-        center.addObserver(self,
-                           selector: #selector(callDidUpdateLocalizedName(_:)),
-                           name: Call.localizedNameDidUpdateNotification,
-                           object: nil)
+    var activeCallUUID: UUID? {
+        activeCallID
+    }
+    
+    private let callHost: CallHost
+    
+    private var entries: [UUID: CallEntry] = [:]
+    private var activeCallID: UUID? {
+        didSet {
+            guard activeCallID != oldValue else {
+                return
+            }
+            let activeCall = activeCallID.flatMap { entries[$0]?.call }
+            presenter?.didChangeActiveCall(activeCall)
+        }
+    }
+    
+    private var pendingOffers: [UUID: PendingOfferEntry] = [:]
+    private var signalTasks: [CallKey: SignalTask] = [:]
+    private var handledCallIDs: Set<UUID> = []
+    private var endedCallIDs: Set<UUID> = []
+    private var currentUserItem: UserItem?
+    private var runTask: Task<Void, Never>?
+    private var pendingDrainTask: Task<Void, Never>?
+    private var voipTokenSyncTask: Task<Void, Never>?
+    private var isStartingOutgoingCall = false
+    private var isInvalidated = false
+    
+    init(
+        client: MixinClient,
+        callHost: CallHost,
+    ) {
+        self.client = client
+        self.callHost = callHost
+        self.membersManager = GroupCallMembersManager(client: client)
+        // Subscribe before returning, events emitted earlier than that are lost
+        let messagingEvents = client.eventsSync()
+        let voipTokenState = callHost.attach(service: self)
+        
+        self.runTask = Task { [weak self, client] in
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    for await account in await client.accountUpdates() {
+                        guard !Task.isCancelled else {
+                            return
+                        }
+                        await self?.handleAccountUpdate(account)
+                    }
+                }
+                group.addTask {
+                    for await event in messagingEvents {
+                        guard !Task.isCancelled else {
+                            return
+                        }
+                        await self?.handleMessagingEvent(event)
+                    }
+                }
+                group.addTask {
+                    for await event in await client.lifecycleEvents() {
+                        guard !Task.isCancelled else {
+                            return
+                        }
+                        await self?.handleLifecycleEvent(event)
+                    }
+                }
+            }
+        }
+        
+        syncVoIPTokenIfNeeded(voipTokenState)
+        client.setQueuedWebRTCSignalPolicy { [weak self] category in
+            switch category {
+            case .webRTCAudioOffer, .webRTCAudioAnswer, .webRTCICECandidate:
+                await self?.hasCall ?? false
+            default:
+                true
+            }
+        }
+        schedulePendingSignalDrain()
+    }
+    
+    func hasHandledCall(uuid: UUID) -> Bool {
+        handledCallIDs.contains(uuid)
+    }
+    
+    func invalidate() async {
+        guard !isInvalidated else {
+            return
+        }
+        isInvalidated = true
+        client.setQueuedWebRTCSignalPolicy(nil)
+        
+        runTask?.cancel()
+        runTask = nil
+        pendingDrainTask?.cancel()
+        pendingDrainTask = nil
+        voipTokenSyncTask?.cancel()
+        voipTokenSyncTask = nil
+        
+        for pending in pendingOffers.values {
+            pending.task.cancel()
+        }
+        pendingOffers.removeAll()
+        
+        for signalTask in signalTasks.values {
+            signalTask.task.cancel()
+        }
+        signalTasks.removeAll()
+        
+        callHost.detach(service: self)
+        membersManager.invalidate()
+        callHost.webRTCLogger.setEnabled(false, directory: client.webRTCLogURL)
+        
+        let allEntries = Array(entries.values)
+        entries.removeAll()
+        activeCallID = nil
+        
+        await client.managedTaskQueue.cancel(key: SyncVoIPTokenTask.taskKey)
+        
+        for entry in allEntries {
+            entry.call.onEvent = nil
+            await entry.call.end(
+                reason: .ended,
+                by: .remote,
+                sendSignal: false,
+                recordHistory: false,
+            ).value
+            callHost.reportCallEnded(id: entry.id, reason: .ended, side: .remote)
+            await releaseMessaging(id: entry.id, keepAlive: entry.keepAlive)
+        }
+        callHost.deactivateAudioIfIdle()
+        presenter?.dismissCallingInterface()
     }
     
     func registerForPushKitNotificationsIfAvailable() {
-        assert(Thread.isMainThread)
-        guard self.pushRegistry == nil else {
+        guard !isInvalidated else {
             return
         }
-        guard adapter is CallKitAdapter else {
-            AccountAPI.updateSession(voipToken: .remove, completion: nil)
-            Logger.call.info(category: "CallService", message: "PushKit invalidated")
-            return
-        }
-        let registry = PKPushRegistry(queue: .main)
-        registry.desiredPushTypes = [.voIP]
-        registry.delegate = self
-        if let token = registry.pushToken(for: .voIP)?.hexEncodedString() {
-            AccountAPI.updateSession(voipToken: .token(token), completion: nil)
-            Logger.call.info(category: "CallService", message: "PushKit registered")
-        }
-        self.pushRegistry = registry
+        callHost.registerPushKitIfAvailable()
     }
     
-    func handlePendingWebRTCJobs() {
-        let jobs = JobDAO.shared.nextBatchJobs(category: .Task, action: .PENDING_WEBRTC, limit: nil)
-        for job in jobs {
-            let data = job.toBlazeMessageData()
-            let isOffer = data.category == MessageCategory.WEBRTC_AUDIO_OFFER.rawValue
-            let isTimedOut = abs(data.createdAt.toUTCDate().timeIntervalSinceNow) >= Call.timeoutInterval
-            if isOffer && isTimedOut {
-                let msg = Message.createWebRTCMessage(messageId: data.messageId,
-                                                      conversationId: data.conversationId,
-                                                      userId: data.userId,
-                                                      category: .WEBRTC_AUDIO_CANCEL,
-                                                      mediaDuration: 0,
-                                                      status: .DELIVERED)
-                MessageDAO.shared.insertMessage(message: msg, messageSource: MessageDAO.LocalMessageSource.callService)
-            } else if !isOffer || !MessageDAO.shared.isExist(messageId: data.messageId) {
-                self.handleIncomingBlazeMessageData(data)
+    func handleCallNotificationTap() {
+        guard !isInvalidated else {
+            return
+        }
+        schedulePendingSignalDrain()
+    }
+    
+    func setWebRTCLogEnabled(_ enabled: Bool) {
+        callHost.webRTCLogger.setEnabled(enabled, directory: client.webRTCLogURL)
+    }
+    
+    func setAudioOutput(_ output: CallAudioOutput) {
+        guard !isInvalidated else {
+            return
+        }
+        callHost.audioController.setAudioOutput(output)
+    }
+    
+}
+
+// MARK: - User Actions
+extension CallService {
+    
+    func makePeerCall(with remoteUser: UserItem) async {
+        guard !isInvalidated else {
+            return
+        }
+        let uuid = UUID()
+        let call = OutgoingPeerCall(
+            uuid: uuid,
+            client: client,
+            remoteUser: remoteUser,
+        )
+        let metadata = CallDisplayMetadata(
+            handleValue: remoteUser.userId,
+            localizedName: remoteUser.fullName,
+            isGroup: false,
+        )
+        await startOutgoingCall(
+            call: call,
+            key: .peer(uuid),
+            metadata: metadata,
+        )
+    }
+    
+    func makeGroupCall(conversation: ConversationItem, invitees: [UserItem]) async {
+        guard !isInvalidated else {
+            return
+        }
+        client.logs.call.info(category: "CallService", message: "New group call from user action")
+        let uuid = UUID()
+        let call = GroupCall(
+            uuid: uuid,
+            client: client,
+            membersManager: membersManager,
+            conversation: conversation,
+            currentUser: currentUserItem,
+            isOutgoing: true,
+            inviters: [],
+            invitees: invitees,
+        )
+        let metadata = CallDisplayMetadata(
+            handleValue: conversation.conversationId,
+            localizedName: conversation.getConversationName(),
+            isGroup: true,
+        )
+        await startOutgoingCall(
+            call: call,
+            key: .group(conversationID: conversation.conversationId),
+            metadata: metadata,
+        )
+    }
+    
+    func requestAnswerCall(with uuid: UUID) async {
+        guard entries[uuid] != nil else {
+            presenter?.dismissCallingInterface()
+            return
+        }
+        do {
+            try await callHost.requestAnswerCall(id: uuid)
+        } catch {
+            presenter?.dismissCallingInterface()
+            client.logs.call.error(category: "CallService", message: "Request answer call failed: \(error)")
+        }
+    }
+    
+    func requestSetMute(with uuid: UUID, muted: Bool) async throws(CallError) {
+        guard entries[uuid] != nil else {
+            throw .missingCall(uuid: uuid)
+        }
+        try await callHost.requestSetMuted(id: uuid, isMuted: muted)
+    }
+    
+    func requestEndCall(with uuid: UUID) async {
+        guard let entry = entries[uuid] else {
+            presenter?.dismissCallingInterface()
+            return
+        }
+        client.logs.call.info(category: "CallService", message: "Request end call: \(entry.id.uuidString.lowercased())")
+        do {
+            try await callHost.requestEndCall(id: uuid)
+        } catch {
+            presenter?.dismissCallingInterface()
+            client.logs.call.error(category: "CallService", message: "Request end call failed: \(error)")
+        }
+    }
+    
+    private func startOutgoingCall(
+        call: Call,
+        key: CallKey,
+        metadata: CallDisplayMetadata,
+    ) async {
+        guard !isStartingOutgoingCall, entries.isEmpty else {
+            presenter?.alert(error: CallError.busy)
+            return
+        }
+        isStartingOutgoingCall = true
+        defer {
+            isStartingOutgoingCall = false
+        }
+        guard await client.connectionState == .connected else {
+            presenter?.alert(error: CallError.networkFailure)
+            return
+        }
+        guard !isInvalidated, entries.isEmpty else {
+            if !isInvalidated {
+                presenter?.alert(error: CallError.busy)
             }
-            JobDAO.shared.removeJob(jobId: job.jobId)
-        }
-    }
-    
-    func minimizeIfThereIsAnActiveCall() {
-        assert(Thread.isMainThread)
-        guard activeCall != nil, !isInterfaceMinimized else {
-            return
-        }
-        setInterfaceMinimized(true, animated: true)
-    }
-    
-}
-
-// MARK: - AudioSessionClient
-extension CallService: AudioSessionClient {
-    
-    var priority: AudioSessionClientPriority {
-        .voiceCall
-    }
-    
-}
-
-// MARK: - RTCAudioSessionDelegate
-extension CallService: RTCAudioSessionDelegate {
-    
-    func audioSessionDidChangeRoute(_ session: RTCAudioSession, reason: AVAudioSession.RouteChangeReason, previousRoute: AVAudioSessionRouteDescription) {
-        let currentPorts = session.currentRoute.outputs.map(\.portType)
-        let newOutput: AudioOutput
-        if currentPorts.contains(.builtInSpeaker) {
-            newOutput = .builtInSpeaker
-        } else if currentPorts.contains(.builtInReceiver) {
-            newOutput = .builtInReceiver
-        } else {
-            newOutput = .other
-        }
-        Queue.main.autoSync {
-            // RTCAudioSessionDelegate says it will call method "on a system notification thread"
-            // But it comes on main thread sometimes
-            guard self.audioOutput != newOutput else {
-                return
-            }
-            self.audioOutput = newOutput
-            NotificationCenter.default.post(name: Self.audioOutputDidChangeNotification, object: self)
-        }
-    }
-    
-}
-
-// MARK: - PKPushRegistryDelegate
-extension CallService: PKPushRegistryDelegate {
-    
-    func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {
-        guard LoginManager.shared.isLoggedIn else {
-            return
-        }
-        let token = pushCredentials.token.hexEncodedString()
-        AccountAPI.updateSession(voipToken: .token(token), completion: nil)
-        Logger.call.info(category: "CallService", message: "PushKit registered")
-    }
-    
-    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType, completion: @escaping () -> Void) {
-        guard type == .voIP else {
-            completion()
-            return
-        }
-        beginBackgroundTaskIfNeeded()
-        guard
-            LoginManager.shared.isLoggedIn,
-            !AppGroupUserDefaults.User.needsUpgradeInMainApp,
-            adapter is CallKitAdapter,
-            let userId = payload.dictionaryPayload["user_id"] as? String,
-            let name = payload.dictionaryPayload["name"] as? String,
-            let messageId = payload.dictionaryPayload["message_id"] as? String,
-            !MessageDAO.shared.isExist(messageId: messageId)
-        else {
-            callKitAdapter.reportImmediateFailureCall()
-            completion()
-            endBackgroundTaskIfNeeded()
             return
         }
         
-        if !name.isEmpty, let conversationId = payload.dictionaryPayload["conversation_id"] as? String, let conversation = ConversationDAO.shared.getConversation(conversationId: conversationId) {
-            if let call = groupCall(with: conversationId) {
-                // PushKit notifications may deliver AFTER the invitation was delivered with WebSocket
-                // Report that call again to exonerate from PushKit abusing
-                adapter.reportNewIncomingCall(call) { _ in }
-            } else {
-                let inviters: [UserItem]
-                if let inviter = UserDAO.shared.getUser(userId: userId) {
-                    inviters = [inviter]
-                } else {
-                    inviters = []
-                }
-                Logger.call.info(category: "CallService", message: "New group call from PushKit")
-                let call = GroupCall(conversation: conversation,
-                                     isOutgoing: false,
-                                     inviters: inviters,
-                                     invitees: [])
-                adapter.reportNewIncomingCall(call) { error in
-                    if let error = error {
-                        let reason = Call.EndedReason(error: error)
-                        call.end(reason: reason, by: .local)
-                        Logger.call.error(category: "CallService", message: "Incoming group call is blocked by adapter: \(error)")
-                    } else {
-                        Queue.main.autoSync {
-                            self.groupCallUUIDs[conversation.conversationId] = call.uuid
-                            self.calls[call.uuid] = call
-                        }
-                    }
-                    completion()
-                }
-                MixinService.isStopProcessMessages = false
-                WebSocketService.shared.connectIfNeeded()
-                Logger.call.info(category: "CallService", message: "Report incoming group call from PushKit notification. UUID: \(call.uuidString)")
+        let uuid = call.uuid
+        guard await storeCall(call, key: key, keepAlive: nil, requireIdle: true) else {
+            if !isInvalidated {
+                presenter?.alert(error: CallError.busy)
             }
-        } else if name.isEmpty, let username = payload.dictionaryPayload["full_name"] as? String, let uuid = UUID(uuidString: messageId) {
-            if let call = call(with: uuid) as? PeerCall {
-                // PushKit notifications may deliver AFTER the offer was delivered with WebSocket
-                // Report that call again to exonerate from PushKit abusing
-                adapter.reportNewIncomingCall(call) { _ in }
-            } else {
-                let call = IncomingPeerCall(uuid: uuid,
-                                            remoteUserId: userId,
-                                            remoteUsername: username)
-                adapter.reportNewIncomingCall(call) { error in
-                    if let error = error {
-                        let reason = Call.EndedReason(error: error)
-                        call.end(reason: reason, by: .local)
-                        Logger.call.error(category: "CallService", message: "Incoming peer call is blocked by adapter: \(error)")
-                    } else {
-                        Queue.main.autoSync {
-                            self.calls[call.uuid] = call
-                        }
-                    }
-                    completion()
-                }
-                MixinService.isStopProcessMessages = false
-                WebSocketService.shared.connectIfNeeded()
-                Logger.call.info(category: "CallService", message: "New incoming peer call from: \(username), uuid: \(call.uuidString)")
-            }
-        } else {
-            Logger.call.info(category: "CallService", message: "report failed incoming call from PushKit notification")
-            callKitAdapter.reportImmediateFailureCall()
-            completion()
-            endBackgroundTaskIfNeeded()
-        }
-    }
-    
-    func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
-        guard type == .voIP, registry.pushToken(for: .voIP) == nil else {
             return
         }
-        AccountAPI.updateSession(voipToken: .remove, completion: nil)
-        Logger.call.info(category: "CallService", message: "PushKit invalidated")
-    }
-    
-}
-
-// MARK: - CallMessageCoordinator
-extension CallService: CallMessageCoordinator {
-    
-    func shouldSendRtcBlazeMessage(with category: MessageCategory) -> Bool {
-        if [.WEBRTC_AUDIO_OFFER, .WEBRTC_AUDIO_ANSWER, .WEBRTC_ICE_CANDIDATE].contains(category) {
-            return Queue.main.autoSync {
-                self.hasCall
+        client.logs.call.info(category: "CallService", message: "Call started with UUID: \(uuid)")
+        
+        do {
+            try await callHost.requestStartCall(
+                id: uuid,
+                key: key,
+                metadata: metadata,
+            )
+            if entries[uuid] != nil {
+                activeCallID = uuid
+            } else if isInvalidated {
+                // Invalidated before the call was known by the system
+                callHost.reportCallEnded(id: uuid, reason: .failed, side: .local)
             }
-        } else {
-            return true
-        }
-    }
-    
-    func handleIncomingBlazeMessageData(_ data: BlazeMessageData) {
-        guard let category = MessageCategory(rawValue: data.category) else {
-            Logger.call.error(category: "CallService", message: "Invalid message category: \(data.category)")
-            return
-        }
-        blazeProcessingQueue.async {
-            let isListPendingMessage = data.source == BlazeMessageAction.listPendingMessages.rawValue
-            let isTimedOut = -data.createdAt.toUTCDate().timeIntervalSinceNow >= Call.timeoutInterval
-            
-            switch category {
-            case .WEBRTC_AUDIO_OFFER:
-                guard let uuid = UUID(uuidString: data.messageId) else {
-                    Logger.call.error(category: "CallService", message: "Offer with invalid UUID: \(data.messageId)")
-                    return
-                }
-                let isCallRinging: Bool = DispatchQueue.main.sync {
-                    self.handledUUIDs.insert(uuid)
-                    return self.call(with: uuid) != nil
-                }
-                if isListPendingMessage && !isCallRinging {
-                    if isTimedOut {
-                        Logger.call.info(category: "CallService", message: "[\(data.messageId)] Offer from LIST_PENDING is timed out")
-                        let cancel = Message.createWebRTCMessage(data: data, category: .WEBRTC_AUDIO_CANCEL, status: .DELIVERED)
-                        MessageDAO.shared.insertMessage(message: cancel, messageSource: data.source)
-                    } else {
-                        let item = DispatchWorkItem {
-                            Logger.call.info(category: "CallService", message: "[\(data.messageId)] Wakes from listPendingWorkItems")
-                            self.listPendingWorkItems.removeValue(forKey: uuid)
-                            self.handleOffer(data: data, uuid: uuid)
-                            if let candidates = self.listPendingCandidates.removeValue(forKey: uuid) {
-                                Logger.call.info(category: "CallService", message: "[\(data.messageId)] \(candidates.count) candidates wakes from listPendingCandidates")
-                                for candidate in candidates {
-                                    self.handleCandidate(callUUID: uuid, data: candidate)
-                                }
-                            } else {
-                                Logger.call.info(category: "CallService", message: "[\(data.messageId)] No candidates wakes from listPendingCandidates")
-                            }
-                        }
-                        self.listPendingWorkItems[uuid] = item
-                        self.blazeProcessingQueue.asyncAfter(deadline: .now() + listPendingMessageDelay, execute: item)
-                        Logger.call.info(category: "CallService", message: "[\(data.messageId)] Outdated offer from LIST_PENDING is saved")
-                    }
-                } else {
-                    self.handleOffer(data: data, uuid: uuid)
-                }
-            case .WEBRTC_AUDIO_ANSWER:
-                self.handleAnswer(data: data)
-            case .WEBRTC_AUDIO_CANCEL, .WEBRTC_AUDIO_DECLINE, .WEBRTC_AUDIO_BUSY, .WEBRTC_AUDIO_FAILED, .WEBRTC_AUDIO_END:
-                guard let callUUID = UUID(uuidString: data.quoteMessageId) else {
-                    Logger.call.error(category: "CallService", message: "End with invalid UUID: \(data.messageId)")
-                    return
-                }
-                if let item = self.listPendingWorkItems.removeValue(forKey: callUUID) {
-                    item.cancel()
-                    self.listPendingCandidates.removeValue(forKey: callUUID)
-                    let cancel = Message.createWebRTCMessage(messageId: data.quoteMessageId,
-                                                             conversationId: data.conversationId,
-                                                             userId: data.userId,
-                                                             category: category,
-                                                             status: .DELIVERED)
-                    MessageDAO.shared.insertMessage(message: cancel, messageSource: data.source)
-                    Logger.call.info(category: "CallService", message: "[\(data.quoteMessageId)] Removed from listPendingWorkItems due to: \(category)")
-                } else {
-                    self.handlePeerCallEnd(uuid: callUUID, category: category, data: data)
-                }
-            case .WEBRTC_ICE_CANDIDATE:
-                guard let callUUID = UUID(uuidString: data.quoteMessageId) else {
-                    Logger.call.error(category: "CallService", message: "Candidate with invalid UUID: \(data.messageId)")
-                    return
-                }
-                if self.listPendingWorkItems[callUUID] != nil {
-                    var candidates = self.listPendingCandidates[callUUID] ?? []
-                    candidates.append(data)
-                    self.listPendingCandidates[callUUID] = candidates
-                    Logger.call.info(category: "CallService", message: "[\(data.quoteMessageId)] Candidate is saved")
-                } else {
-                    self.handleCandidate(callUUID: callUUID, data: data)
-                }
-            case .KRAKEN_PUBLISH:
-                self.handlePublish(data: data)
-            case .KRAKEN_INVITE:
-                if isListPendingMessage && isTimedOut {
-                    let invitation = Message.createKrakenMessage(conversationId: data.conversationId,
-                                                                 userId: data.userId,
-                                                                 category: .KRAKEN_INVITE,
-                                                                 createdAt: data.createdAt)
-                    MessageDAO.shared.insertMessage(message: invitation, messageSource: MessageDAO.LocalMessageSource.callService)
-                    Logger.call.info(category: "CallService", message: "[\(data.conversationId)] Outdated invitation is saved to db")
-                } else {
-                    // TODO: Invitations with LIST_PENDING could be handled more precisely
-                    // For example, A invites me, B invites me, then A cancelled his invitation and invites me again
-                    // Since cancel message is only associated with conversation_id, it needs some ref counting
-                    // mechanism to determine whether this invitation should be presented or not
-                    self.handleInvitation(data: data)
-                }
-            case .KRAKEN_END:
-                self.handleKrakenEnd(data: data)
-            case .KRAKEN_CANCEL:
-                self.handleKrakenCancel(data: data)
-            case .KRAKEN_DECLINE:
-                self.handleKrakenDecline(data: data)
-            default:
-                Logger.call.error(category: "CallService", message: "Unhandled category: \(category)")
+        } catch {
+            client.logs.call.warning(category: "CallService", message: "System rejected start call: \(error)")
+            let isAlreadyEnded = call.state == .disconnecting
+            await call.end(
+                reason: .failed,
+                by: .local,
+                sendSignal: false,
+                recordHistory: false,
+            ).value
+            if !isAlreadyEnded {
+                presenter?.alert(error: error)
             }
+            finishCall(id: uuid, reason: .failed, side: .local)
         }
     }
     
 }
 
-// MARK: - UI Interface
+// MARK: - CallHost Callbacks
 extension CallService {
     
-    func alert(error: Error) {
-        let content: String
-        if let error = error as? CallError {
-            content = error.alertContent
-        } else {
-            content = R.string.localizable.call_failed()
+    /// Called by `CallHost` after resolving the signed-in session for an incoming VoIP push.
+    /// Takes the ownership of `activeCallKeepAlive` only if the call is adopted. `CallHost` holds CallKit
+    /// actions until this returns.
+    func adoptIncomingVoIPCall(
+        payload: VoIPPushPayload,
+        activeCallKeepAlive: ProcessKeepAliveToken?,
+    ) async -> VoIPAdoptionResult {
+        guard !isInvalidated else {
+            return .failed
         }
-        Queue.main.autoAsync {
-            guard
-                let scene = UIApplication.shared.firstWindowScene,
-                let controller = scene.keyWindow?.rootViewController
-            else {
-                return
+        let uuid = payload.callUUID
+        switch payload {
+        case .peer:
+            handledCallIDs.insert(uuid)
+            let messageExists = (try? await client.messages.messageExists(id: uuid.uuidString.lowercased())) ?? false
+            guard !messageExists, !endedCallIDs.contains(uuid) else {
+                client.logs.call.info(category: "CallService", message: "VoIP peer call \(uuid.uuidString.lowercased()) already handled; ending")
+                return .alreadyHandled
             }
-            switch error {
-            case CallError.microphonePermissionDenied:
-                controller.alertSettings(content)
-            default:
-                controller.alert(content)
-            }
+        case .group:
+            break
         }
-    }
-    
-    func showJoinGroupCallConfirmation(conversation: ConversationItem, memberIds ids: [String]) {
-        let controller = GroupCallConfirmationViewController(conversation: conversation, service: self)
-        controller.loadMembers(with: ids)
-        addViewControllerAsContainersChildIfNeeded(controller)
-        UIView.performWithoutAnimation(controller.view.layoutIfNeeded)
-        controller.showContentViewIfNeeded(animated: true)
-    }
-    
-    func setInterfaceMinimized(_ minimized: Bool, animated: Bool, completion: (() -> Void)? = nil) {
-        assert(Thread.isMainThread)
-        guard self.isInterfaceMinimized != minimized else {
-            return
+        guard let call = await makeIncomingCall(payload: payload) else {
+            return .failed
         }
-        self.isInterfaceMinimized = minimized
-        guard let min = UIApplication.shared.homeContainerViewController?.minimizedCallViewController else {
-            return
+        
+        guard await storeCall(call, key: payload.key, keepAlive: activeCallKeepAlive, requireIdle: false) else {
+            return .failed
         }
-        guard let max = self.viewController else {
-            return
-        }
-        let duration: TimeInterval = 0.3
-        let updateViews: () -> Void
-        let animationCompletion: (Bool) -> Void
-        if minimized {
-            min.call = activeCall
-            min.setViewHidden(true)
-            updateViews = {
-                max.hideContentView(completion: nil)
-                min.setViewHidden(false)
-            }
-            animationCompletion = { (_) in
-                if self.isInterfaceMinimized {
-                    self.removeViewControllerAsContainersChildIfNeeded(max)
+        if case let .peer(peerUUID, _, _) = payload,
+           let pending = pendingOffers.removeValue(forKey: peerUUID)
+        {
+            pending.task.cancel()
+            enqueueSignalTask(for: payload.key) { [weak self] in
+                guard let self, !self.isInvalidated else {
+                    return
                 }
-                completion?()
-            }
-        } else {
-            addViewControllerAsContainersChildIfNeeded(max)
-            updateViews = {
-                min.setViewHidden(true)
-                max.showContentViewIfNeeded(animated: true)
-            }
-            animationCompletion = { (_) in
-                min.call = nil
-                completion?()
-            }
-        }
-        if animated {
-            UIView.animate(withDuration: duration,
-                           animations: updateViews,
-                           completion: animationCompletion)
-        } else {
-            UIView.performWithoutAnimation {
-                updateViews()
-                animationCompletion(true)
-            }
-        }
-        Logger.call.info(category: "CallService", message: "Interface minimized: \(minimized)")
-    }
-    
-    func showCallingInterface(call: Call, animated: Bool) {
-        let viewController: CallViewController
-        if let controller = self.viewController {
-            viewController = controller
-        } else {
-            viewController = CallViewController(service: self)
-            viewController.loadViewIfNeeded()
-            self.viewController = viewController
-        }
-        addViewControllerAsContainersChildIfNeeded(viewController)
-        UIView.performWithoutAnimation {
-            viewController.reload(call: call)
-            viewController.view.layoutIfNeeded()
-        }
-        viewController.showContentViewIfNeeded(animated: animated)
-        isInterfaceMinimized = false
-    }
-    
-    func dismissCallingInterface() {
-        var needsLockScreen: Bool {
-            !ScreenLockManager.shared.isLastAuthenticationStillValid && ScreenLockManager.shared.needsBiometricAuthentication
-        }
-        if needsLockScreen {
-            ScreenLockManager.shared.showUnlockScreenView()
-        }
-        viewController?.disableConnectionDurationTimer()
-        viewController?.hideContentView(completion: {
-            guard self.activeCall == nil else {
-                return
-            }
-            if let viewController = self.viewController {
-                self.removeViewControllerAsContainersChildIfNeeded(viewController)
-                self.viewController = nil
-            }
-            if needsLockScreen {
-                ScreenLockManager.shared.showUnlockScreenView()
-            }
-        })
-        if let mini = UIApplication.shared.homeContainerViewController?.minimizedCallViewControllerIfLoaded {
-            mini.setViewHidden(true)
-            mini.updateViewSize()
-            mini.panningController.placeViewNextToLastOverlayOrTopRight()
-            Logger.call.info(category: "CallService", message: "Minimized call view dismissed")
-        }
-    }
-    
-    func addViewControllerAsContainersChildIfNeeded(_ viewController: CallViewController) {
-        guard let container = UIApplication.shared.homeContainerViewController else {
-            return
-        }
-        guard viewController.parent == nil else {
-            return
-        }
-        container.addChild(viewController)
-        container.view.addSubview(viewController.view)
-        viewController.view.snp.makeEdgesEqualToSuperview()
-        viewController.didMove(toParent: container)
-    }
-    
-    func removeViewControllerAsContainersChildIfNeeded(_ viewController: CallViewController) {
-        guard viewController.parent != nil else {
-            return
-        }
-        viewController.willMove(toParent: nil)
-        viewController.view.removeFromSuperview()
-        viewController.removeFromParent()
-    }
-    
-}
-
-// MARK: - Calling Interface
-extension CallService {
-    
-    func makePeerCall(with remoteUser: UserItem) {
-        assert(Thread.isMainThread)
-        let call = OutgoingPeerCall(uuid: UUID(),
-                                    remoteUser: remoteUser)
-        makeCall(call)
-    }
-    
-    func makeGroupCall(conversation: ConversationItem, invitees: [UserItem]) {
-        assert(Thread.isMainThread)
-        Logger.call.info(category: "CallService", message: "New group call from user action")
-        let call = GroupCall(conversation: conversation,
-                             isOutgoing: true,
-                             inviters: [],
-                             invitees: invitees)
-        makeCall(call)
-    }
-    
-    func requestAnswerCall(with uuid: UUID) {
-        assert(Thread.isMainThread)
-        guard let call = call(with: uuid) else {
-            dismissCallingInterface()
-            return
-        }
-        adapter.requestAnswerCall(call) { error in
-            guard let error = error else {
-                return
-            }
-            Queue.main.autoSync(execute: self.dismissCallingInterface)
-            Logger.call.error(category: "CallService", message: "Request answer call failed: \(error)")
-        }
-    }
-    
-    /// completion is called on main queue with true on success, false on failure
-    func requestSetMute(with uuid: UUID, muted: Bool, completion: @escaping Call.Completion) {
-        assert(Thread.isMainThread)
-        guard let call = call(with: uuid) else {
-            completion(CallError.missingCall(uuid: uuid))
-            return
-        }
-        adapter.requestSetMute(call, muted: muted) { error in
-            Queue.main.autoSync {
-                completion(error)
-            }
-        }
-    }
-    
-    func requestEndCall(with uuid: UUID) {
-        assert(Thread.isMainThread)
-        guard let call = call(with: uuid) else {
-            dismissCallingInterface()
-            return
-        }
-        Logger.call.info(category: "CallService", message: "Request end call: \(call.uuidString)")
-        adapter.requestEndCall(call) { error in
-            guard let error = error else {
-                return
-            }
-            Queue.main.autoSync(execute: self.dismissCallingInterface)
-            Logger.call.error(category: "CallService", message: "Request end call failed: \(error)")
-        }
-    }
-    
-    func setAudioOutput(_ output: AudioOutput) {
-        RTCDispatcher.dispatchAsync(on: .typeAudioSession) {
-            let session = RTCAudioSession.sharedInstance()
-            guard session.isActive else {
-                return
-            }
-            session.lockForConfiguration()
-            defer {
-                session.unlockForConfiguration()
-            }
-            do {
-                switch output {
-                case .builtInReceiver, .other:
-                    try session.overrideOutputAudioPort(.none)
-                case .builtInSpeaker:
-                    try session.overrideOutputAudioPort(.speaker)
+                await self.handlePeerOffer(signal: pending.signal, uuid: peerUUID)
+                for candidate in pending.candidates {
+                    self.handlePeerCandidate(callUUID: peerUUID, signal: candidate)
                 }
-                DispatchQueue.main.sync {
-                    self.audioOutput = output
-                    NotificationCenter.default.post(name: Self.audioOutputDidChangeNotification, object: self)
-                }
-            } catch {
-                Logger.call.error(category: "CallService", message: "RTCAudioSession failed to update config: \(error)")
             }
         }
+        if call.state == .incoming {
+            call.scheduleUnansweredTimer()
+        }
+        let localizedName = call.localizedName
+        callHost.updateCall(id: uuid, localizedName: localizedName)
+        schedulePendingSignalDrain()
+        client.logs.call.info(category: "CallService", message: "Adopted VoIP call from: \(localizedName), uuid: \(uuid.uuidString.lowercased())")
+        return .adopted
     }
     
-}
-
-// MARK: - CallAdapter Callback
-extension CallService {
-    
-    func performStartCall(uuid: UUID, completion: @escaping Call.Completion) {
-        assert(Thread.isMainThread)
-        Logger.call.info(category: "CallService", message: "Perform start call: \(uuid)")
-        guard let call = call(with: uuid) else {
-            completion(CallError.missingCall(uuid: uuid))
-            Logger.call.error(category: "CallService", message: "Missing call with: \(uuid) in performStartCall")
+    /// Called by `CallHost` when CallKit blocks a VoIP push (e.g., Do Not Disturb or block list).
+    /// Sends the decline signal and persists local call history so the remote caller stops ringing.
+    func handleBlockedVoIPCall(
+        payload: VoIPPushPayload,
+        error: CallError,
+    ) async {
+        guard !isInvalidated else {
             return
         }
-        if let call = call as? OutgoingPeerCall {
-            adapter.reportCall(call, callerNameUpdatedWith: call.localizedName)
-            call.sendOffer(completion: completion)
-            showCallingInterface(call: call, animated: true)
-        } else if let call = call as? GroupCall {
-            self.groupCallUUIDs[call.conversationId] = uuid
-            call.connect(isRestarting: false, completion: completion)
-            showCallingInterface(call: call, animated: true)
-        } else {
-            completion(CallError.inconsistentCallStarted)
-            Logger.call.error(category: "CallService", message: "Call cannot be started: \(call)")
+        let uuid = payload.callUUID
+        await client.beginCallMessaging(id: uuid)
+        let messageExists: Bool
+        switch payload {
+        case .peer:
+            handledCallIDs.insert(uuid)
+            endedCallIDs.insert(uuid)
+            messageExists = (try? await client.messages.messageExists(id: uuid.uuidString.lowercased())) ?? false
+        case .group:
+            messageExists = false
         }
+        if !messageExists, let call = await makeIncomingCall(payload: payload) {
+            await call.end(
+                reason: Call.EndedReason(error: error),
+                by: .local,
+                sendSignal: true,
+                recordHistory: true,
+            ).value
+        }
+        await client.endCallMessaging(id: uuid)
     }
     
-    func performAnswerCall(uuid: UUID, completion: @escaping Call.Completion) {
-        assert(Thread.isMainThread)
-        Logger.call.info(category: "CallService", message: "Perform answer call: \(uuid)")
-        guard let call = calls[uuid] else {
-            completion(CallError.missingCall(uuid: uuid))
-            Logger.call.error(category: "CallService", message: "Missing call with: \(uuid) in performAnswerCall")
-            return
+    func performStartCall(id: UUID) async -> Bool {
+        guard !isInvalidated, let entry = entries[id] else {
+            client.logs.call.error(category: "CallService", message: "Missing call \(id) in performStart")
+            return false
         }
-        calls.removeValue(forKey: uuid)
-        activeCall = call
-        if let call = call as? IncomingPeerCall {
-            call.requestAnswer(completion: completion)
-            showCallingInterface(call: call, animated: true)
-        } else if let call = call as? GroupCall {
-            call.connect(isRestarting: false, completion: completion)
-            showCallingInterface(call: call, animated: true)
-        } else {
-            completion(CallError.inconsistentCallAnswered)
-            Logger.call.error(category: "CallService", message: "Call cannot be answered: \(call)")
+        activeCallID = id
+        presenter?.showCallingInterface(call: entry.call, animated: true)
+        if entry.call is OutgoingPeerCall {
+            callHost.updateCall(id: id, localizedName: entry.call.localizedName)
         }
+        return await connect(entry.call)
     }
     
-    func performEndCall(uuid: UUID, completion: @escaping Call.Completion) {
-        assert(Thread.isMainThread)
-        Logger.call.info(category: "CallService", message: "Perform end call: \(uuid)")
-        guard let call = call(with: uuid) else {
-            completion(CallError.missingCall(uuid: uuid))
-            Logger.call.error(category: "CallService", message: "Missing call with: \(uuid) in performEndCall")
-            return
+    func performAnswerCall(id: UUID) async -> Bool {
+        guard !isInvalidated, let entry = entries[id] else {
+            client.logs.call.error(category: "CallService", message: "Missing call \(id) in performAnswer")
+            return false
         }
-        let reason: Call.EndedReason
-        switch call.state {
+        guard entry.call.state == .incoming else {
+            client.logs.call.warning(category: "CallService", message: "Call \(id) is not waiting for an answer")
+            return false
+        }
+        activeCallID = id
+        presenter?.showCallingInterface(call: entry.call, animated: true)
+        return await connect(entry.call)
+    }
+    
+    func performEndCall(id: UUID) async -> Bool {
+        guard !isInvalidated, let entry = entries[id] else {
+            client.logs.call.error(category: "CallService", message: "Missing call \(id) in performEnd")
+            return false
+        }
+        let reason: Call.EndedReason = switch entry.call.state {
         case .incoming:
-            reason = .declined
+            .declined
         case .outgoing:
-            reason = .cancelled
+            .cancelled
         default:
-            reason = .ended
+            .ended
         }
-        call.end(reason: reason, by: .local) {
-            completion(nil)
+        await entry.call.end(
+            reason: reason,
+            by: .local,
+            sendSignal: true,
+            recordHistory: true,
+        ).value
+        return true
+    }
+    
+    func performSetMuted(id: UUID, isMuted: Bool) -> Bool {
+        guard !isInvalidated, let entry = entries[id] else {
+            return false
+        }
+        entry.call.isMuted = isMuted
+        return true
+    }
+    
+    func handleVoIPTokenChanged(_ state: VoIPTokenState) {
+        guard !isInvalidated else {
+            return
+        }
+        syncVoIPTokenIfNeeded(state)
+    }
+    
+    func handleAudioSessionActivated() {
+        guard !isInvalidated else {
+            return
+        }
+        if let activeID = activeCallID,
+           let peerCall = entries[activeID]?.call as? PeerCall,
+           peerCall.state == .outgoing
+        {
+            callHost.audioController.playOutgoingRingtone()
         }
     }
     
-    /// Returns nil on success, error on failure
-    func performSetMute(uuid: UUID, muted: Bool) -> Error? {
-        assert(Thread.isMainThread)
-        if let call = call(with: uuid) {
-            call.isMuted = muted
-            return nil
-        } else {
-            return CallError.missingCall(uuid: uuid)
+    func handleAudioOutputChanged() {
+        guard !isInvalidated else {
+            return
+        }
+        presenter?.didChangeAudioOutput()
+    }
+    
+    func handleSystemReset() {
+        guard !isInvalidated else {
+            return
+        }
+        client.logs.call.warning(category: "CallService", message: "Handling CallKit provider reset")
+        let allCalls = entries.values.map(\.call)
+        for call in allCalls {
+            call.fail()
         }
     }
     
-    func audioSessionDidActivated(_ audioSession: AVAudioSession) {
-        assert(Thread.isMainThread)
-        if let call = activeCall as? PeerCall, call.state == .outgoing {
-            ringtonePlayer.play(ringtone: .outgoing)
+    /// Returns `nil` if it's a group call whose conversation is missing or quit.
+    private func makeIncomingCall(payload: VoIPPushPayload) async -> Call? {
+        switch payload {
+        case let .peer(uuid, userID, fullName):
+            if let user = try? await client.users.fetchItem(id: userID) {
+                return IncomingPeerCall(uuid: uuid, client: client, remoteUser: user)
+            } else {
+                return IncomingPeerCall(
+                    uuid: uuid,
+                    client: client,
+                    remoteUserID: userID,
+                    remoteUsername: fullName,
+                )
+            }
+        case let .group(uuid, conversationID, inviterID, _):
+            guard let conversation = try? await client.conversations.fetchItem(id: conversationID),
+                  conversation.status != ConversationStatus.quit.rawValue
+            else {
+                client.logs.call.info(category: "CallService", message: "VoIP group call conversation missing or quit: \(conversationID)")
+                return nil
+            }
+            let inviters: [UserItem] = if let inviter = try? await client.users.fetchItem(id: inviterID) {
+                [inviter]
+            } else {
+                []
+            }
+            return GroupCall(
+                uuid: uuid,
+                client: client,
+                membersManager: membersManager,
+                conversation: conversation,
+                currentUser: currentUserItem,
+                isOutgoing: false,
+                inviters: inviters,
+                invitees: [],
+            )
+        }
+    }
+    
+    private func connect(_ call: Call) async -> Bool {
+        do {
+            try await call.connect()
+            return true
+        } catch {
+            call.log(.error, "Failed to start connecting: \(error)")
+            if call.isOutgoing && call.state != .disconnecting {
+                presenter?.alert(error: error)
+            }
+            // Does nothing if it's failed because of the call has been ended
+            await call.fail().value
+            return false
         }
     }
     
 }
 
-// MARK: - Call Workers
+// MARK: - Client & Call Event Handlers
 extension CallService {
     
-    private func makeCall(_ call: Call) {
-        assert(Thread.isMainThread)
-        guard WebSocketService.shared.isConnected else {
-            alert(error: CallError.networkFailure)
+    private func handleAccountUpdate(_ account: Account) {
+        guard !isInvalidated else {
             return
         }
-        guard !hasCall else {
-            alert(error: CallError.busy)
+        currentUserItem = UserItem.createUser(
+            userId: account.userID,
+            fullName: account.fullName,
+            identityNumber: account.identityNumber,
+            avatarUrl: account.avatarURL,
+            appId: nil,
+            membership: account.userMembership,
+        )
+    }
+    
+    private func handleMessagingEvent(_ event: MessagingEvent) {
+        guard !isInvalidated else {
             return
         }
-        requestRecordPermission {
-            self.reloadCallAdapter()
-            Logger.call.info(category: "CallService", message: "Call started with UUID: \(call.uuid)")
-            if let confirmation = UIApplication.shared.homeContainerViewController?.children.compactMap({ $0 as? GroupCallConfirmationViewController }).first {
-                self.removeViewControllerAsContainersChildIfNeeded(confirmation)
-                self.showCallingInterface(call: call, animated: false)
+        switch event {
+        case let .callSignalReceived(signal):
+            enqueueIncomingSignal(signal)
+        case let .senderKeyChanged(conversationID, userID, sessionID):
+            if let call = groupCall(for: conversationID) {
+                call.handleSenderKeyChanged(userID: userID, sessionID: sessionID)
             }
-            self.blazeProcessingQueue.async {
-                try? AudioSession.shared.activate(client: self)
-                DispatchQueue.main.async {
-                    // The completion block passed to CallKit may get called before or after the CXStartCallAction
-                    // is requested to perform by CXProvider. To guarantee the call exists when it trys to start
-                    // with a UUID, we put that call into pending list before requesting the adapter to start it.
-                    self.calls[call.uuid] = call
-                    self.adapter.requestStartCall(call) { error in
-                        Queue.main.autoSync {
-                            self.calls[call.uuid] = nil
-                            if let error = error {
-                                self.alert(error: error)
-                                Logger.call.warn(category: "CallService", message: "Adapter reports error on start call: \(error)")
-                            } else {
-                                self.activeCall = call
-                            }
-                        }
-                    }
+        case let .groupParticipantsChanged(conversationID):
+            membersManager.handleParticipantsChanged(conversationID: conversationID)
+        default:
+            break
+        }
+    }
+    
+    private func handleLifecycleEvent(_ event: MixinClient.LifecycleEvent) async {
+        guard !isInvalidated else {
+            return
+        }
+        switch event {
+        case .didResumeAccess:
+            schedulePendingSignalDrain()
+        case .clockSkewDetected:
+            for pending in pendingOffers.values {
+                pending.task.cancel()
+            }
+            pendingOffers.removeAll()
+            let activeCalls = Array(entries.values.map(\.call))
+            for call in activeCalls {
+                await call.end(
+                    reason: .failed,
+                    by: .local,
+                    sendSignal: false,
+                    recordHistory: true,
+                ).value
+            }
+        case .invalidated:
+            await invalidate()
+        }
+    }
+    
+    private func handleCallEvent(id: UUID, event: Call.Event) {
+        guard !isInvalidated, let entry = entries[id] else {
+            return
+        }
+        // The ringtone may belong to another call
+        let isRingtoneOwner = id == activeCallID || entries.count == 1
+        switch event {
+        case let .stateChanged(oldState, newState):
+            switch newState {
+            case .incoming, .outgoing, .restarting:
+                break
+            case .connecting:
+                if isRingtoneOwner {
+                    callHost.audioController.stopRingtone()
+                }
+                if entry.call is OutgoingPeerCall {
+                    callHost.reportOutgoingConnecting(id: id)
+                }
+            case .connected:
+                if oldState == .connecting {
+                    callHost.audioController.vibrateOnce()
+                }
+                if entry.call is OutgoingPeerCall {
+                    callHost.reportOutgoingConnected(id: id)
+                }
+            case .disconnecting:
+                if isRingtoneOwner {
+                    callHost.audioController.stopRingtone()
+                }
+            }
+            
+        case let .localizedNameUpdated(name):
+            callHost.updateCall(id: id, localizedName: name)
+            
+        case let .ended(reason, side):
+            finishCall(id: id, reason: reason, side: side)
+        }
+    }
+    
+    private func schedulePendingSignalDrain() {
+        pendingDrainTask?.cancel()
+        let client = self.client
+        pendingDrainTask = Task {
+            do {
+                _ = try await client.drainPendingCallSignals(
+                    callTimeout: Call.timeoutInterval,
+                    now: Date(),
+                )
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error),
+                   (error as? MixinClientError) != .migrationRequiredInMainApp
+                {
+                    client.logs.call.error(category: "CallService", message: "Failed to drain pending call signals: \(error)")
                 }
             }
         }
     }
     
-}
-
-// MARK: - Call Update Handlers
-extension CallService {
-    
-    @objc private func callStateDidChange(_ notification: Notification) {
-        guard let call = notification.object as? Call else {
+    private func syncVoIPTokenIfNeeded(_ state: VoIPTokenState) {
+        let tokenValue: String
+        let isRemoval: Bool
+        switch state {
+        case .unknown:
             return
+        case let .token(token):
+            tokenValue = token
+            isRemoval = false
+        case .remove:
+            tokenValue = Self.voipTokenRemoveValue
+            isRemoval = true
         }
-        guard let oldState = notification.userInfo?[Call.UserInfoKey.oldState] as? Call.State else {
-            return
-        }
-        switch call.state {
-        case .incoming, .outgoing:
-            break
-        case .connecting:
-            ringtonePlayer.stop()
-            if call is OutgoingPeerCall {
-                adapter.reportOutgoingCallStartedConnecting(call)
+        voipTokenSyncTask?.cancel()
+        let client = self.client
+        voipTokenSyncTask = Task { [weak self] in
+            await client.managedTaskQueue.cancel(key: SyncVoIPTokenTask.taskKey)
+            guard let self, !Task.isCancelled, !self.isInvalidated else {
+                return
             }
-        case .connected:
-            let justConnected = oldState == .connecting
-            if justConnected {
-                Vibrator.vibrateOnce()
-            }
-            if call is OutgoingPeerCall {
-                adapter.reportOutgoingCallConnected(call)
-            }
-        case .restarting:
-            break
-        case .disconnecting:
-            ringtonePlayer.stop()
+            let task = SyncVoIPTokenTask(
+                client: client,
+                tokenValue: tokenValue,
+                isRemoval: isRemoval,
+            )
+            await client.managedTaskQueue.enqueue(task)
         }
     }
     
-    @objc private func callDidEnd(_ notification: Notification) {
-        guard
-            let call = notification.object as? Call,
-            let reason = notification.userInfo?[Call.UserInfoKey.endedReason] as? Call.EndedReason,
-            let side = notification.userInfo?[Call.UserInfoKey.endedSide] as? Call.EndedSide
-        else {
+}
+
+// MARK: - Incoming Signal Routing
+extension CallService {
+    
+    private func enqueueIncomingSignal(_ signal: IncomingCallSignal) {
+        let key: CallKey
+        switch signal.category {
+        case .krakenInvite, .krakenPublish, .krakenEnd, .krakenCancel, .krakenDecline:
+            key = .group(conversationID: signal.conversationID)
+        default:
+            // Signals refer to the call with `quoteMessageID`, except the first offer whose `messageID` is the call
+            let isNewOffer = signal.category == .webRTCAudioOffer && signal.quoteMessageID.isEmpty
+            guard let uuid = UUID(uuidString: isNewOffer ? signal.messageID : signal.quoteMessageID) else {
+                client.logs.call.error(category: "CallService", message: "\(signal.category) with invalid UUID: \(signal.messageID), quoting: \(signal.quoteMessageID)")
+                return
+            }
+            if isNewOffer {
+                handledCallIDs.insert(uuid)
+            }
+            key = .peer(uuid)
+        }
+        enqueueSignalTask(for: key) { [weak self] in
+            await self?.handleIncomingSignal(signal, key: key)
+        }
+    }
+    
+    /// Runs operations of the same call one by one, in the order they are enqueued.
+    private func enqueueSignalTask(
+        for key: CallKey,
+        operation: @escaping @MainActor () async -> Void,
+    ) {
+        let id = UUID()
+        let previous = signalTasks[key]?.task
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            guard !Task.isCancelled else {
+                return
+            }
+            await operation()
+            self?.removeSignalTask(id: id, for: key)
+        }
+        signalTasks[key] = SignalTask(id: id, task: task)
+    }
+    
+    private func removeSignalTask(id: UUID, for key: CallKey) {
+        // A newer one may have been enqueued
+        if signalTasks[key]?.id == id {
+            signalTasks.removeValue(forKey: key)
+        }
+    }
+    
+    private func handleIncomingSignal(_ signal: IncomingCallSignal, key: CallKey) async {
+        let adoptionResult = await callHost.waitForPendingAdoption(key: key)
+        guard !isInvalidated, !Task.isCancelled else {
             return
         }
-        if activeCall == call {
-            activeCall = nil
-        }
-        calls.removeValue(forKey: call.uuid)
-        adapter.reportCall(call, endedByReason: reason, side: side)
-        if !hasCall {
-            dismissCallingInterface()
-            isInterfaceMinimized = false
-            reloadCallAdapter()
-            blazeProcessingQueue.async {
-                try? AudioSession.shared.deactivate(client: self, notifyOthersOnDeactivation: false)
+        let isEndedByPush = adoptionResult == .alreadyHandled || (adoptionResult == .adopted && entry(for: key) == nil)
+        
+        switch signal.category {
+        case .webRTCAudioOffer:
+            guard case let .peer(uuid) = key else {
+                return
             }
-            if UIApplication.shared.applicationState == .background {
-                Logger.call.info(category: "CallService", message: "Scheduled bg task ending")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-                    // This could be done better with per-message notification about delivery status
-                    // Currently there's no such mechanism, leave it with time-based delay
-                    guard !self.hasCall else {
+            guard signal.quoteMessageID.isEmpty else {
+                handlePeerRestartOffer(signal: signal, uuid: uuid)
+                return
+            }
+            guard !isEndedByPush, !endedCallIDs.contains(uuid) else {
+                client.logs.call.info(category: "CallService", message: "[\(signal.messageID)] Drop offer, call has ended")
+                return
+            }
+            guard signal.isListPendingMessage && entries[uuid] == nil else {
+                await handlePeerOffer(signal: signal, uuid: uuid)
+                return
+            }
+            if signal.isTimedOut {
+                client.logs.call.info(category: "CallService", message: "[\(signal.messageID)] Offer from LIST_PENDING is timed out")
+                let draft = LocalCallHistoryDraft(
+                    messageID: signal.messageID,
+                    conversationID: signal.conversationID,
+                    userID: signal.userID,
+                    category: .webRTCAudioCancel,
+                    mediaDuration: 0,
+                    status: .delivered,
+                    quoteMessageID: nil,
+                    createdAt: signal.historyCreatedAt,
+                    isDisappearing: false,
+                )
+                _ = try? await client.recordCallHistoryMessage(draft)
+            } else {
+                let existingCandidates = pendingOffers[uuid]?.candidates ?? []
+                pendingOffers[uuid]?.task.cancel()
+                let task = Task { @MainActor [weak self] in
+                    do {
+                        try await Task.sleep(for: Self.listPendingMessageDelay)
+                    } catch {
                         return
                     }
-                    self.endBackgroundTaskIfNeeded()
+                    self?.enqueueSignalTask(for: key) { [weak self] in
+                        await self?.flushPendingOffer(uuid: uuid, signal: signal)
+                    }
                 }
-            } else {
-                endBackgroundTaskIfNeeded()
+                pendingOffers[uuid] = PendingOfferEntry(
+                    signal: signal,
+                    task: task,
+                    candidates: existingCandidates,
+                )
+                client.logs.call.info(category: "CallService", message: "[\(signal.messageID)] Offer from LIST_PENDING buffered")
             }
+            
+        case .webRTCAudioAnswer:
+            await handlePeerAnswer(signal: signal)
+            
+        case .webRTCAudioCancel, .webRTCAudioDecline, .webRTCAudioBusy, .webRTCAudioFailed, .webRTCAudioEnd:
+            guard case let .peer(uuid) = key else {
+                return
+            }
+            let pending = pendingOffers.removeValue(forKey: uuid)
+            pending?.task.cancel()
+            if entries[uuid] != nil {
+                await handlePeerEnd(uuid: uuid, category: signal.category, signal: signal)
+            } else if pending != nil {
+                let draft = LocalCallHistoryDraft(
+                    messageID: signal.quoteMessageID,
+                    conversationID: signal.conversationID,
+                    userID: signal.userID,
+                    category: signal.category,
+                    mediaDuration: 0,
+                    status: .delivered,
+                    quoteMessageID: nil,
+                    createdAt: signal.historyCreatedAt,
+                    isDisappearing: false,
+                )
+                _ = try? await client.recordCallHistoryMessage(draft)
+                client.logs.call.info(category: "CallService", message: "[\(signal.quoteMessageID)] Removed buffered offer due to: \(signal.category)")
+            } else {
+                await handlePeerEnd(uuid: uuid, category: signal.category, signal: signal)
+            }
+            
+        case .webRTCICECandidate:
+            guard case let .peer(uuid) = key else {
+                return
+            }
+            if pendingOffers[uuid] != nil {
+                pendingOffers[uuid]?.candidates.append(signal)
+                client.logs.call.info(category: "CallService", message: "[\(signal.quoteMessageID)] Candidate buffered")
+            } else {
+                handlePeerCandidate(callUUID: uuid, signal: signal)
+            }
+            
+        case .krakenPublish:
+            handleKrakenPublish(signal: signal)
+            
+        case .krakenInvite:
+            guard !isEndedByPush else {
+                client.logs.call.info(category: "CallService", message: "[\(signal.conversationID)] Drop invitation, call has ended")
+                return
+            }
+            // The notification extension may have received the invitation long before the app gets it
+            if signal.isTimedOut && (signal.isListPendingMessage || signal.fromPendingHandoff) {
+                let draft = LocalCallHistoryDraft.groupCall(
+                    conversationID: signal.conversationID,
+                    userID: signal.userID,
+                    category: .krakenInvite,
+                    createdAt: signal.historyCreatedAt,
+                )
+                _ = try? await client.recordCallHistoryMessage(draft)
+                client.logs.call.info(category: "CallService", message: "[\(signal.conversationID)] Outdated invitation saved to db")
+            } else {
+                await handleGroupInvitation(signal: signal)
+            }
+            
+        case .krakenEnd:
+            handleKrakenEnd(signal: signal)
+            
+        case .krakenCancel:
+            handleKrakenCancel(signal: signal)
+            
+        case .krakenDecline:
+            handleKrakenDecline(signal: signal)
+            
+        default:
+            client.logs.call.error(category: "CallService", message: "Unhandled category: \(signal.category)")
         }
     }
     
-    @objc private func callDidUpdateLocalizedName(_ notification: Notification) {
-        guard let call = notification.object as? Call else {
+    private func flushPendingOffer(uuid: UUID, signal: IncomingCallSignal) async {
+        guard !isInvalidated, let pending = pendingOffers.removeValue(forKey: uuid) else {
             return
         }
-        adapter.reportCall(call, callerNameUpdatedWith: call.localizedName)
+        client.logs.call.info(category: "CallService", message: "[\(signal.messageID)] Waking buffered offer with \(pending.candidates.count) candidates")
+        await handlePeerOffer(signal: signal, uuid: uuid)
+        for candidate in pending.candidates {
+            handlePeerCandidate(callUUID: uuid, signal: candidate)
+        }
     }
     
 }
@@ -901,148 +973,157 @@ extension CallService {
 // MARK: - Peer Call Handlers
 extension CallService {
     
-    private func handleOffer(data: BlazeMessageData, uuid: UUID) {
-        guard let user = UserDAO.shared.getUser(userId: data.userId) else {
-            Logger.call.error(category: "CallService", message: "Offer with inexisted user id: \(data.userId)")
-            return
-        }
-        guard
-            let sdpData = Data(base64URLEncoded: data.dataBase64),
-            let sdpString = String(data: sdpData, encoding: .utf8),
-            let sdp = RTCSessionDescription(jsonString: sdpString)
+    private func handlePeerRestartOffer(signal: IncomingCallSignal, uuid: UUID) {
+        guard let sdpString = signal.decodedContent,
+              let sdp = RTCSessionDescription(jsonString: sdpString)
         else {
-            Logger.call.error(category: "CallService", message: "Offer with invalid content: \(data.dataBase64)")
+            client.logs.call.error(category: "CallService", message: "Restart offer with invalid content: \(signal.blazeData.dataBase64)")
             return
         }
-        if data.quoteMessageId.isEmpty {
-            let (call, reportNewIncomingCall) = DispatchQueue.main.sync { () -> (IncomingPeerCall, Bool) in
-                if let call = self.call(with: uuid) as? IncomingPeerCall {
-                    call.remoteUser = user
-                    return (call, false)
-                } else {
-                    let call = IncomingPeerCall(uuid: uuid, remoteUser: user)
-                    self.calls[uuid] = call
-                    return (call, true)
-                }
-            }
-            Logger.call.info(category: "CallService", message: "New incoming peer call from: \(user.fullName), uuid: \(call.uuidString)")
-            try? AudioSession.shared.activate(client: self)
-            call.takeRemoteSDP(sdp) { error in
-                if let error = error {
-                    call.end(reason: .failed, by: .local)
-                    Logger.call.error(category: "CallService", message: "Failed to take remote SDP from offer: \(error)")
-                } else {
-                    DispatchQueue.main.async {
-                        guard reportNewIncomingCall else {
-                            return
-                        }
-                        self.adapter.reportNewIncomingCall(call) { error in
-                            guard let error = error else {
-                                return
-                            }
-                            let reason = Call.EndedReason(error: error)
-                            call.end(reason: reason, by: .local)
-                            Logger.call.info(category: "CallService", message: "Incoming call is blocked by adapter: \(error)")
-                        }
-                    }
-                }
-            }
-        } else {
-            DispatchQueue.main.sync {
-                guard let uuid = UUID(uuidString: data.quoteMessageId) else {
-                    Logger.call.error(category: "CallService", message: "Restart offer with invalid UUID: \(data.quoteMessageId)")
-                    return
-                }
-                guard let call = self.activeCall as? IncomingPeerCall, call.uuid == uuid else {
-                    Logger.call.info(category: "CallService", message: "No corresponding call with: \(data.quoteMessageId), drop the restart offer")
-                    return
-                }
-                Logger.call.info(category: "CallService", message: "Got restart offer for: \(call.uuidString)")
-                call.takeRemoteSDP(sdp) { error in
-                    guard let error = error else {
-                        return
-                    }
-                    Logger.call.error(category: "CallService", message: "Failed to restart call: \(call.uuidString), reason: \(error)")
-                    call.end(reason: .failed, by: .local)
-                }
-            }
+        guard activeCallID == uuid, let call = entries[uuid]?.call as? IncomingPeerCall else {
+            client.logs.call.info(category: "CallService", message: "No corresponding call with: \(signal.quoteMessageID), drop restart offer")
+            return
         }
+        client.logs.call.info(category: "CallService", message: "Got restart offer for: \(uuid.uuidString.lowercased())")
+        takeRemoteOffer(sdp, call: call, isRestart: true)
     }
     
-    private func handleAnswer(data: BlazeMessageData) {
-        guard let uuid = UUID(uuidString: data.quoteMessageId) else {
-            Logger.call.error(category: "CallService", message: "Answer with invalid UUID: \(data.messageId)")
+    private func handlePeerOffer(signal: IncomingCallSignal, uuid: UUID) async {
+        guard !isInvalidated, !endedCallIDs.contains(uuid) else {
             return
         }
-        guard
-            let sdpData = Data(base64URLEncoded: data.dataBase64),
-            let sdpString = String(data: sdpData, encoding: .utf8),
-            let sdp = RTCSessionDescription(jsonString: sdpString)
+        guard let user = try? await client.users.fetchItem(id: signal.userID) else {
+            client.logs.call.error(category: "CallService", message: "Offer with non-existent user id: \(signal.userID)")
+            return
+        }
+        guard !isInvalidated else {
+            return
+        }
+        guard let sdpString = signal.decodedContent,
+              let sdp = RTCSessionDescription(jsonString: sdpString)
         else {
-            Logger.call.error(category: "CallService", message: "Answer with invalid content: \(data.dataBase64)")
+            client.logs.call.error(category: "CallService", message: "Offer with invalid content: \(signal.blazeData.dataBase64)")
             return
         }
-        DispatchQueue.main.async {
-            guard let call = self.call(with: uuid) as? OutgoingPeerCall else {
-                Logger.call.info(category: "CallService", message: "Got answer without corresponding call: \(data.quoteMessageId)")
+        
+        let metadata = CallDisplayMetadata(
+            handleValue: user.userId,
+            localizedName: user.fullName,
+            isGroup: false,
+        )
+        let claim = await callHost.claimIncomingCall(
+            key: .peer(uuid),
+            metadata: metadata,
+        )
+        switch claim {
+        case .alreadyHandled:
+            client.logs.call.info(category: "CallService", message: "[\(signal.messageID)] Drop offer, call has been handled via push")
+            
+        case let .alreadyAdopted(existingUUID):
+            guard let existing = entries[existingUUID]?.call as? IncomingPeerCall else {
+                client.logs.call.info(category: "CallService", message: "[\(signal.messageID)] Drop offer, adopted call already ended")
                 return
             }
-            call.takeRemoteAnswer(sdp: sdp) { error in
-                guard let error = error else {
-                    return
-                }
-                call.end(reason: .failed, by: .local)
-                Logger.call.error(category: "CallService", message: "Failed to take remote SDP from answer: \(error)")
+            client.logs.call.info(category: "CallService", message: "[\(signal.messageID)] Got offer of an adopted call from: \(user.fullName)")
+            existing.remoteUser = user
+            takeRemoteOffer(sdp, call: existing, isRestart: false)
+            
+        case let .reserved(reservedUUID):
+            let call = IncomingPeerCall(uuid: reservedUUID, client: client, remoteUser: user)
+            guard await storeCall(call, key: .peer(reservedUUID), keepAlive: nil, requireIdle: false) else {
+                callHost.reportCallEnded(id: reservedUUID, reason: .failed, side: .local)
+                return
+            }
+            client.logs.call.info(category: "CallService", message: "New incoming peer call from: \(user.fullName), uuid: \(reservedUUID.uuidString.lowercased())")
+            takeRemoteOffer(sdp, call: call, isRestart: false)
+            // It may wait for the user to grant microphone permission. Don't block signals of this call.
+            Task {
+                await self.reportIncomingCall(call, metadata: metadata)
             }
         }
     }
     
-    private func handlePeerCallEnd(uuid: UUID, category: MessageCategory, data: BlazeMessageData) {
+    /// Doesn't wait for the connection if the call has been answered.
+    private func takeRemoteOffer(
+        _ sdp: RTCSessionDescription,
+        call: IncomingPeerCall,
+        isRestart: Bool,
+    ) {
+        do {
+            try call.takeRemoteSDP(sdp, isRestart: isRestart)
+        } catch {
+            call.log(.error, "Failed to take remote SDP from offer: \(error)")
+            call.fail()
+        }
+    }
+    
+    private func handlePeerAnswer(signal: IncomingCallSignal) async {
+        guard let uuid = UUID(uuidString: signal.quoteMessageID) else {
+            client.logs.call.error(category: "CallService", message: "Answer with invalid UUID: \(signal.messageID)")
+            return
+        }
+        guard let sdpString = signal.decodedContent,
+              let sdp = RTCSessionDescription(jsonString: sdpString)
+        else {
+            client.logs.call.error(category: "CallService", message: "Answer with invalid content: \(signal.blazeData.dataBase64)")
+            return
+        }
+        guard let call = entries[uuid]?.call as? OutgoingPeerCall else {
+            client.logs.call.info(category: "CallService", message: "Got answer without corresponding call: \(signal.quoteMessageID)")
+            return
+        }
+        do {
+            try await call.takeRemoteAnswer(sdp: sdp)
+        } catch {
+            call.log(.error, "Failed to take remote SDP from answer: \(error)")
+            call.fail()
+        }
+    }
+    
+    private func handlePeerEnd(uuid: UUID, category: MessageCategory, signal: IncomingCallSignal) async {
         let reason: Call.EndedReason
         switch category {
-        case .WEBRTC_AUDIO_CANCEL:
+        case .webRTCAudioCancel:
             reason = .cancelled
-        case .WEBRTC_AUDIO_DECLINE:
+        case .webRTCAudioDecline:
             reason = .declined
-        case .WEBRTC_AUDIO_BUSY:
+        case .webRTCAudioBusy:
             reason = .busy
-        case .WEBRTC_AUDIO_FAILED:
+        case .webRTCAudioFailed:
             reason = .failed
-        case.WEBRTC_AUDIO_END:
+        case .webRTCAudioEnd:
             reason = .ended
         default:
-            Logger.call.info(category: "CallService", message: "Invalid end call category: \(data.category)")
+            client.logs.call.info(category: "CallService", message: "Invalid end call category: \(category)")
             return
         }
-        DispatchQueue.main.async {
-            guard let call = self.call(with: uuid) as? PeerCall else {
-                Logger.call.info(category: "CallService", message: "Got \(data.category) without corresponding call: \(data.quoteMessageId)")
-                return
-            }
-            call.end(reason: reason, by: .remote)
+        guard let call = entries[uuid]?.call as? PeerCall else {
+            client.logs.call.info(category: "CallService", message: "Got \(category) without corresponding call: \(signal.quoteMessageID)")
+            return
         }
+        await call.end(
+            reason: reason,
+            by: .remote,
+            sendSignal: false,
+            recordHistory: true,
+        ).value
     }
     
-    private func handleCandidate(callUUID: UUID, data: BlazeMessageData) {
-        guard
-            let candidatesData = Data(base64URLEncoded: data.dataBase64),
-            let candidatesString = String(data: candidatesData, encoding: .utf8)
-        else {
-            Logger.call.error(category: "CallService", message: "Candidate with invalid content: \(data.dataBase64)")
+    private func handlePeerCandidate(callUUID: UUID, signal: IncomingCallSignal) {
+        guard let candidatesString = signal.decodedContent else {
+            client.logs.call.error(category: "CallService", message: "Candidate with invalid content: \(signal.blazeData.dataBase64)")
             return
         }
         let newCandidates = [RTCIceCandidate](jsonString: candidatesString)
         guard !newCandidates.isEmpty else {
-            Logger.call.error(category: "CallService", message: "Got empty candidates for: \(callUUID)")
+            client.logs.call.error(category: "CallService", message: "Got empty candidates for: \(callUUID)")
             return
         }
-        DispatchQueue.main.async {
-            guard let call = self.call(with: callUUID) as? PeerCall else {
-                Logger.call.info(category: "CallService", message: "Got candidate without corresponding call: \(data.quoteMessageId)")
-                return
-            }
-            call.addRemoteCandidates(newCandidates)
+        guard let call = entries[callUUID]?.call as? PeerCall else {
+            client.logs.call.info(category: "CallService", message: "Got candidate without corresponding call: \(signal.quoteMessageID)")
+            return
         }
+        call.addRemoteCandidates(newCandidates)
     }
     
 }
@@ -1050,192 +1131,243 @@ extension CallService {
 // MARK: - Group Call Handlers
 extension CallService {
     
-    private func handlePublish(data: BlazeMessageData) {
-        Logger.call.info(category: "CallService", message: "Got publish from: \(data.userId), conversation: \(data.conversationId)")
-        membersManager.addMember(with: data.userId, toConversationWith: data.conversationId)
-        DispatchQueue.main.sync {
-            guard let call = self.groupCall(with: data.conversationId) else {
-                return
-            }
-            call.subscribe(to: .user(data.userId))
-        }
+    private func handleKrakenPublish(signal: IncomingCallSignal) {
+        client.logs.call.info(category: "CallService", message: "Got publish from: \(signal.userID), conversation: \(signal.conversationID)")
+        let userID = signal.userID
+        let conversationID = signal.conversationID
+        let call = groupCall(for: conversationID)
+        membersManager.addMember(with: userID, toConversationWith: conversationID)
+        call?.subscribe(to: .user(userID))
     }
     
-    private func handleInvitation(data: BlazeMessageData) {
-        let reportNewIncomingCall: Bool = DispatchQueue.main.sync {
-            if let call = self.groupCall(with: data.conversationId) {
+    private func handleGroupInvitation(signal: IncomingCallSignal) async {
+        guard !isInvalidated else {
+            return
+        }
+        if let existing = groupCall(for: signal.conversationID) {
+            if existing.state == .incoming {
+                existing.appendInviter(with: signal.userID)
+            }
+            return
+        }
+        guard let conversation = try? await client.conversations.fetchItem(id: signal.conversationID) else {
+            client.logs.call.error(category: "CallService", message: "No conversation: \(signal.conversationID)")
+            return
+        }
+        let inviters: [UserItem] = if let user = try? await client.users.fetchItem(id: signal.userID) {
+            [user]
+        } else {
+            []
+        }
+        let metadata = CallDisplayMetadata(
+            handleValue: conversation.conversationId,
+            localizedName: conversation.getConversationName(),
+            isGroup: true,
+        )
+        let claim = await callHost.claimIncomingCall(
+            key: .group(conversationID: signal.conversationID),
+            metadata: metadata,
+        )
+        switch claim {
+        case .alreadyHandled:
+            client.logs.call.info(category: "CallService", message: "[\(signal.conversationID)] Drop invitation, call has been handled via push")
+            
+        case let .alreadyAdopted(existingUUID):
+            if let existing = entries[existingUUID]?.call as? GroupCall,
+               existing.state == .incoming
+            {
+                existing.appendInviter(with: signal.userID)
+            }
+            
+        case let .reserved(reservedUUID):
+            client.logs.call.info(category: "CallService", message: "New group call from WebSocket")
+            let call = GroupCall(
+                uuid: reservedUUID,
+                client: client,
+                membersManager: membersManager,
+                conversation: conversation,
+                currentUser: currentUserItem,
+                isOutgoing: false,
+                inviters: inviters,
+                invitees: [],
+            )
+            guard await storeCall(call, key: .group(conversationID: signal.conversationID), keepAlive: nil, requireIdle: false) else {
+                callHost.reportCallEnded(id: reservedUUID, reason: .failed, side: .local)
+                return
+            }
+            let reportMetadata = CallDisplayMetadata(
+                handleValue: conversation.conversationId,
+                localizedName: call.localizedName,
+                isGroup: true,
+            )
+            // It may wait for the user to grant microphone permission. Don't block signals of this call.
+            Task {
+                guard await self.reportIncomingCall(call, metadata: reportMetadata) == .ringing else {
+                    return
+                }
                 if call.state == .incoming {
-                    call.appendInviter(with: data.userId)
-                }
-                return false
-            } else {
-                return true
-            }
-        }
-        guard reportNewIncomingCall else {
-            return
-        }
-        guard let conversation = ConversationDAO.shared.getConversation(conversationId: data.conversationId) else {
-            Logger.call.error(category: "CallService", message: "No conversation: \(data.conversationId)")
-            return
-        }
-        let inviters: [UserItem]
-        if let user = UserDAO.shared.getUser(userId: data.userId) {
-            inviters = [user]
-        } else {
-            inviters = []
-        }
-        Logger.call.info(category: "CallService", message: "New group call from WebSocket")
-        let call = GroupCall(conversation: conversation,
-                             isOutgoing: false,
-                             inviters: inviters,
-                             invitees: [])
-        try? AudioSession.shared.activate(client: self)
-        DispatchQueue.main.async {
-            self.groupCallUUIDs[data.conversationId] = call.uuid
-            self.calls[call.uuid] = call
-            self.adapter.reportNewIncomingCall(call) { error in
-                if let error = error {
-                    let reason = Call.EndedReason(error: error)
-                    call.end(reason: reason, by: .local)
-                    Logger.call.error(category: "CallService", message: "Incoming call is blocked by adapter: \(error)")
-                } else {
                     call.scheduleUnansweredTimer()
-                    DispatchQueue.global().async {
-                        let invitation = Message.createKrakenMessage(conversationId: data.conversationId,
-                                                                     userId: data.userId,
-                                                                     category: .KRAKEN_INVITE,
-                                                                     status: MessageStatus.READ.rawValue,
-                                                                     createdAt: data.createdAt)
-                        MessageDAO.shared.insertMessage(message: invitation, messageSource: MessageDAO.LocalMessageSource.callService)
-                    }
                 }
+                let draft = LocalCallHistoryDraft.groupCall(
+                    conversationID: signal.conversationID,
+                    userID: signal.userID,
+                    category: .krakenInvite,
+                    createdAt: signal.createdAt,
+                )
+                _ = try? await client.recordCallHistoryMessage(draft)
             }
-        }
-        
-    }
-    
-    private func handleKrakenEnd(data: BlazeMessageData) {
-        Logger.call.info(category: "CallService", message: "KRAKEN_END from \(data.userId)")
-        membersManager.removeMember(with: data.userId, fromConversationWith: data.conversationId)
-        DispatchQueue.main.async {
-            guard let call = self.groupCall(with: data.conversationId) else {
-                return
-            }
-            call.reportEnd(fromUserWith: data.userId)
         }
     }
     
-    private func handleKrakenCancel(data: BlazeMessageData) {
-        Logger.call.info(category: "CallService", message: "KRAKEN_CANCEL from \(data.userId)")
-        DispatchQueue.main.async {
-            guard let call = self.groupCall(with: data.conversationId) else {
-                return
-            }
-            call.reportCancel(fromUserWith: data.userId, createdAt: data.createdAt)
-        }
+    private func handleKrakenEnd(signal: IncomingCallSignal) {
+        client.logs.call.info(category: "CallService", message: "KRAKEN_END from \(signal.userID)")
+        let userID = signal.userID
+        let conversationID = signal.conversationID
+        let call = groupCall(for: conversationID)
+        membersManager.removeMember(with: userID, fromConversationWith: conversationID)
+        call?.reportEnd(fromUserWith: userID)
     }
     
-    private func handleKrakenDecline(data: BlazeMessageData) {
-        Logger.call.info(category: "CallService", message: "KRAKEN_DECLINE from \(data.userId)")
-        membersManager.removeMember(with: data.userId, fromConversationWith: data.conversationId)
-        DispatchQueue.main.async {
-            guard let call = self.groupCall(with: data.conversationId) else {
-                return
-            }
-            call.reportDecline(fromUserWith: data.userId, createdAt: data.createdAt)
-        }
+    private func handleKrakenCancel(signal: IncomingCallSignal) {
+        client.logs.call.info(category: "CallService", message: "KRAKEN_CANCEL from \(signal.userID)")
+        let call = groupCall(for: signal.conversationID)
+        call?.reportCancel(fromUserWith: signal.userID, createdAt: signal.createdAt)
+    }
+    
+    private func handleKrakenDecline(signal: IncomingCallSignal) {
+        client.logs.call.info(category: "CallService", message: "KRAKEN_DECLINE from \(signal.userID)")
+        let userID = signal.userID
+        let conversationID = signal.conversationID
+        let call = groupCall(for: conversationID)
+        membersManager.removeMember(with: userID, fromConversationWith: conversationID)
+        call?.reportDecline(fromUserWith: userID, createdAt: signal.createdAt)
     }
     
 }
 
-// MARK: - Private Works
+// MARK: - Internal Entry Helpers
 extension CallService {
     
-    private func call(with uuid: UUID) -> Call? {
-        assert(Thread.isMainThread)
-        if let call = activeCall, call.uuid == uuid {
-            return call
-        } else {
-            return calls[uuid]
+    /// Every call must be stored with this function before it's reported to the system.
+    /// - Returns: `false` if this service is invalidated, or there is already a call with the same key.
+    ///   `call` is ended without any signal in this case.
+    private func storeCall(
+        _ call: Call,
+        key: CallKey,
+        keepAlive: ProcessKeepAliveToken?,
+        requireIdle: Bool,
+    ) async -> Bool {
+        let id = call.uuid
+        let keepAlive = keepAlive ?? callHost.acquireCallKeepAlive(id: id)
+        await client.beginCallMessaging(id: id)
+        guard !isInvalidated, entry(for: key) == nil, !requireIdle || entries.isEmpty else {
+            client.logs.call.warning(category: "CallService", message: "Drop call: \(id), is invalidated: \(isInvalidated)")
+            await call.end(
+                reason: .failed,
+                by: .local,
+                sendSignal: false,
+                recordHistory: false,
+            ).value
+            await releaseMessaging(id: id, keepAlive: keepAlive)
+            return false
         }
+        call.onEvent = { [weak self] event in
+            self?.handleCallEvent(id: id, event: event)
+        }
+        entries[id] = CallEntry(
+            id: id,
+            key: key,
+            call: call,
+            keepAlive: keepAlive,
+        )
+        return true
     }
     
-    private func groupCall(with conversationId: String) -> GroupCall? {
-        assert(Thread.isMainThread)
-        guard let uuid = groupCallUUIDs[conversationId] else {
-            return nil
-        }
-        if let call = call(with: uuid) as? GroupCall {
-            return call
-        } else {
-            Logger.call.warn(category: "CallService", message: "No group call with cid: \(conversationId), uuid: \(uuid)")
-            return nil
-        }
-    }
-    
-    private func requestRecordPermission(onGranted: @escaping () -> Void) {
-        AVAudioSession.sharedInstance().requestRecordPermission { isGranted in
-            if isGranted {
-                Queue.main.autoAsync(execute: onGranted)
-            } else {
-                self.alert(error: CallError.microphonePermissionDenied)
+    @discardableResult
+    private func reportIncomingCall(_ call: Call, metadata: CallDisplayMetadata) async -> IncomingCallReportResult {
+        do {
+            let presentation = try await callHost.reportIncomingCall(id: call.uuid, metadata: metadata)
+            if presentation == .inAppUI, entries[call.uuid] != nil {
+                presenter?.showCallingInterface(call: call, animated: true)
             }
+            return .ringing
+        } catch {
+            client.logs.call.info(category: "CallService", message: "Incoming call blocked: \(error)")
+            switch error {
+            case .microphonePermissionDenied:
+                presenter?.handleMicrophoneDeniedOnIncomingCall()
+            default:
+                break
+            }
+            await call.end(
+                reason: Call.EndedReason(error: error),
+                by: .local,
+                sendSignal: true,
+                recordHistory: true,
+            ).value
+            return .blocked
         }
     }
     
-    private func reloadCallAdapter() {
-        assert(Thread.isMainThread)
-        guard !hasCall else {
+    private func finishCall(
+        id: UUID,
+        reason: Call.EndedReason,
+        side: Call.EndedSide,
+    ) {
+        guard let entry = entries.removeValue(forKey: id) else {
             return
         }
-        let usesCallKit = !isCallKitForbidden && AVAudioSession.sharedInstance().recordPermission == .granted
-        if usesCallKit {
-            if adapter == nil || !(adapter is CallKitAdapter) {
-                Logger.call.info(category: "CallService", message: "Using CallKitAdapter")
-                adapter = callKitAdapter
-                RTCAudioSession.sharedInstance().useManualAudio = true
-            }
-        } else {
-            if adapter == nil || !(adapter is GeneralAdapter) {
-                Logger.call.info(category: "CallService", message: "Using GeneralAdapter")
-                adapter = GeneralAdapter(service: self)
-                RTCAudioSession.sharedInstance().useManualAudio = false
-            }
+        entry.call.onEvent = nil
+        endedCallIDs.insert(id)
+        if activeCallID == id {
+            activeCallID = nil
         }
+        // Transition to a background-task-backed keep-alive BEFORE ending CallKit / deactivating audio,
+        // so iOS cannot suspend the process with the process lock held while end signals drain.
+        let teardownKeepAlive = callHost.acquireCallTeardownKeepAlive(id: id)
+        entry.keepAlive?.release()
+        callHost.reportCallEnded(id: id, reason: reason, side: side)
+        if entries.isEmpty {
+            presenter?.dismissCallingInterface()
+            callHost.deactivateAudioIfIdle()
+        }
+        // It takes seconds to stop messaging in background. Release after the system knows the call is ended.
+        Task {
+            await self.releaseMessaging(id: id, keepAlive: teardownKeepAlive)
+        }
+    }
+    
+    private func entry(for key: CallKey) -> CallEntry? {
+        entries.values.first { $0.key == key }
+    }
+    
+    private func groupCall(for conversationID: String) -> GroupCall? {
+        entry(for: .group(conversationID: conversationID))?.call as? GroupCall
+    }
+    
+    private func releaseMessaging(id: UUID, keepAlive: ProcessKeepAliveToken?) async {
+        await client.endCallMessaging(id: id)
+        keepAlive?.release()
     }
     
 }
 
-// MARK: - Background Task
-extension CallService {
+// MARK: - IncomingCallSignal
+extension IncomingCallSignal {
     
-    private func beginBackgroundTaskIfNeeded() {
-        assert(Thread.isMainThread)
-        guard backgroundTaskIdentifier == .invalid else {
-            return
-        }
-        let app = UIApplication.shared
-        backgroundTaskIdentifier = app.beginBackgroundTask(withName: "CallService") {
-            Logger.call.warn(category: "CallService", message: "Background task about to expire with: \(self.backgroundTaskIdentifier)")
-            self.endBackgroundTaskIfNeeded()
-        }
-        Logger.call.info(category: "CallService", message: "Background task started with: \(backgroundTaskIdentifier)")
+    fileprivate var isListPendingMessage: Bool {
+        source == BlazeMessage.Action.listPendingMessages.rawValue
     }
     
-    private func endBackgroundTaskIfNeeded() {
-        assert(Thread.isMainThread)
-        guard backgroundTaskIdentifier != .invalid else {
-            return
+    fileprivate var isTimedOut: Bool {
+        guard let date = Date(rfc3339: createdAt) else {
+            return true
         }
-        if UIApplication.shared.applicationState == .background && !BackgroundMessagingService.shared.hasBackgroundTaskScheduled {
-            MixinService.isStopProcessMessages = true
-            WebSocketService.shared.disconnect()
-            Logger.call.info(category: "CallService", message: "WS disconnected by bg task")
-        }
-        UIApplication.shared.endBackgroundTask(backgroundTaskIdentifier)
-        Logger.call.info(category: "CallService", message: "Background task ended with: \(backgroundTaskIdentifier)")
-        backgroundTaskIdentifier = .invalid
+        return -date.timeIntervalSinceNow >= Call.timeoutInterval
+    }
+    
+    fileprivate var historyCreatedAt: String {
+        Date(rfc3339: createdAt) == nil ? Date().rfc3339String() : createdAt
     }
     
 }

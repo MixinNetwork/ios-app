@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class FontSizeSlider: UIControl {
     
@@ -56,6 +56,7 @@ class FontSizeSlider: UIControl {
     }
     
     func updateFontSize(_ fontSize: ChatFontSize) {
+        self.fontSize = fontSize
         currentIndex = fontSize.rawValue
     }
     

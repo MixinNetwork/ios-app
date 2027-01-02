@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DesktopSessionValidationViewController: UIViewController {
     
@@ -14,7 +14,10 @@ final class DesktopSessionValidationViewController: UIViewController {
     
     private let intent: Intent
     
-    init(intent: Intent) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, intent: Intent) {
+        self.session = session
         self.intent = intent
         let nib = R.nib.desktopSessionValidationView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -63,51 +66,25 @@ extension DesktopSessionValidationViewController: AuthenticationIntent {
         didInput pin: String,
         completion: @escaping @MainActor (AuthenticationViewController.AuthenticationResult) -> Void
     ) {
-        switch intent {
-        case let .login(id, publicKey):
-            guard let identityKeyPair = try? PreKeyUtil.getIdentityKeyPair(), let account = LoginManager.shared.account else {
-                return
-            }
-            ProvisioningAPI.code { (response) in
-                switch response {
-                case .success(let response):
-                    let message = ProvisionMessage(
-                        identityKeyPublic: identityKeyPair.publicKey,
-                        identityKeyPrivate: identityKeyPair.privateKey,
-                        userId: account.userID,
-                        sessionId: account.sessionID,
-                        provisioningCode: response.code
-                    )
-                    do {
-                        let secretData = try message.encrypt(with: publicKey)
-                        let secret = secretData.base64EncodedString()
-                        ProvisioningAPI.update(id: id, secret: secret, pin: pin, completion: { (result) in
-                            switch result {
-                            case .success:
-                                completion(.success)
-                                self.presentingViewController?.dismiss(animated: true)
-                                self.onSuccess?()
-                            case .failure(let error):
-                                completion(.failure(error: error, retry: .notAllowed))
-                            }
-                        })
-                    } catch {
-                        completion(.failure(error: error, retry: .notAllowed))
+        let client = session.client
+        Task {
+            do {
+                switch intent {
+                case let .login(id, publicKey):
+                    let secret = try await client.provisioningSecret(publicKey: publicKey)
+                    try await session.tip.encrypt(pin: pin, body: .updateProvisioning(id: id, secret: secret)) { encryptedPIN, _ in
+                        try await client.http.provisionDevice(id: id, secret: secret, encryptedPIN: encryptedPIN)
                     }
-                case .failure(let error):
-                    completion(.failure(error: error, retry: .notAllowed))
+                case let .logout(sessionID):
+                    try await session.tip.encrypt(pin: pin, body: .logoutSession(sessionID: sessionID)) { encryptedPIN, _ in
+                        try await client.http.logout(sessionID: sessionID, encryptedPIN: encryptedPIN)
+                    }
                 }
-            }
-        case let .logout(sessionID):
-            AccountAPI.logout(sessionID: sessionID, pin: pin) { result in
-                switch result {
-                case .success:
-                    completion(.success)
-                    self.presentingViewController?.dismiss(animated: true)
-                    self.onSuccess?()
-                case .failure(let error):
-                    completion(.failure(error: error, retry: .notAllowed))
-                }
+                completion(.success)
+                controller.presentingViewController?.dismiss(animated: true)
+                onSuccess?()
+            } catch {
+                completion(.failure(error: error, retry: .notAllowed))
             }
         }
     }

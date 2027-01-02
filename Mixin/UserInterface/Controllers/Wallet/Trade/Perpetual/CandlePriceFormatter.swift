@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinFoundation
 
 enum CandlePriceFormatMode {
     /// Decimal formatting with grouping separator, fixed zero-padded decimals, HALF_UP rounding, and no currency symbol.

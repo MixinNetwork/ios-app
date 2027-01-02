@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddressBookCell: UICollectionViewListCell {
     
@@ -82,14 +82,14 @@ final class AddressBookCell: UICollectionViewListCell {
     func load(address: Address, network: AddressBookNetwork?) {
         nameLabel.text = address.label
         if let chain = network?.chain {
-            networkIconView.setIcon(urlString: chain.iconUrl)
+            networkIconView.setIcon(urlString: chain.iconURL)
         } else {
             networkIconView.image = R.image.unknown_session()
         }
         networkLabel.text = network?.name ?? AddressBookNetwork.name(chainID: address.chainId, chain: nil)
         addressLabel.text = address.fullRepresentation
-        if let lastUsedAt = address.lastUsedAt {
-            dateLabel.text = R.string.localizable.last_used_at(DateFormatter.dateFull.string(from: lastUsedAt.toUTCDate()))
+        if let lastUsedAt = address.lastUsedAt, let date = DateFormatter.dateFull.string(fromRFC3339: lastUsedAt) {
+            dateLabel.text = R.string.localizable.last_used_at(date)
             dateLabel.isHidden = false
         } else {
             dateLabel.text = nil

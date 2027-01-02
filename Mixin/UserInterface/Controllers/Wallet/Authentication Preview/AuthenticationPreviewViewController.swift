@@ -1,8 +1,11 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
+import MixinTransport
 
 class AuthenticationPreviewViewController: UIViewController {
     
+    let session: SignedInSession
     let warnings: [String]
     let tableHeaderView = R.nib.authenticationPreviewHeaderView(withOwner: nil)!
     
@@ -22,7 +25,8 @@ class AuthenticationPreviewViewController: UIViewController {
     
     private var unresolvedWarningIndex = 0
     
-    init(warnings: [String]) {
+    init(session: SignedInSession, warnings: [String]) {
+        self.session = session
         self.warnings = warnings
         super.init(nibName: nil, bundle: nil)
     }
@@ -380,9 +384,9 @@ extension AuthenticationPreviewViewController: UITableViewDelegate {
 extension AuthenticationPreviewViewController: PaymentUserGroupCellDelegate {
     
     func paymentUserGroupCell(_ cell: PaymentUserGroupCell, didSelectMessengerUser item: UserItem) {
-        let controller = UserProfileViewController(user: item)
+        let controller = UserProfileViewController(session: session, user: item)
         controller.dismissPresentingViewControllerOnNavigation = true
-        present(controller, animated: true, completion: nil)
+        present(controller, animated: true)
     }
     
 }
@@ -541,7 +545,7 @@ extension AuthenticationPreviewViewController {
     
     @objc func confirm(_ sender: Any) {
         let intent = PreviewedAuthenticationIntent(onInput: performAction(with:))
-        let authentication = AuthenticationViewController(intent: intent)
+        let authentication = AuthenticationViewController(session: session, intent: intent)
         present(authentication, animated: true)
     }
     
@@ -569,9 +573,9 @@ extension AuthenticationPreviewViewController {
         }
         
         switch BiometryType.payment {
-        case .faceID where !AppGroupUserDefaults.Wallet.payWithBiometricAuthentication:
+        case .faceID where !session.client.userDefaults.wallet[.payWithBiometricAuthentication]:
             loadBiometricAuthenticationDialogView(icon: R.image.ic_pay_face()!, type: R.string.localizable.face_id())
-        case .touchID where !AppGroupUserDefaults.Wallet.payWithBiometricAuthentication:
+        case .touchID where !session.client.userDefaults.wallet[.payWithBiometricAuthentication]:
             loadBiometricAuthenticationDialogView(icon: R.image.ic_pay_touch()!, type: R.string.localizable.touch_id())
         case .faceID, .touchID, .none:
             loadSingleButtonTrayView(title: R.string.localizable.done(), action: #selector(close(_:)))
@@ -579,7 +583,7 @@ extension AuthenticationPreviewViewController {
     }
     
     @objc func enableBiometricAuthentication(_ sender: Any) {
-        presentingViewController?.dismiss(animated: true) {
+        presentingViewController?.dismiss(animated: true) { [session] in
             guard let navigationController = UIApplication.shared.homeNavigationController else {
                 return
             }
@@ -587,7 +591,7 @@ extension AuthenticationPreviewViewController {
             if let viewController = viewControllers.first {
                 viewControllers = [viewController]
             }
-            viewControllers.append(PinSettingsViewController())
+            viewControllers.append(PinSettingsViewController(session: session))
             navigationController.setViewControllers(viewControllers, animated: true)
         }
     }

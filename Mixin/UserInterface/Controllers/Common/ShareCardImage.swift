@@ -1,6 +1,6 @@
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 enum ShareCardImage {
     
@@ -42,16 +42,16 @@ enum ShareCardImage {
         }
     }
     
-    static func upload(imageData: Data) async throws -> String {
+    static func upload(client: MixinClient, imageData: Data) async throws -> String {
         try Task.checkCancellation()
-        let attachment = try await MessageAPI.requestAttachment()
+        let attachment = try await client.http.attachments()
         try Task.checkCancellation()
         guard
-            let uploadURLString = attachment.uploadUrl,
+            let uploadURLString = attachment.uploadURL,
             let uploadURL = URL(string: uploadURLString),
             ["https", "http"].contains(uploadURL.scheme),
             uploadURL.host != nil,
-            let viewURLString = attachment.viewUrl,
+            let viewURLString = attachment.viewURL,
             let viewURL = URL(string: viewURLString),
             ["https", "http"].contains(viewURL.scheme),
             viewURL.host != nil

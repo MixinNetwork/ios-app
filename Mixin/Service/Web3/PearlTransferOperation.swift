@@ -1,6 +1,7 @@
 import Foundation
+import MixinFoundation
 import WalletConnectSign
-import MixinServices
+import MixinClient
 
 class PearlTransferOperation: Web3TransferOperation {
     
@@ -27,15 +28,16 @@ class PearlTransferOperation: Web3TransferOperation {
     private let markAddressUsed: Bool
     
     fileprivate init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         toAddress: String,
         simulationDisplay: SimulationDisplay,
         isFeeWaived: Bool,
         markAddressUsed: Bool,
-        sendAmount: Decimal
-    ) throws {
-        let token = Web3TokenDAO.shared.token(
+        sendAmount: Decimal,
+    ) async throws {
+        let token = try await signedInSession.web3Store.tokens.token(
             walletID: wallet.walletID,
             assetID: Self.assetID
         )
@@ -46,6 +48,7 @@ class PearlTransferOperation: Web3TransferOperation {
         self.sendAmount = sendAmount
         self.markAddressUsed = markAddressUsed
         super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: toAddress,
@@ -71,9 +74,9 @@ class PearlTransferOperation: Web3TransferOperation {
         }
         let signedTransaction: Pearl.SignedTransaction
         do {
-            Logger.web3.info(category: "PearlTransfer", message: "Start")
-            let privateKey = try await wallet.pearlPrivateKey(pin: pin, address: fromAddress)
-            Logger.web3.info(category: "PearlTransfer", message: "Spend outputs: \(spendingOutputs)")
+            signedInSession.client.logs.web3.info(category: "PearlTransfer", message: "Start")
+            let privateKey = try await wallet.pearlPrivateKey(session: signedInSession, pin: pin, address: fromAddress)
+            signedInSession.client.logs.web3.info(category: "PearlTransfer", message: "Spend outputs: \(spendingOutputs)")
             signedTransaction = try Pearl.signedTransaction(
                 outputs: spendingOutputs,
                 sendAddress: fromAddress.destination,
@@ -83,70 +86,78 @@ class PearlTransferOperation: Web3TransferOperation {
                 privateKey: privateKey
             )
             if let changeOutput = signedTransaction.changeOutput {
-                Logger.web3.info(category: "PearlTransfer", message: "Change: \(changeOutput)")
+                signedInSession.client.logs.web3.info(category: "PearlTransfer", message: "Change: \(changeOutput)")
             }
         } catch {
-            Logger.web3.error(category: "PearlTransfer", message: "Failed to sign: \(error)")
+            signedInSession.client.logs.web3.error(category: "PearlTransfer", message: "Failed to sign: \(error)")
             await MainActor.run {
                 self.updateState(.signingFailed(error))
             }
             return
         }
         let feeRate = TokenAmountFormatter.string(
-            from: fee.amount / .satoshi / Decimal(signedTransaction.vsize)
+            from: fee.amount / .satoshi / Decimal(signedTransaction.vsize),
         )
         await MainActor.run {
             self.updateState(.sending)
         }
         do {
-            Logger.web3.info(category: "PearlTransfer", message: "Will send tx")
-            let rawTransaction = try await RouteAPI
+            signedInSession.client.logs.web3.info(category: "PearlTransfer", message: "Will send tx")
+            let rawTransaction = try await signedInSession.route.web3
                 .postTransaction(
                     chainID: ChainID.pearl,
                     from: fromAddress.destination,
                     rawTransaction: signedTransaction.transaction,
-                    feeType: isFeeWaived ? .free : nil
+                    feeType: isFeeWaived ? .free : nil,
                 )
                 .replacingNonce(with: feeRate)
             let hash = rawTransaction.hash
-            Logger.web3.info(category: "PearlTransfer", message: "Tx sent, hash: \(hash)")
+            signedInSession.client.logs.web3.info(category: "PearlTransfer", message: "Tx sent, hash: \(hash)")
             if markAddressUsed {
-                AddressDAO.shared.markAddressUsed(
-                    chainID: chain.chainID,
-                    destination: toAddress,
-                    tag: "",
-                    usedAt: Date(),
-                )
+                try? await signedInSession.client.userStore { store in
+                    try await store.markAddressUsed(
+                        chainID: chain.chainID,
+                        destination: toAddress,
+                        tag: "",
+                        usedAt: Date(),
+                    )
+                }
             }
             let pendingTransaction = Web3Transaction(
                 rawTransaction: rawTransaction,
                 fee: fee,
-                myAddress: fromAddress.destination
+                myAddress: fromAddress.destination,
             )
-            Web3TransactionDAO.shared.save(transactions: [pendingTransaction]) { db in
+            let walletID = wallet.walletID
+            let address = fromAddress.destination
+            let assetID = token.assetID
+            let previousChangeOutputID = (self as? PearlRBFOperation)?.previousChangeOutputID
+            let spendingOutputIDs = spendingOutputs.map(\.id)
+            let changeOutput = signedTransaction.changeOutput
+            await signedInSession.web3Store.transactions.savePending(pendingTransaction) { db in
                 try rawTransaction.save(db)
-                if let id = (self as? PearlRBFOperation)?.previousChangeOutputID {
-                    try Web3OutputDAO.shared.delete(id: id, db: db)
+                if let id = previousChangeOutputID {
+                    try Web3Store.Outputs.delete(id: id, in: db)
                 }
-                try Web3OutputDAO.shared.sign(
-                    outputIDs: spendingOutputs.map(\.id),
-                    save: signedTransaction.changeOutput,
-                    db: db
+                try Web3Store.Outputs.sign(
+                    outputIDs: spendingOutputIDs,
+                    save: changeOutput,
+                    in: db,
                 )
-                try Web3TokenDAO.shared.updateAmountByOutputs(
-                    walletID: wallet.walletID,
-                    address: fromAddress.destination,
-                    assetID: token.assetID,
-                    db: db,
-                    postTokenChangeNofication: true
+                try Web3Store.Tokens.updateAmountByOutputs(
+                    walletID: walletID,
+                    address: address,
+                    assetID: assetID,
+                    in: db,
+                    postTokenChangeNotification: true,
                 )
             }
-            Logger.web3.info(category: "PearlTransfer", message: "Tx saved")
+            signedInSession.client.logs.web3.info(category: "PearlTransfer", message: "Tx saved")
             await MainActor.run {
                 self.updateState(.success)
             }
         } catch {
-            Logger.web3.error(category: "PearlTransfer", message: "Failed to send: \(error)")
+            signedInSession.client.logs.web3.error(category: "PearlTransfer", message: "Failed to send: \(error)")
             await MainActor.run {
                 self.updateState(.sendingFailed(error))
             }
@@ -165,10 +176,11 @@ final class PearlTransferToAddressOperation: PearlTransferOperation {
     private let allOutputs: [Web3Output]
     
     init(
+        signedInSession: SignedInSession,
         payment: Web3SendingTokenToAddressPayment,
-        decimalAmount: Decimal
-    ) throws {
-        let allOutputs = Web3OutputDAO.shared.outputs(
+        decimalAmount: Decimal,
+    ) async throws {
+        let allOutputs = try await signedInSession.web3Store.outputs.outputs(
             address: payment.fromAddress.destination,
             assetID: payment.token.assetID,
             status: [.unspent, .pending]
@@ -181,20 +193,21 @@ final class PearlTransferToAddressOperation: PearlTransferOperation {
         let isFeeWaived = payment.toAddressLabel?.isFeeWaived() ?? false
         self.payment = payment
         self.allOutputs = allOutputs
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: payment.wallet,
             fromAddress: payment.fromAddress,
             toAddress: payment.toAddress,
             simulationDisplay: .byLocal(simulation),
             isFeeWaived: isFeeWaived,
             markAddressUsed: true,
-            sendAmount: decimalAmount
+            sendAmount: decimalAmount,
         )
     }
     
     override func reloadFee() async throws -> Fee {
         let fee: Fee
-        let info = try await RouteAPI.pearlNetworkInfo(feeRate: nil)
+        let info = try await signedInSession.route.rpc.pearlNetworkInfo(feeRate: nil)
         do {
             let calculator = Pearl.TaprootFeeCalculator(
                 outputs: allOutputs,
@@ -242,6 +255,7 @@ class PearlRBFOperation: PearlTransferOperation {
     fileprivate let availableOutputs: [Web3Output]
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
         rawTransaction: Web3RawTransaction,
@@ -249,7 +263,7 @@ class PearlRBFOperation: PearlTransferOperation {
         newToAddress: String,
         newSendAmount: Decimal,
         previousChangeOutputID: String?,
-    ) throws {
+    ) async throws {
         guard decodedTransaction.isReplaceable else {
             throw InitError.notReplaceable
         }
@@ -259,12 +273,12 @@ class PearlRBFOperation: PearlTransferOperation {
             throw InitError.invalidFeeRate(previousFeeRate)
         }
         
-        var availableOutputs = Web3OutputDAO.shared.outputs(
+        var availableOutputs = try await signedInSession.web3Store.outputs.outputs(
             address: fromAddress.destination,
             assetID: Self.assetID,
             status: [.unspent]
         )
-        let spentOutputs = Web3OutputDAO.shared.outputs(
+        let spentOutputs = try await signedInSession.web3Store.outputs.outputs(
             ids: decodedTransaction.inputs.map(\.outputID)
         )
         guard spentOutputs.count == decodedTransaction.inputs.count else {
@@ -284,14 +298,15 @@ class PearlRBFOperation: PearlTransferOperation {
         self.previousSpentOutputs = spentOutputs
         self.previousChangeOutputID = previousChangeOutputID
         self.availableOutputs = availableOutputs
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             toAddress: newToAddress,
             simulationDisplay: .hidden,
             isFeeWaived: false,
             markAddressUsed: false,
-            sendAmount: newSendAmount
+            sendAmount: newSendAmount,
         )
     }
     
@@ -300,10 +315,11 @@ class PearlRBFOperation: PearlTransferOperation {
 final class PearlSpeedUpOperation: PearlRBFOperation {
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
-        transaction: Web3RawTransaction
-    ) throws {
+        transaction: Web3RawTransaction,
+    ) async throws {
         let tx = try Pearl.decode(transaction: transaction.raw)
         guard tx.isReplaceable else {
             throw InitError.notReplaceable
@@ -330,11 +346,12 @@ final class PearlSpeedUpOperation: PearlRBFOperation {
         } else {
             throw InitError.missingTransferOutput
         }
-        if let id = changeOutputID, !Web3OutputDAO.shared.isOutputAvailable(id: id) {
+        if let id = changeOutputID, !(try await signedInSession.web3Store.outputs.isOutputAvailable(id: id)) {
             throw InitError.spentChangeOutput
         }
         
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             rawTransaction: transaction,
@@ -347,17 +364,17 @@ final class PearlSpeedUpOperation: PearlRBFOperation {
     
     override func reloadFee() async throws -> Fee {
         let fee: Fee
-        let info = try await RouteAPI.pearlNetworkInfo(feeRate: previousFeeRate)
+        let info = try await signedInSession.route.rpc.pearlNetworkInfo(feeRate: previousFeeRate)
         do {
             if info.decimalFeeRate <= decimalPreviousFeeRate {
                 let calculator = Pearl.TaprootFeeCalculator(
                     outputs: availableOutputs,
                     rate: decimalPreviousFeeRate,
                     minimum: info.minimalFee,
-                    rbfContext: nil
+                    rbfContext: nil,
                 )
                 let result = try calculator.calculate(transferAmount: sendAmount)
-                Logger.web3.info(category: "PearlSpeedUp", message: "Already speedy")
+                signedInSession.client.logs.web3.info(category: "PearlSpeedUp", message: "Already speedy")
                 fee = Fee.native(token: token, amount: result.feeAmount)
                 await MainActor.run {
                     self.fee = fee
@@ -374,7 +391,7 @@ final class PearlSpeedUpOperation: PearlRBFOperation {
                     ),
                 )
                 let result = try calculator.calculate(transferAmount: sendAmount)
-                Logger.web3.info(category: "PearlSpeedUp", message: "Using \(result)")
+                signedInSession.client.logs.web3.info(category: "PearlSpeedUp", message: "Using \(result)")
                 fee = Fee.native(token: token, amount: result.feeAmount)
                 await MainActor.run {
                     self.spendingOutputs = result.spendingOutputs
@@ -401,10 +418,11 @@ final class PearlCancelOperation: PearlRBFOperation {
     }
     
     init(
+        signedInSession: SignedInSession,
         wallet: Web3Wallet,
         fromAddress: Web3Address,
-        transaction: Web3RawTransaction
-    ) throws {
+        transaction: Web3RawTransaction,
+    ) async throws {
         let tx = try Pearl.decode(transaction: transaction.raw)
         guard tx.isReplaceable else {
             throw InitError.notReplaceable
@@ -426,11 +444,12 @@ final class PearlCancelOperation: PearlRBFOperation {
         guard hasOutputToOthers else {
             throw InitError.invalidCancellation
         }
-        if let id = changeOutputID, !Web3OutputDAO.shared.isOutputAvailable(id: id) {
+        if let id = changeOutputID, !(try await signedInSession.web3Store.outputs.isOutputAvailable(id: id)) {
             throw InitError.spentChangeOutput
         }
         
-        try super.init(
+        try await super.init(
+            signedInSession: signedInSession,
             wallet: wallet,
             fromAddress: fromAddress,
             rawTransaction: transaction,
@@ -443,7 +462,7 @@ final class PearlCancelOperation: PearlRBFOperation {
     
     override func reloadFee() async throws -> Fee {
         let fee: Fee
-        let info = try await RouteAPI.pearlNetworkInfo(feeRate: previousFeeRate)
+        let info = try await signedInSession.route.rpc.pearlNetworkInfo(feeRate: previousFeeRate)
         do {
             let calculator = Pearl.TaprootFeeCalculator(
                 outputs: availableOutputs,
@@ -451,13 +470,13 @@ final class PearlCancelOperation: PearlRBFOperation {
                 minimum: info.minimalFee,
                 rbfContext: .init(
                     originalFee: previousFeeAmount,
-                    incrementalFee: info.incrementalFee
+                    incrementalFee: info.incrementalFee,
                 ),
             )
             let result = try calculator.calculateCancellation(
                 requiredOutputIDs: Set(previousSpentOutputs.map(\.id)),
             )
-            Logger.web3.info(category: "PearlCancel", message: "Using \(result)")
+            signedInSession.client.logs.web3.info(category: "PearlCancel", message: "Using \(result)")
             fee = Fee.native(token: token, amount: result.feeAmount)
             await MainActor.run {
                 self.spendingOutputs = result.spendingOutputs
@@ -490,9 +509,9 @@ final class PearlCancelOperation: PearlRBFOperation {
         let sendAmount = totalInputsAmount - fee.amount
         let signedTransaction: Pearl.SignedTransaction
         do {
-            Logger.web3.info(category: "PearlCancel", message: "Start")
-            let privateKey = try await wallet.pearlPrivateKey(pin: pin, address: fromAddress)
-            Logger.web3.info(category: "PearlCancel", message: "Cancel inputs: \(spendingOutputs)")
+            signedInSession.client.logs.web3.info(category: "PearlCancel", message: "Start")
+            let privateKey = try await wallet.pearlPrivateKey(session: signedInSession, pin: pin, address: fromAddress)
+            signedInSession.client.logs.web3.info(category: "PearlCancel", message: "Cancel inputs: \(spendingOutputs)")
             signedTransaction = try Pearl.signedTransaction(
                 outputs: spendingOutputs,
                 sendAddress: fromAddress.destination,
@@ -505,35 +524,35 @@ final class PearlCancelOperation: PearlRBFOperation {
                 throw CancellationError.unexpectedChange
             }
         } catch {
-            Logger.web3.error(category: "PearlCancel", message: "Failed to sign: \(error)")
+            signedInSession.client.logs.web3.error(category: "PearlCancel", message: "Failed to sign: \(error)")
             await MainActor.run {
                 self.updateState(.signingFailed(error))
             }
             return
         }
         let feeRate = TokenAmountFormatter.string(
-            from: fee.amount / .satoshi / Decimal(signedTransaction.vsize)
+            from: fee.amount / .satoshi / Decimal(signedTransaction.vsize),
         )
         await MainActor.run {
             self.updateState(.sending)
         }
         do {
-            Logger.web3.info(category: "PearlCancel", message: "Will send tx")
-            let rawTransaction = try await RouteAPI
+            signedInSession.client.logs.web3.info(category: "PearlCancel", message: "Will send tx")
+            let rawTransaction = try await signedInSession.route.web3
                 .postTransaction(
                     chainID: ChainID.pearl,
                     from: fromAddress.destination,
                     rawTransaction: signedTransaction.transaction,
-                    feeType: isFeeWaived ? .free : nil
+                    feeType: isFeeWaived ? .free : nil,
                 )
                 .replacingNonce(with: feeRate)
-            Logger.web3.info(category: "PearlCancel", message: "Tx sent, hash: \(rawTransaction.hash)")
+            signedInSession.client.logs.web3.info(category: "PearlCancel", message: "Tx sent, hash: \(rawTransaction.hash)")
             let pendingTransaction = Web3Transaction(
                 rawTransaction: rawTransaction,
                 fee: fee,
-                myAddress: fromAddress.destination
+                myAddress: fromAddress.destination,
             )
-            let now = Date().toUTCString()
+            let now = Date().rfc3339String()
             let receivingOutput = Web3Output(
                 id: Web3Output.pearlOutputID(txid: rawTransaction.hash, vout: 0),
                 assetID: token.assetID,
@@ -545,32 +564,37 @@ final class PearlCancelOperation: PearlRBFOperation {
                 pubkeyType: "",
                 status: .pending,
                 createdAt: now,
-                updatedAt: now
+                updatedAt: now,
             )
-            Web3TransactionDAO.shared.save(transactions: [pendingTransaction]) { db in
+            let walletID = wallet.walletID
+            let address = fromAddress.destination
+            let assetID = token.assetID
+            let previousChangeOutputID = self.previousChangeOutputID
+            let spendingOutputIDs = spendingOutputs.map(\.id)
+            await signedInSession.web3Store.transactions.savePending(pendingTransaction) { db in
                 try rawTransaction.save(db)
                 if let id = previousChangeOutputID {
-                    try Web3OutputDAO.shared.delete(id: id, db: db)
+                    try Web3Store.Outputs.delete(id: id, in: db)
                 }
-                try Web3OutputDAO.shared.sign(
-                    outputIDs: spendingOutputs.map(\.id),
+                try Web3Store.Outputs.sign(
+                    outputIDs: spendingOutputIDs,
                     save: receivingOutput,
-                    db: db
+                    in: db,
                 )
-                try Web3TokenDAO.shared.updateAmountByOutputs(
-                    walletID: wallet.walletID,
-                    address: fromAddress.destination,
-                    assetID: token.assetID,
-                    db: db,
-                    postTokenChangeNofication: true
+                try Web3Store.Tokens.updateAmountByOutputs(
+                    walletID: walletID,
+                    address: address,
+                    assetID: assetID,
+                    in: db,
+                    postTokenChangeNotification: true,
                 )
             }
-            Logger.web3.info(category: "PearlCancel", message: "Tx saved")
+            signedInSession.client.logs.web3.info(category: "PearlCancel", message: "Tx saved")
             await MainActor.run {
                 self.updateState(.success)
             }
         } catch {
-            Logger.web3.error(category: "PearlCancel", message: "Failed to send: \(error)")
+            signedInSession.client.logs.web3.error(category: "PearlCancel", message: "Failed to send: \(error)")
             await MainActor.run {
                 self.updateState(.sendingFailed(error))
             }

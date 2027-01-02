@@ -1,7 +1,8 @@
 import Foundation
-import MixinServices
 
 final class PerpetualPositionLoader {
+    
+    let session: SignedInSession
     
     private let walletID: String
     
@@ -9,7 +10,8 @@ final class PerpetualPositionLoader {
     
     private var isRunning = false
     
-    init(walletID: String) {
+    init(session: SignedInSession, walletID: String) {
+        self.session = session
         self.walletID = walletID
     }
     
@@ -45,20 +47,15 @@ final class PerpetualPositionLoader {
     }
     
     func reload() {
-        RouteAPI.positions(
-            walletID: walletID,
-            queue: .global()
-        ) { [walletID] result in
-            switch result {
-            case .failure:
-                break
-            case .success(let positions):
-                PerpsPositionDAO.shared.replace(positions: positions)
-                Logger.general.debug(category: "PerpPositionLoader", message: "Loaded \(positions.count) positions")
-                DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
-                    let orders = SyncPerpsOrdersJob(walletID: walletID)
-                    ConcurrentJobQueue.shared.addJob(job: orders)
-                }
+        Task { [session, walletID] in
+            do {
+                let positions = try await session.route.perps.positions(walletID: walletID)
+                try Task.checkCancellation()
+                try await session.perpsStore.positions.replace(positions: positions)
+                try await Task.sleep(for: .seconds(3))
+                session.managedTasks.submit(SyncPerpsOrdersTask(walletID: walletID))
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PerpetualPositionLoader")
             }
         }
     }

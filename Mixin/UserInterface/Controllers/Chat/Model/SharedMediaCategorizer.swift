@@ -16,8 +16,7 @@ class SharedMediaCategorizer<ItemType: SharedMediaItem> {
     }
     
     static func groupTitle(for item: ItemType) -> String {
-        let date = item.createdAt.toUTCDate()
-        return DateFormatter.dateSimple.string(from: date)
+        return DateFormatter.dateSimple.string(fromRFC3339: item.createdAt) ?? ""
     }
     
     func input(items: [ItemType], didLoadEarliest: Bool) {

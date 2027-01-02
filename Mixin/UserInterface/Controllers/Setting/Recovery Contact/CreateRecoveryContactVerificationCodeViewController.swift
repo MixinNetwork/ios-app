@@ -1,20 +1,31 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class CreateRecoveryContactVerificationCodeViewController: VerificationCodeViewController {
 
+    private let session: SignedInSession
+    private let pin: String
+    private let verificationID: String
+    private let identityNumber: String
+    
     private let helpButton = UIButton(type: .custom)
     private var helpButtonBottomConstraint: NSLayoutConstraint!
-
-    private var pin = ""
-    private var verificationId = ""
-    private var identityNumber = ""
     
-    convenience init(pin: String, verificationId: String, identityNumber: String) {
-        self.init()
+    init(
+        session: SignedInSession,
+        pin: String,
+        verificationID: String,
+        identityNumber: String,
+    ) {
+        self.session = session
         self.pin = pin
-        self.verificationId = verificationId
+        self.verificationID = verificationID
         self.identityNumber = identityNumber
+        super.init()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -59,25 +70,42 @@ class CreateRecoveryContactVerificationCodeViewController: VerificationCodeViewC
     
     private func verify() {
         isBusy = true
-        EmergencyAPI.verifyContact(pin: pin, id: verificationId, code: verificationCodeField.text) { [weak self] (result) in
-            switch result {
-            case .success(let account):
-                let hadEmergencyContact = LoginManager.shared.account?.hasEmergencyContact ?? false
-                LoginManager.shared.setAccount(account)
+        let code = verificationCodeField.text
+        let client = session.client
+        Task { [weak self, tip = session.tip, pin, verificationID] in
+            defer {
+                self?.isBusy = false
+            }
+            do {
+                let body = try TIPBody.createEmergencyContact(verificationID: verificationID, code: code)
+                let account = try await tip.encrypt(pin: pin, body: body) { encryptedPIN, _ in
+                    try await client.http.verifyEmergencyContact(
+                        verificationID: verificationID,
+                        code: code,
+                        encryptedPIN: encryptedPIN,
+                    )
+                }
+                let hadEmergencyContact = await client.account.hasEmergencyContact
+                try await client.updateAccount(account)
                 self?.showSuccessAlert(hadEmergencyContact: hadEmergencyContact)
                 if !hadEmergencyContact {
-                    reporter.updateUserProperties(.emergencyContact, account: account)
+                    EventReporting.updateRecoveryContact(account.hasEmergencyContact)
                 }
-            case .failure(let error):
-                if PINVerificationFailureHandler.canHandle(error: error) {
-                    PINVerificationFailureHandler.handle(error: error) { [weak self] (description) in
-                        self?.alert(description)
-                    }
-                } else {
+            } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
+                }
+                switch error {
+                case HTTPClient.HTTPClientError.response(.tooManyRequests),
+                     HTTPClient.HTTPClientError.response(.incorrectPIN):
+                    let description = await PINVerificationFailureHandler.handle(error: error, client: client)
+                    self?.alert(description)
+                case let error as HTTPClient.HTTPClientError:
                     self?.handleVerificationCodeError(error)
+                default:
+                    self?.alert(error.localizedDescription)
                 }
             }
-            self?.isBusy = false
         }
     }
     
@@ -97,7 +125,7 @@ class CreateRecoveryContactVerificationCodeViewController: VerificationCodeViewC
             if let index = viewControllers.firstIndex(where: { $0 is RecoveryKitViewController }) {
                 viewControllers.removeLast(viewControllers.count - index - 1)
             }
-            viewControllers.append(ViewRecoveryContactViewController())
+            viewControllers.append(ViewRecoveryContactViewController(session: self.session))
             navigationController.setViewControllers(viewControllers, animated: true)
         }))
         present(alert, animated: true, completion: nil)

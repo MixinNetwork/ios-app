@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddWalletPINValidationViewController: ErrorReportingPINValidationViewController {
     
@@ -9,9 +9,12 @@ final class AddWalletPINValidationViewController: ErrorReportingPINValidationVie
         case reimportPrivateKey(Web3Wallet, Web3Chain.Kind)
     }
     
+    let session: SignedInSession
+    
     private let action: Action
     
-    init(action: Action) {
+    init(session: SignedInSession, action: Action) {
+        self.session = session
         self.action = action
         super.init()
     }
@@ -37,71 +40,62 @@ final class AddWalletPINValidationViewController: ErrorReportingPINValidationVie
         let pin = pinField.text
         Task {
             do {
+                let tip = session.tip
                 switch action {
                 case let .addWallet(method):
                     switch method {
                     case .create:
-                        let nameIndex = SequentialWalletNameGenerator.nextNameIndex(category: .common)
-                        let pathIndex = try SequentialWalletPathGenerator.nextPathIndex(walletCategory: .classic)
-                        let addresses = try await TIP.deriveAddresses(pin: pin, index: pathIndex)
+                        let nameIndex = try await SequentialWalletNameGenerator.nextNameIndex(store: session.web3Store, category: .common)
+                        let pathIndex = try await SequentialWalletPathGenerator.nextPathIndex(store: session.web3Store, walletCategory: .classic)
+                        let addresses = try await tip.deriveAddresses(pin: pin, index: pathIndex)
                         let request = CreateSigningWalletRequest(
                             name: R.string.localizable.common_wallet_index("\(nameIndex)"),
                             category: .classic,
                             addresses: addresses
                         )
-                        await MainActor.run {
-                            let importing = AddWalletImportingViewController(
-                                importingWallet: .byCreating(request: request)
-                            )
-                            navigationController?.pushViewController(replacingCurrent: importing, animated: true)
-                        }
+                        let importing = AddWalletImportingViewController(
+                            session: session,
+                            importingWallet: .byCreating(request: request)
+                        )
+                        navigationController?.pushViewController(replacingCurrent: importing, animated: true)
                     case .privateKey:
-                        let key = try await TIP.importedWalletEncryptionKey(pin: pin)
-                        await MainActor.run {
-                            let input = AddWalletInputPrivateKeyViewController(encryptionKey: key)
-                            self.navigationController?.pushViewController(replacingCurrent: input, animated: true)
-                        }
+                        let key = try await tip.importedWalletEncryptionKey(pin: pin)
+                        let input = AddWalletInputPrivateKeyViewController(session: session, encryptionKey: key)
+                        self.navigationController?.pushViewController(replacingCurrent: input, animated: true)
                     case .mnemonics:
-                        let key = try await TIP.importedWalletEncryptionKey(pin: pin)
-                        await MainActor.run {
-                            let input = AddWalletInputMnemonicsViewController(encryptionKey: key)
-                            self.navigationController?.pushViewController(replacingCurrent: input, animated: true)
-                        }
+                        let key = try await tip.importedWalletEncryptionKey(pin: pin)
+                        let input = AddWalletInputMnemonicsViewController(session: session, encryptionKey: key)
+                        self.navigationController?.pushViewController(replacingCurrent: input, animated: true)
                     case .watch:
-                        try await AccountAPI.verify(pin: pin)
-                        await MainActor.run {
-                            let input = AddWalletInputAddressViewController()
-                            self.navigationController?.pushViewController(replacingCurrent: input, animated: true)
-                        }
+                        try await session.tip.verifyPIN(pin)
+                        let input = AddWalletInputAddressViewController(session: session)
+                        self.navigationController?.pushViewController(replacingCurrent: input, animated: true)
                     }
                 case let .reimportMnemonics(wallet):
-                    let key = try await TIP.importedWalletEncryptionKey(pin: pin)
-                    await MainActor.run {
-                        let input = ReimportMnemonicsViewController(wallet: wallet, encryptionKey: key)
-                        self.navigationController?.pushViewController(replacingCurrent: input, animated: true)
-                    }
+                    let key = try await tip.importedWalletEncryptionKey(pin: pin)
+                    let input = ReimportMnemonicsViewController(session: session, wallet: wallet, encryptionKey: key)
+                    self.navigationController?.pushViewController(replacingCurrent: input, animated: true)
                 case let .reimportPrivateKey(wallet, kind):
-                    let key = try await TIP.importedWalletEncryptionKey(pin: pin)
-                    await MainActor.run {
-                        let input = ReimportPrivateKeyViewController(
-                            wallet: wallet,
-                            kind: kind,
-                            encryptionKey: key
-                        )
-                        self.navigationController?.pushViewController(replacingCurrent: input, animated: true)
-                    }
+                    let key = try await tip.importedWalletEncryptionKey(pin: pin)
+                    let input = ReimportPrivateKeyViewController(
+                        session: session,
+                        wallet: wallet,
+                        kind: kind,
+                        encryptionKey: key
+                    )
+                    self.navigationController?.pushViewController(replacingCurrent: input, animated: true)
                 }
             } catch {
-                await MainActor.run {
-                    self.pinField.clear()
-                    self.isBusy = false
-                    if let error = error as? MixinAPIError {
-                        PINVerificationFailureHandler.handle(error: error) { (description) in
-                            self.alert(description)
-                        }
-                    } else {
-                        self.handle(error: error)
-                    }
+                self.pinField.clear()
+                self.isBusy = false
+                if PINVerificationFailureHandler.canHandle(error: error) {
+                    let description = await PINVerificationFailureHandler.handle(
+                        error: error,
+                        client: session.client,
+                    )
+                    self.alert(description)
+                } else {
+                    self.handle(error: error)
                 }
             }
         }

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TradeSpotPreviewViewController: WalletIdentifyingAuthenticationPreviewViewController {
     
@@ -20,6 +20,7 @@ final class TradeSpotPreviewViewController: WalletIdentifyingAuthenticationPrevi
     private let receiver: UserItem
     
     init(
+        session: SignedInSession,
         wallet: Wallet, mode: Payment.TradeContext.Mode,
         operation: Operation,
         sendToken: any ValuableToken, sendAmount: Decimal,
@@ -33,7 +34,7 @@ final class TradeSpotPreviewViewController: WalletIdentifyingAuthenticationPrevi
         self.receiveToken = receiveToken
         self.receiveAmount = receiveAmount
         self.receiver = receiver
-        super.init(wallet: wallet, warnings: warnings)
+        super.init(session: session, wallet: wallet, warnings: warnings)
     }
     
     @MainActor required init?(coder: NSCoder) {
@@ -122,10 +123,16 @@ final class TradeSpotPreviewViewController: WalletIdentifyingAuthenticationPrevi
             )
         }
         
+        let currency = session.client.fiatCurrency
         switch operation {
         case .mixin(let operation):
             let feeTokenValue = CurrencyFormatter.localizedString(from: Decimal(0), format: .precision, sign: .never)
-            let feeFiatMoneyValue = CurrencyFormatter.localizedString(from: Decimal(0), format: .fiatMoneyPrecision, sign: .never, symbol: .currencySymbol)
+            let feeFiatMoneyValue = CurrencyFormatter.localizedString(
+                from: Decimal(0),
+                format: .fiatMoneyPrecision,
+                sign: .never,
+                symbol: .currencySymbol(currency),
+            )
             rows.append(.amount(caption: .networkFee, token: feeTokenValue, fiatMoney: feeFiatMoneyValue, display: .byToken, boldPrimaryAmount: false))
             rows.append(.receivers([receiver], threshold: nil))
             rows.append(.wallet(caption: .sender, wallet: .privacy, threshold: nil))
@@ -138,7 +145,7 @@ final class TradeSpotPreviewViewController: WalletIdentifyingAuthenticationPrevi
                     let feeValue = Decimal(0).formatted()
                     let feeCost = Decimal(0).formatted(
                         Decimal.FormatStyle.Currency(
-                            code: Currency.current.code
+                            code: currency.code
                         )
                         .presentation(.narrow)
                         .precision(.fractionLength(0...0))
@@ -166,11 +173,7 @@ final class TradeSpotPreviewViewController: WalletIdentifyingAuthenticationPrevi
                         )
                         feeValue.append(" (\(feePerGas))")
                     }
-                    let feeCost = if fee.fiatMoneyAmount >= 0.01 {
-                        CurrencyFormatter.localizedString(from: fee.fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never, symbol: .currencySymbol)
-                    } else {
-                        "<" + CurrencyFormatter.localizedString(from: 0.01, format: .fiatMoneyPrecision, sign: .never, symbol: .currencySymbol)
-                    }
+                    let feeCost = fee.localizedFiatMoneyAmount(currency: currency)
                     rows.append(.amount(
                         caption: .fee,
                         token: feeValue,
@@ -207,78 +210,73 @@ final class TradeSpotPreviewViewController: WalletIdentifyingAuthenticationPrevi
                 switch operation {
                 case .mixin(let operation):
                     try await operation.start(pin: pin)
-                    reporter.report(
+                    EventReporting.report(
                         event: .tradeSpotEnd,
                         tags: [
                             "wallet": "main",
                             "asset_symbol": sendToken.symbol,
-                            "asset_level": Reporter.assetLevel(decimalUSDPrice: sendToken.decimalUSDPrice, decimalAmount: sendAmount)
+                            "asset_level": EventReporting.assetLevel(decimalUSDPrice: sendToken.decimalUSDPrice, decimalAmount: sendAmount)
                         ]
                     )
-                    let inexistAssetIDs = TokenDAO.shared.inexistAssetIDs(in: assetIDs)
-                    for assetID in inexistAssetIDs {
-                        let job = RefreshTokenJob(assetID: assetID)
-                        ConcurrentJobQueue.shared.addJob(job: job)
+                    if let missing = try? await session.client.missingAssetIDs(in: Set(assetIDs)) {
+                        for assetID in missing {
+                            session.managedTasks.submit(RefreshTokenTask(assetID: assetID))
+                        }
                     }
                 case .web3(let operation):
                     try await operation.start(pin: pin)
-                    reporter.report(
+                    EventReporting.report(
                         event: .tradeSpotEnd,
                         tags: [
                             "wallet": "web3",
                             "asset_symbol": sendToken.symbol,
-                            "asset_level": Reporter.assetLevel(decimalUSDPrice: sendToken.decimalUSDPrice, decimalAmount: sendAmount)
+                            "asset_level": EventReporting.assetLevel(decimalUSDPrice: sendToken.decimalUSDPrice, decimalAmount: sendAmount)
                         ]
                     )
                     let walletID = operation.wallet.walletID
-                    let inexistAssetIDs = Web3TokenDAO.shared.inexistAssetIDs(walletID: walletID, in: assetIDs)
-                    for assetID in inexistAssetIDs {
-                        let job = SaveWeb3TokenJob(walletID: walletID, assetID: assetID)
-                        ConcurrentJobQueue.shared.addJob(job: job)
+                    if let missing = try? await session.web3Store.tokens.inexistAssetIDs(walletID: walletID, in: assetIDs) {
+                        for assetID in missing {
+                            session.managedTasks.submit(SaveWeb3TokenTask(walletID: walletID, assetID: assetID))
+                        }
                     }
                 }
                 UIDevice.current.playPaymentSuccess()
-                await MainActor.run {
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .success)
-                    layoutTableHeaderView(
-                        title: R.string.localizable.sending_success(),
-                        subtitle: R.string.localizable.swap_message_success()
-                    )
-                    tableView.setContentOffset(.zero, animated: true)
-                    loadFinishedTrayView()
-                    guard let navigation = UIApplication.shared.homeNavigationController else {
-                        return
-                    }
-                    if let trade = navigation.viewControllers.last as? TradeViewController {
-                        trade.prepareForReuse()
-                    }
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .success)
+                layoutTableHeaderView(
+                    title: R.string.localizable.sending_success(),
+                    subtitle: R.string.localizable.swap_message_success()
+                )
+                tableView.setContentOffset(.zero, animated: true)
+                loadFinishedTrayView()
+                guard let navigation = UIApplication.shared.homeNavigationController else {
+                    return
+                }
+                if let trade = navigation.viewControllers.last as? TradeViewController {
+                    trade.prepareForReuse()
                 }
             } catch {
-                let errorDescription = if let error = error as? MixinAPIError, PINVerificationFailureHandler.canHandle(error: error) {
-                    await PINVerificationFailureHandler.handle(error: error)
-                } else {
-                    error.localizedDescription
-                }
-                await MainActor.run {
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .failure)
-                    let title = R.string.localizable.swap_failed()
-                    layoutTableHeaderView(title: title,
-                                          subtitle: errorDescription,
-                                          style: .destructive)
-                    tableView.setContentOffset(.zero, animated: true)
-                    switch error {
-                    case MixinAPIResponseError.malformedPin, MixinAPIResponseError.incorrectPin, TIPNode.Error.response(.incorrectPIN), TIPNode.Error.response(.internalServer):
-                        loadDoubleButtonTrayView(leftTitle: R.string.localizable.cancel(),
-                                                 leftAction: #selector(close(_:)),
-                                                 rightTitle: R.string.localizable.retry(),
-                                                 rightAction: #selector(confirm(_:)),
-                                                 animation: .vertical)
-                    default:
-                        loadSingleButtonTrayView(title: R.string.localizable.got_it(),
-                                                 action: #selector(close(_:)))
-                    }
+                let errorDescription = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .failure)
+                let title = R.string.localizable.swap_failed()
+                layoutTableHeaderView(title: title,
+                                      subtitle: errorDescription,
+                                      style: .destructive)
+                tableView.setContentOffset(.zero, animated: true)
+                switch error {
+                case HTTPClient.HTTPClientError.response(.malformedPin),
+                     HTTPClient.HTTPClientError.response(.incorrectPIN),
+                     TIPNode.Error.response(.incorrectPIN),
+                     TIPNode.Error.response(.internalServer):
+                    loadDoubleButtonTrayView(leftTitle: R.string.localizable.cancel(),
+                                             leftAction: #selector(close(_:)),
+                                             rightTitle: R.string.localizable.retry(),
+                                             rightAction: #selector(confirm(_:)),
+                                             animation: .vertical)
+                default:
+                    loadSingleButtonTrayView(title: R.string.localizable.got_it(),
+                                             action: #selector(close(_:)))
                 }
             }
         }

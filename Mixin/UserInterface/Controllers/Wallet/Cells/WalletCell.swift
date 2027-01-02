@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class WalletCell: UICollectionViewCell, TokenProportionRepresentableCell {
     
@@ -52,7 +52,7 @@ final class WalletCell: UICollectionViewCell, TokenProportionRepresentableCell {
         )
     }
     
-    func load(digest: WalletDigest, hasSecret: Bool) {
+    func load(digest: WalletDigest, hasSecret: Bool, currency: FiatCurrency) {
         var tags: [Wallet.Tag]
         switch digest.wallet {
         case .privacy:
@@ -137,6 +137,7 @@ final class WalletCell: UICollectionViewCell, TokenProportionRepresentableCell {
         }
         load(tags: tags)
         valueLabel.attributedText = FiatMoneyValueAttributedStringBuilder.attributedString(
+            currency: currency,
             usdValue: digest.usdBalanceSum,
             fontSize: 22
         )

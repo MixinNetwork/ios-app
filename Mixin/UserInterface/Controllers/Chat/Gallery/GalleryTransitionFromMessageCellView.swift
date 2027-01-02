@@ -1,5 +1,5 @@
+import MixinFoundation
 import UIKit
-import MixinServices
 
 class GalleryTransitionFromMessageCellView: GalleryTransitionView {
     
@@ -31,6 +31,7 @@ class GalleryTransitionFromMessageCellView: GalleryTransitionView {
             accessoryContainerView.transform = .identity
             accessoryContainerView.alpha = 1
             accessoryContainerView.frame = bounds
+            timeLabel.font = viewModel.fonts.time
             timeLabel.text = viewModel.time
             timeLabel.frame = cell.contentView.convert(viewModel.timeFrame, to: cell.contentImageWrapperView)
             statusImageView.image = viewModel.statusImage?.image(traitCollection: traitCollection)
@@ -100,6 +101,7 @@ class GalleryTransitionFromMessageCellView: GalleryTransitionView {
             let scale = bounds.width / cell.contentImageWrapperView.frame.width
             accessoryContainerView.transform = .identity
             accessoryContainerView.bounds.size = cell.contentImageWrapperView.bounds.size
+            timeLabel.font = viewModel.fonts.time
             timeLabel.text = viewModel.time
             timeLabel.frame = cell.contentView.convert(viewModel.timeFrame, to: cell.contentImageWrapperView)
             statusImageView.image = viewModel.statusImage?.image(traitCollection: traitCollection)
@@ -130,7 +132,6 @@ class GalleryTransitionFromMessageCellView: GalleryTransitionView {
     
     override func prepare() {
         timeLabel.backgroundColor = .clear
-        timeLabel.font = MessageFontSet.time.scaled
         timeLabel.adjustsFontForContentSizeCategory = true
         timeLabel.textAlignment = .right
         timeLabel.textColor = .white

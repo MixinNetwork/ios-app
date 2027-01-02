@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class Web3TransactionViewController: TransactionViewController {
     
@@ -19,6 +19,7 @@ final class Web3TransactionViewController: TransactionViewController {
     private var reviewPendingTransactionJobID: String?
     
     init(
+        session: SignedInSession,
         wallet: Web3Wallet,
         transaction: Web3Transaction,
         availability: Web3Wallet.Availability,
@@ -26,7 +27,7 @@ final class Web3TransactionViewController: TransactionViewController {
         self.wallet = wallet
         self.transaction = transaction
         self.availability = availability
-        super.init(nibName: nil, bundle: nil)
+        super.init(session: session)
         self.modalPresentationStyle = .custom
         self.transitioningDelegate = BackgroundDismissablePopupPresentationManager.shared
     }
@@ -60,24 +61,24 @@ final class Web3TransactionViewController: TransactionViewController {
             let hash = transaction.transactionHash
             let chainID = transaction.chainID
             let address = transaction.address
-            Task.detached {
+            Task { [session] in
                 do {
-                    let rawTx = Web3RawTransactionDAO.shared.pendingRawTransaction(hash: hash)
+                    let rawTx = try await session.web3Store.rawTransactions.pendingRawTransaction(hash: hash)
                     if let rawTx, rawTx.isGaslessSponsorTransaction {
-                        Logger.web3.info(category: "Web3TxView", message: "Skip additional refresh for gasless tx: \(hash)")
+                        session.client.logs.web3.info(category: "Web3TxView", message: "Skip additional refresh for gasless tx: \(hash)")
                         return
                     }
-                    Logger.web3.info(category: "Web3TxView", message: "Additional refresh for pending tx: \(hash)")
-                    let tx = try await RouteAPI.transaction(chainID: chainID, hash: hash)
-                    Logger.web3.info(category: "Web3TxView", message: "Refreshed hash: \(tx.hash), state: \(tx.state.rawValue), cid: \(chainID)<->\(tx.chainID), address: \(address)<->\(tx.account)")
-                    Web3TransactionDAO.shared.setPendingTransactionStatus(
+                    session.client.logs.web3.info(category: "Web3TxView", message: "Additional refresh for pending tx: \(hash)")
+                    let tx = try await session.route.web3.transaction(chainID: chainID, hash: hash)
+                    session.client.logs.web3.info(category: "Web3TxView", message: "Refreshed hash: \(tx.hash), state: \(tx.state.rawValue), cid: \(chainID)<->\(tx.chainID), address: \(address)<->\(tx.account)")
+                    try await session.web3Store.transactions.setPendingTransactionStatus(
                         hash: hash,
                         chainID: chainID,
                         address: address,
                         state: tx.state.rawValue,
                     )
                 } catch {
-                    Logger.web3.info(category: "Web3TxView", message: "Additional refresh failed: \(error)")
+                    session.client.logs.web3.info(category: "Web3TxView", message: "Additional refresh failed: \(error)")
                 }
             }
         }
@@ -87,13 +88,13 @@ final class Web3TransactionViewController: TransactionViewController {
         super.viewDidAppear(animated)
         if transaction.status == .pending {
             let walletID = wallet.walletID
-            let jobs = [
-                ReviewPendingWeb3RawTransactionJob(walletID: walletID),
-                ReviewPendingWeb3TransactionJob(walletID: walletID),
-            ]
-            reviewPendingTransactionJobID = jobs[1].getJobId()
-            for job in jobs {
-                ConcurrentJobQueue.shared.addJob(job: job)
+            let rawTask = ReviewPendingWeb3RawTransactionTask(walletID: walletID)
+            let txTask = ReviewPendingWeb3TransactionTask(walletID: walletID)
+            reviewPendingTransactionJobID = txTask.key
+            session.managedTasks.submit(rawTask)
+            // `submit` runs with a lower priority, it could be reordered after the cancellation
+            Task { [session] in
+                await session.client.managedTaskQueue.enqueue(txTask, in: session)
             }
         }
     }
@@ -101,7 +102,9 @@ final class Web3TransactionViewController: TransactionViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         if let id = reviewPendingTransactionJobID {
-            ConcurrentJobQueue.shared.cancelJob(jobId: id)
+            Task { [session] in
+                await session.client.managedTaskQueue.cancel(key: id)
+            }
         }
     }
     
@@ -141,6 +144,7 @@ extension Web3TransactionViewController: PillActionView.Delegate {
                 return
             }
             let preview = Web3TransferPreviewViewController(
+                session: session,
                 operation: operation,
                 proposer: .speedUp(sender: self)
             )
@@ -151,6 +155,7 @@ extension Web3TransactionViewController: PillActionView.Delegate {
                 return
             }
             let preview = Web3TransferPreviewViewController(
+                session: session,
                 operation: operation,
                 proposer: .cancel(sender: self)
             )
@@ -421,23 +426,90 @@ extension Web3TransactionViewController {
                 viewControllers.removeLast()
             }
         }
-        if let token = Web3TokenDAO.shared.token(walletID: wallet.walletID, assetID: assetID) {
-            let viewController = Web3TokenViewController(
-                wallet: wallet,
-                token: token,
-                availability: availability,
-            )
-            viewControllers.append(viewController)
-            navigationController.setViewControllers(viewControllers, animated: true)
+        Task { @MainActor [weak self, session, wallet, availability] in
+            if let token = try? await session.web3Store.tokens.token(walletID: wallet.walletID, assetID: assetID) {
+                guard let self else {
+                    return
+                }
+                let viewController = Web3TokenViewController(
+                    session: session,
+                    wallet: wallet,
+                    token: token,
+                    availability: availability,
+                )
+                viewControllers.append(viewController)
+                navigationController.setViewControllers(viewControllers, animated: true)
+            }
         }
     }
     
     private func reloadData() {
+        Task { @MainActor [weak self, session, wallet, transaction] in
+            let transferToken: Web3TokenItem?
+            if let transfer = transaction.simpleTransfer {
+                transferToken = try? await session.web3Store.tokens.token(walletID: wallet.walletID, assetID: transfer.assetID)
+            } else {
+                transferToken = nil
+            }
+            let nativeFeeToken = try? await session.web3Store.tokens.token(walletID: wallet.walletID, assetID: transaction.chainID)
+            let rawTransaction: Web3RawTransaction?
+            if transaction.status == .pending {
+                rawTransaction = try? await session.web3Store.rawTransactions.pendingRawTransaction(hash: transaction.transactionHash)
+            } else {
+                rawTransaction = nil
+            }
+            let feeToken: Web3TokenItem?
+            if let feeAssetID = transaction.sponsorFeeAssetID, !feeAssetID.isEmpty {
+                feeToken = try? await session.web3Store.tokens.token(walletID: wallet.walletID, assetID: feeAssetID)
+            } else {
+                feeToken = nil
+            }
+            let tokens: [String: Web3TokenItem]
+            if transaction.simpleTransfer == nil {
+                tokens = ((try? await session.web3Store.tokens.tokenItems(
+                    walletID: wallet.walletID,
+                    ids: Array(transaction.allAssetIDs),
+                )) ?? []).reduce(into: [:]) { result, token in
+                    result[token.assetID] = token
+                }
+            } else {
+                tokens = [:]
+            }
+            let approvalToken: Web3TokenItem?
+            if let approval = transaction.approvals?.first {
+                approvalToken = try? await session.web3Store.tokens.token(walletID: wallet.walletID, assetID: approval.assetID)
+            } else {
+                approvalToken = nil
+            }
+            guard let self, self.transaction.transactionHash == transaction.transactionHash else {
+                return
+            }
+            self.applyReloadData(
+                transaction: transaction,
+                transferToken: transferToken,
+                nativeFeeToken: nativeFeeToken,
+                rawTransaction: rawTransaction,
+                sponsorFeeToken: feeToken,
+                tokens: tokens,
+                approvalToken: approvalToken,
+            )
+        }
+    }
+    
+    private func applyReloadData(
+        transaction: Web3Transaction,
+        transferToken: Web3TokenItem?,
+        nativeFeeToken: Web3TokenItem?,
+        rawTransaction: Web3RawTransaction?,
+        sponsorFeeToken: Web3TokenItem?,
+        tokens: [String: Web3TokenItem],
+        approvalToken: Web3TokenItem?,
+    ) {
         if let transfer = transaction.simpleTransfer {
             let simpleHeaderView = tableView.tableHeaderView as? SimpleWeb3TransactionTableHeaderView
             ?? R.nib.simpleWeb3TransactionTableHeaderView(withOwner: nil)!
             simpleHeaderView.delegate = self
-            if let token = Web3TokenDAO.shared.token(walletID: wallet.walletID, assetID: transfer.assetID) {
+            if let token = transferToken {
                 simpleHeaderView.iconView.setIcon(web3Token: token)
                 simpleHeaderView.symbolLabel.text = token.symbol
                 simpleHeaderView.nowValueLabel.text = R.string.localizable.value_now(
@@ -446,22 +518,17 @@ extension Web3TransactionViewController {
                     : R.string.localizable.na()
                 )
                 simpleHeaderView.thenValueLabel.text = " "
-                AssetAPI.ticker(
-                    asset: token.assetID,
-                    offset: transaction.createdAt
-                ) { [weak self] (result) in
-                    guard let self else {
+                Task { @MainActor [weak self, session] in
+                    guard let price = try? await session.client.http.historicalUSDPrice(
+                        assetID: token.assetID,
+                        offset: transaction.createdAt,
+                    ), let self else {
                         return
                     }
-                    switch result {
-                    case var .success(ticker):
-                        let thenValue = ticker.decimalUSDPrice > 0
-                            ? self.fiatMoneyValue(amount: abs(transfer.directionalAmount), usdPrice: ticker.decimalUSDPrice)
-                            : R.string.localizable.na()
-                        simpleHeaderView.thenValueLabel.text = R.string.localizable.value_then(thenValue)
-                    case .failure:
-                        break
-                    }
+                    let thenValue = price > 0
+                        ? self.fiatMoneyValue(amount: abs(transfer.directionalAmount), usdPrice: price)
+                        : R.string.localizable.na()
+                    simpleHeaderView.thenValueLabel.text = R.string.localizable.value_then(thenValue)
                 }
             } else {
                 simpleHeaderView.symbolLabel.text = nil
@@ -506,7 +573,7 @@ extension Web3TransactionViewController {
         }
         layoutTableHeaderView()
         
-        let nativeFeeToken = Web3TokenDAO.shared.token(walletID: wallet.walletID, assetID: transaction.chainID)
+        let currency = session.client.fiatCurrency
         
         let feeRow: Row?
         switch transaction.transactionType.knownCase {
@@ -515,7 +582,7 @@ extension Web3TransactionViewController {
         default:
             let isPendingGaslessTransaction: Bool
             if transaction.status == .pending,
-               let rawTransaction = Web3RawTransactionDAO.shared.pendingRawTransaction(hash: transaction.transactionHash),
+               let rawTransaction,
                rawTransaction.isGaslessSponsorTransaction || rawTransaction.isGaslessBroadcastTransaction
             {
                 isPendingGaslessTransaction = true
@@ -527,7 +594,7 @@ extension Web3TransactionViewController {
                let feeAmount = transaction.sponsorFeeAmount,
                !feeAmount.isEmpty
             {
-                if let feeToken = Web3TokenDAO.shared.token(walletID: wallet.walletID, assetID: feeAssetID),
+                if let feeToken = sponsorFeeToken,
                    let decimalFeeAmount = Decimal(string: feeAmount, locale: .enUSPOSIX)
                 {
                     feeRow = .fee(
@@ -538,10 +605,10 @@ extension Web3TransactionViewController {
                             symbol: .custom(feeToken.symbol)
                         ),
                         fiatMoney: CurrencyFormatter.localizedString(
-                            from: decimalFeeAmount * feeToken.decimalUSDPrice * Currency.current.decimalRate,
+                            from: decimalFeeAmount * feeToken.decimalUSDPrice * currency.decimalRate,
                             format: .precision,
                             sign: .never,
-                            symbol: .currencySymbol
+                            symbol: .currencySymbol(currency)
                         )
                     )
                 } else {
@@ -558,10 +625,10 @@ extension Web3TransactionViewController {
                         symbol: .custom(nativeFeeToken.symbol)
                     ),
                     fiatMoney: CurrencyFormatter.localizedString(
-                        from: amount * nativeFeeToken.decimalUSDPrice * Currency.current.decimalRate,
+                        from: amount * nativeFeeToken.decimalUSDPrice * currency.decimalRate,
                         format: .precision,
                         sign: .never,
-                        symbol: .currencySymbol
+                        symbol: .currencySymbol(currency)
                     )
                 )
             } else {
@@ -584,12 +651,6 @@ extension Web3TransactionViewController {
         } else {
             switch transaction.transactionType.knownCase {
             case .transferIn, .transferOut, .swap, .none, .unknown:
-                let tokens = Web3TokenDAO.shared.tokens(
-                    walletID: wallet.walletID,
-                    ids: transaction.allAssetIDs
-                ).reduce(into: [:]) { result, token in
-                    result[token.assetID] = token
-                }
                 let (sendColor, receiveColor) = transaction.amountColors()
                 let changes = transaction.assetChanges.map { change in
                     AssetChange(
@@ -609,7 +670,7 @@ extension Web3TransactionViewController {
                 }
             case .approval:
                 if let approval = transaction.approvals?.first,
-                   let token = Web3TokenDAO.shared.token(walletID: wallet.walletID, assetID: approval.assetID)
+                   let token = approvalToken
                 {
                     let localizedAmount = switch approval.approvalType {
                     case .known(.unlimited):
@@ -660,122 +721,122 @@ extension Web3TransactionViewController {
         case .solana:
             break
         case .bitcoin:
-            DispatchQueue.global().async { [wallet, weak self] in
+            Task { @MainActor [session, wallet, weak self] in
                 let speedUpOperation: Web3TransferOperation?
                 let cancelOperation: Web3TransferOperation?
-                if let fromAddress = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chain.chainID),
-                   let rawTransaction = Web3RawTransactionDAO.shared.pendingRawTransaction(hash: hash)
+                if let fromAddress = try? await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: chain.chainID),
+                   let rawTransaction = try? await session.web3Store.rawTransactions.pendingRawTransaction(hash: hash)
                 {
                     do {
-                        speedUpOperation = try BitcoinSpeedUpOperation(
+                        speedUpOperation = try await BitcoinSpeedUpOperation(
+                            signedInSession: session,
                             wallet: wallet,
                             fromAddress: fromAddress,
                             transaction: rawTransaction,
                         )
                     } catch {
-                        Logger.general.debug(category: "Web3Txn", message: "Speed up failed: \(error)")
+                        session.client.logs.general.debug(category: "Web3Txn", message: "Speed up failed: \(error)")
                         speedUpOperation = nil
                     }
                     do {
-                        cancelOperation = try BitcoinCancelOperation(
+                        cancelOperation = try await BitcoinCancelOperation(
+                            signedInSession: session,
                             wallet: wallet,
                             fromAddress: fromAddress,
                             transaction: rawTransaction,
                         )
                     } catch {
-                        Logger.general.debug(category: "Web3Txn", message: "Cancel failed: \(error)")
+                        session.client.logs.general.debug(category: "Web3Txn", message: "Cancel failed: \(error)")
                         cancelOperation = nil
                     }
                 } else {
                     speedUpOperation = nil
                     cancelOperation = nil
                 }
-                DispatchQueue.main.async {
-                    self?.reloadHeaderView(
-                        speedUpOperation: speedUpOperation,
-                        cancelOperation: cancelOperation
-                    )
-                }
+                self?.reloadHeaderView(
+                    speedUpOperation: speedUpOperation,
+                    cancelOperation: cancelOperation
+                )
             }
         case .pearl:
-            DispatchQueue.global().async { [wallet, weak self] in
+            Task { @MainActor [session, wallet, weak self] in
                 let speedUpOperation: Web3TransferOperation?
                 let cancelOperation: Web3TransferOperation?
-                if let fromAddress = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chain.chainID),
-                   let rawTransaction = Web3RawTransactionDAO.shared.pendingRawTransaction(hash: hash)
+                if let fromAddress = try? await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: chain.chainID),
+                   let rawTransaction = try? await session.web3Store.rawTransactions.pendingRawTransaction(hash: hash)
                 {
                     do {
-                        speedUpOperation = try PearlSpeedUpOperation(
+                        speedUpOperation = try await PearlSpeedUpOperation(
+                            signedInSession: session,
                             wallet: wallet,
                             fromAddress: fromAddress,
-                            transaction: rawTransaction
+                            transaction: rawTransaction,
                         )
                     } catch {
-                        Logger.general.debug(category: "Web3Txn", message: "Speed up failed: \(error)")
+                        session.client.logs.general.debug(category: "Web3Txn", message: "Speed up failed: \(error)")
                         speedUpOperation = nil
                     }
                     do {
-                        cancelOperation = try PearlCancelOperation(
+                        cancelOperation = try await PearlCancelOperation(
+                            signedInSession: session,
                             wallet: wallet,
                             fromAddress: fromAddress,
-                            transaction: rawTransaction
+                            transaction: rawTransaction,
                         )
                     } catch {
-                        Logger.general.debug(category: "Web3Txn", message: "Cancel failed: \(error)")
+                        session.client.logs.general.debug(category: "Web3Txn", message: "Cancel failed: \(error)")
                         cancelOperation = nil
                     }
                 } else {
                     speedUpOperation = nil
                     cancelOperation = nil
                 }
-                DispatchQueue.main.async {
-                    self?.reloadHeaderView(
-                        speedUpOperation: speedUpOperation,
-                        cancelOperation: cancelOperation
-                    )
-                }
+                self?.reloadHeaderView(
+                    speedUpOperation: speedUpOperation,
+                    cancelOperation: cancelOperation
+                )
             }
         case .evm:
-            DispatchQueue.global().async { [wallet, weak self] in
+            Task { @MainActor [session, wallet, weak self] in
                 var speedUpOperation: Web3TransferOperation?
                 var cancelOperation: Web3TransferOperation?
-                if let fromAddress = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chain.chainID),
-                   let rawTransaction = Web3RawTransactionDAO.shared.pendingRawTransaction(hash: hash),
+                if let fromAddress = try? await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: chain.chainID),
+                   let rawTransaction = try? await session.web3Store.rawTransactions.pendingRawTransaction(hash: hash),
                    !rawTransaction.isGaslessSponsorTransaction,
                    !rawTransaction.isGaslessBroadcastTransaction
                 {
                     do {
                         let transaction = try EVM.Transaction(rawTransaction: rawTransaction.raw)
                         do {
-                            speedUpOperation = try EVMSpeedUpOperation(
+                            speedUpOperation = try await EVMSpeedUpOperation(
+                                signedInSession: session,
                                 wallet: wallet,
                                 fromAddress: fromAddress,
                                 transaction: transaction,
-                                chain: chain
+                                chain: chain,
                             )
                         } catch {
-                            Logger.general.debug(category: "Web3Txn", message: "Speed up failed: \(error)")
+                            session.client.logs.general.debug(category: "Web3Txn", message: "Speed up failed: \(error)")
                         }
                         do {
-                            cancelOperation = try EVMCancelOperation(
+                            cancelOperation = try await EVMCancelOperation(
+                                signedInSession: session,
                                 wallet: wallet,
                                 fromAddress: fromAddress,
                                 transaction: transaction,
-                                chain: chain
+                                chain: chain,
                             )
                         } catch {
-                            Logger.general.debug(category: "Web3Txn", message: "Cancel failed: \(error)")
+                            session.client.logs.general.debug(category: "Web3Txn", message: "Cancel failed: \(error)")
                         }
                     } catch {
-                        Logger.general.debug(category: "Web3Txn", message: "Decode EVM transaction failed: \(error)")
+                        session.client.logs.general.debug(category: "Web3Txn", message: "Decode EVM transaction failed: \(error)")
                     }
                 }
-                DispatchQueue.main.async {
-                    self?.reloadHeaderView(
-                        speedUpOperation: speedUpOperation,
-                        cancelOperation: cancelOperation
-                    )
-                }
+                self?.reloadHeaderView(
+                    speedUpOperation: speedUpOperation,
+                    cancelOperation: cancelOperation
+                )
             }
         }
     }

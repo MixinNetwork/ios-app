@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class UnknownMessageViewModel: TextMessageViewModel {
     
@@ -7,8 +7,8 @@ class UnknownMessageViewModel: TextMessageViewModel {
         R.string.localizable.message_not_support() + R.string.localizable.learn_more()
     }
     
-    override init(message: MessageItem) {
-        super.init(message: message)
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
+        super.init(message: message, fonts: fonts)
         statusImage = nil
     }
     

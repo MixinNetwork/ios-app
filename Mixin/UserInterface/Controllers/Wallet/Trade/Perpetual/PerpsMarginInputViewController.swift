@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class PerpsMarginInputViewController: UIViewController {
     
@@ -16,6 +16,8 @@ class PerpsMarginInputViewController: UIViewController {
     @IBOutlet weak var marginTokenDepositButton: UIButton!
     @IBOutlet weak var marginTokenNameLabel: UILabel!
     @IBOutlet weak var marginLoadingView: ActivityIndicatorView!
+    
+    let session: SignedInSession
     
     let leaderPosition: TradeURL.LeaderPosition?
     
@@ -52,20 +54,24 @@ class PerpsMarginInputViewController: UIViewController {
     private let marginAmountPrecisionValidator = MarginAmountPrecisionValidator()
     
     init(
+        session: SignedInSession,
         leaderPosition: TradeURL.LeaderPosition?,
         nibName: String?,
         bundle: Bundle?
     ) {
+        self.session = session
         self.leaderPosition = leaderPosition
         self.marginAmount = leaderPosition?.margin ?? 0
         super.init(nibName: nibName, bundle: bundle)
     }
     
     init(
+        session: SignedInSession,
         marginAmount: Decimal,
         nibName: String?,
         bundle: Bundle?,
     ) {
+        self.session = session
         self.leaderPosition = nil
         self.marginAmount = marginAmount
         super.init(nibName: nibName, bundle: bundle)
@@ -171,68 +177,41 @@ class PerpsMarginInputViewController: UIViewController {
     }
     
     private func reloadMarginTokens() {
-        RouteAPI.acceptedPerpsOrderAssets(queue: .global()) { [weak self] result in
-            switch result {
-            case .success(let assetIDs):
-                let orders = assetIDs.enumerated()
-                    .reduce(into: [:]) { results, enumerated in
-                        results[enumerated.element] = enumerated.offset
+        Task { [weak self, session] in
+            do {
+                do {
+                    let assetIDs = try await session.route.perps.acceptedOrderAssets()
+                    let orders = assetIDs.enumerated().reduce(into: [String: Int]()) { result, item in
+                        result[item.element] = item.offset
                     }
-                let comparator = MarginTokenComparator(orders: orders)
-                let tokens = TokenDAO.shared.tokenItems(with: assetIDs).filter(\.isDisplayable)
-                    .sorted(using: comparator)
-                DispatchQueue.main.async {
-                    guard let self else {
-                        return
-                    }
-                    self.marginTokens = tokens
-                    self.marginToken = tokens.first
-                    if !tokens.isEmpty {
+                    let comparator = MarginTokenComparator(orders: orders)
+                    let tokens = try await session.client.tokenItems(with: assetIDs)
+                        .filter(\.isDisplayable)
+                        .sorted(using: comparator)
+                    if let self, !tokens.isEmpty {
+                        self.marginTokens = tokens
+                        if self.marginToken == nil {
+                            // Keep the user's selection when retrying
+                            self.marginToken = tokens.first
+                        }
                         self.marginTokenSelectorStackView.alpha = 1
                         self.marginTokenFooterStackView.alpha = 1
                         self.marginLoadingView.stopAnimating()
                     }
-                }
-                let missingAssetIDs = Set(assetIDs).subtracting(tokens.map(\.assetID))
-                if !missingAssetIDs.isEmpty {
-                    let chains = ChainDAO.shared.allChains()
-                    self?.requestMissingMarginTokens(
-                        assetIDs: missingAssetIDs,
-                        chains: chains,
-                        existedTokens: tokens,
-                        comparator: comparator,
-                    )
-                }
-            case .failure:
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                    self?.reloadMarginTokens()
-                }
-            }
-        }
-    }
-    
-    private func requestMissingMarginTokens(
-        assetIDs: Set<String>,
-        chains: [String: Chain],
-        existedTokens: [MixinTokenItem],
-        comparator: MarginTokenComparator,
-    ) {
-        SafeAPI.assets(ids: assetIDs, queue: .global()) { [weak self] result in
-            switch result {
-            case .success(let tokens):
-                var items = existedTokens + tokens.filter(\.isDisplayable).map { token in
-                    MixinTokenItem(
-                        token: token,
-                        balance: "0",
-                        isHidden: false,
-                        chain: chains[token.chainID]
-                    )
-                }
-                items.sort(using: comparator)
-                DispatchQueue.main.async {
+                    let missingIDs = Set(assetIDs).subtracting(tokens.map(\.assetID))
+                    guard !missingIDs.isEmpty, self != nil else {
+                        return
+                    }
+                    let missing = try await session.client.http.safeTokens(ids: missingIDs)
+                    var items = tokens
+                    for token in missing where token.isDisplayable {
+                        let chain = try await session.client.chains.fetch(id: token.chainID)
+                        items.append(MixinTokenItem(token: token, balance: "0", isHidden: false, chain: chain))
+                    }
                     guard let self else {
                         return
                     }
+                    items.sort(using: comparator)
                     self.marginTokens = items
                     if self.marginToken == nil {
                         self.marginToken = items.first
@@ -240,17 +219,15 @@ class PerpsMarginInputViewController: UIViewController {
                     self.marginTokenSelectorStackView.alpha = 1
                     self.marginTokenFooterStackView.alpha = 1
                     self.marginLoadingView.stopAnimating()
+                } catch {
+                    guard !MixinClientError.isLifecycleInterruption(error) else {
+                        return
+                    }
+                    try await Task.sleep(for: .seconds(5))
+                    self?.reloadMarginTokens()
                 }
-            case .failure(let error):
-                Logger.general.debug(category: "OpenPerpsPosition", message: "Missing Tokens: \(error)")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                    self?.requestMissingMarginTokens(
-                        assetIDs: assetIDs,
-                        chains: chains,
-                        existedTokens: existedTokens,
-                        comparator: comparator
-                    )
-                }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PerpsMarginInputViewController")
             }
         }
     }
@@ -279,6 +256,7 @@ extension PerpsMarginInputViewController: AddTokenMethodSelectorViewController.D
             }
             UserOperationAnalytics.tradeSource = .perpsMarginInput
             let trade = TradeViewController(
+                session: session,
                 wallet: .privacy,
                 trading: .simpleSpot,
                 sendAssetID: nil,
@@ -290,7 +268,7 @@ extension PerpsMarginInputViewController: AddTokenMethodSelectorViewController.D
                 navigationController.setViewControllers(viewControllers, animated: true)
             }
         case .deposit:
-            let deposit = DepositViewController(token: token, switchingBetweenNetworks: false)
+            let deposit = DepositViewController(session: session, token: token, switchingBetweenNetworks: false)
             navigationController.pushViewController(replacingCurrent: deposit, animated: true)
         }
     }

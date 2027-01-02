@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class DeleteAccountVerifyPinWindow: UIViewController {
     
@@ -9,7 +8,10 @@ final class DeleteAccountVerifyPinWindow: UIViewController {
     
     var onSuccess: (() -> Void)?
     
-    init(onSuccess: (() -> Void)? = nil) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, onSuccess: @escaping () -> Void) {
+        self.session = session
         self.onSuccess = onSuccess
         let nib = R.nib.deleteAccountVerifyPinWindow
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -60,27 +62,25 @@ extension DeleteAccountVerifyPinWindow: PinFieldDelegate {
         pinField.isHidden = true
         activityIndicatorView.isHidden = false
         activityIndicatorView.startAnimating()
-        AccountAPI.verify(pin: pin) { [weak self] (result) in
-            guard let weakSelf = self else {
-                return
+        let client = session.client
+        Task {
+            defer {
+                activityIndicatorView.stopAnimating()
+                activityIndicatorView.isHidden = true
+                pinField.isHidden = false
             }
-            weakSelf.activityIndicatorView.stopAnimating()
-            weakSelf.activityIndicatorView.isHidden = true
-            weakSelf.pinField.isHidden = false
-            switch result {
-            case .success:
-                weakSelf.pinField.resignFirstResponder()
-                let onSuccess = weakSelf.onSuccess
-                weakSelf.dismiss(animated: true) {
-                    onSuccess?()
+            do {
+                try await session.tip.encrypt(pin: pin, body: .verify) { encryptedPIN, timestamp in
+                    try await client.http.verifyPIN(encryptedPIN: encryptedPIN, timestamp: timestamp)
                 }
-            case let .failure(error):
-                weakSelf.pinField.clear()
-                PINVerificationFailureHandler.handle(error: error) { [weak self] (description) in
-                    self?.alert(description, cancelHandler: { _ in
-                        self?.pinField.becomeFirstResponder()
-                    })
-                }
+                pinField.resignFirstResponder()
+                dismiss(animated: true, completion: onSuccess)
+            } catch {
+                pinField.clear()
+                let description = await PINVerificationFailureHandler.handle(error: error, client: client)
+                alert(description, cancelHandler: { [weak self] _ in
+                    self?.pinField.becomeFirstResponder()
+                })
             }
         }
     }

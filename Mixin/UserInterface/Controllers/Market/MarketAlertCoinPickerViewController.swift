@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class MarketAlertCoinPickerViewController: TransactionHistoryFilterPickerViewController {
     
@@ -19,6 +19,7 @@ final class MarketAlertCoinPickerViewController: TransactionHistoryFilterPickerV
     
     weak var delegate: Delegate?
     
+    private let client: MixinClient
     private let selectedTokenReuseIdentifier = "st"
     private let allowsMultipleSelection: Bool
     
@@ -36,14 +37,16 @@ final class MarketAlertCoinPickerViewController: TransactionHistoryFilterPickerV
         isSearching ? searchResults : coins
     }
     
-    override init() {
+    init(client: MixinClient) {
+        self.client = client
         self.allowsMultipleSelection = false
         self.selectedCoinIDs = []
         self.selectedCoins = []
         super.init()
     }
     
-    init(selectedCoins: [MarketAlertCoin]) {
+    init(client: MixinClient, selectedCoins: [MarketAlertCoin]) {
+        self.client = client
         self.allowsMultipleSelection = true
         self.selectedCoinIDs = Set(selectedCoins.map(\.coinID))
         self.selectedCoins = selectedCoins
@@ -79,12 +82,17 @@ final class MarketAlertCoinPickerViewController: TransactionHistoryFilterPickerV
             hideSelections(animated: false)
         }
         
-        queue.addOperation {
-            let coins = MarketDAO.shared.allMarketAlertCoins()
-            DispatchQueue.main.sync {
+        Task { [weak self, client] in
+            do {
+                let coins = try await client.allMarketAlertCoins()
+                guard let self else {
+                    return
+                }
                 self.coins = coins
                 self.tableView.reloadData()
                 self.reloadTableViewSelections()
+            } catch {
+                client.logs.reportWalletError(error, category: "MarketAlertCoinPicker")
             }
         }
     }

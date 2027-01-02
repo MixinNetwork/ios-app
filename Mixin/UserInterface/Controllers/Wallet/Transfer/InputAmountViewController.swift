@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 class InputAmountViewController: UIViewController {
     
@@ -17,6 +16,8 @@ class InputAmountViewController: UIViewController {
     
     @IBOutlet weak var numberPadTopConstraint: NSLayoutConstraint!
     @IBOutlet weak var reviewButtonStackViewBottomConstraint: NSLayoutConstraint!
+    
+    let session: SignedInSession
     
     var amountStyle = Decimal.FormatStyle.number
         .grouping(.automatic)
@@ -43,7 +44,8 @@ class InputAmountViewController: UIViewController {
     
     private weak var clearInputTimer: Timer?
     
-    init(accumulator: DecimalAccumulator) {
+    init(session: SignedInSession, accumulator: DecimalAccumulator) {
+        self.session = session
         self.accumulator = accumulator
         let nib = R.nib.inputAmountView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -220,7 +222,7 @@ class InputAmountViewController: UIViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: ["source": "send_amount"])
+        CustomerServiceViewController.invoke(session: session, reportingTags: ["source": "send_amount"])
     }
     
 }

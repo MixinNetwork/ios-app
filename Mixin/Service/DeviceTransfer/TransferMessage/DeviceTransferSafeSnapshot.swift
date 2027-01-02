@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinStorage
 
 struct DeviceTransferSafeSnapshot {
     
@@ -21,7 +21,7 @@ struct DeviceTransferSafeSnapshot {
     let withdrawal: SafeSnapshot.Withdrawal?
     
     init(safeSnapshot: SafeSnapshot) {
-        id = safeSnapshot.id
+        id = safeSnapshot.snapshotID
         type = safeSnapshot.type
         assetID = safeSnapshot.assetID
         amount = safeSnapshot.amount
@@ -40,22 +40,24 @@ struct DeviceTransferSafeSnapshot {
     }
     
     func toSafeSnapshot() -> SafeSnapshot {
-        SafeSnapshot(id: id,
-                     type: type,
-                     assetID: assetID,
-                     amount: amount,
-                     userID: userID,
-                     opponentID: opponentID,
-                     memo: memo,
-                     transactionHash: transactionHash,
-                     createdAt: createdAt,
-                     traceID: traceID,
-                     confirmations: confirmations,
-                     openingBalance: openingBalance,
-                     closingBalance: closingBalance, 
-                     inscriptionHash: inscriptionHash,
-                     deposit: deposit,
-                     withdrawal: withdrawal)
+        SafeSnapshot(
+            snapshotID: id,
+            type: type,
+            assetID: assetID,
+            amount: amount,
+            userID: userID,
+            opponentID: opponentID,
+            memo: memo,
+            transactionHash: transactionHash,
+            createdAt: createdAt,
+            traceID: traceID,
+            confirmations: confirmations,
+            openingBalance: openingBalance,
+            closingBalance: closingBalance,
+            deposit: deposit,
+            withdrawal: withdrawal,
+            inscriptionHash: inscriptionHash,
+        )
     }
     
 }

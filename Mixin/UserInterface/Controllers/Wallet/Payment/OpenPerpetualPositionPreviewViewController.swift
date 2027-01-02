@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class OpenPerpetualPositionPreviewViewController: WalletIdentifyingAuthenticationPreviewViewController {
     
@@ -9,13 +9,14 @@ final class OpenPerpetualPositionPreviewViewController: WalletIdentifyingAuthent
     private var hasSucceeded = false
     
     init(
+        session: SignedInSession,
         context: Payment.PerpsContext,
         operation: TransferPaymentOperation,
         warnings: [String]
     ) {
         self.context = context
         self.operation = operation
-        super.init(wallet: context.wallet, warnings: warnings)
+        super.init(session: session, wallet: context.wallet, warnings: warnings)
     }
     
     @MainActor required init?(coder: NSCoder) {
@@ -258,11 +259,11 @@ final class OpenPerpetualPositionPreviewViewController: WalletIdentifyingAuthent
         super.confirm(sender)
         switch context.operation {
         case .open:
-            reporter.report(event: .tradePerpsOpenPreviewConfirm)
+            EventReporting.report(event: .tradePerpsOpenPreviewConfirm)
         case .increasePosition:
-            reporter.report(event: .tradePerpsAddPositionPreviewConfirm)
+            EventReporting.report(event: .tradePerpsAddPositionPreviewConfirm)
         case .increaseMargin:
-            reporter.report(event: .tradePerpsAddMarginPreviewConfirm)
+            EventReporting.report(event: .tradePerpsAddMarginPreviewConfirm)
         }
     }
     
@@ -271,11 +272,11 @@ final class OpenPerpetualPositionPreviewViewController: WalletIdentifyingAuthent
         if !hasSucceeded {
             switch context.operation {
             case .open:
-                reporter.report(event: .tradePerpsOpenPreviewCancel)
+                EventReporting.report(event: .tradePerpsOpenPreviewCancel)
             case .increasePosition:
-                reporter.report(event: .tradePerpsAddPositionPreviewCancel)
+                EventReporting.report(event: .tradePerpsAddPositionPreviewCancel)
             case .increaseMargin:
-                reporter.report(event: .tradePerpsAddMarginPreviewCancel)
+                EventReporting.report(event: .tradePerpsAddMarginPreviewCancel)
             }
         }
     }
@@ -292,98 +293,94 @@ final class OpenPerpetualPositionPreviewViewController: WalletIdentifyingAuthent
             do {
                 try await operation.start(pin: pin)
                 UIDevice.current.playPaymentSuccess()
-                await MainActor.run {
-                    canDismissInteractively = true
-                    hasSucceeded = true
-                    tableHeaderView.setIcon(progress: .success)
-                    switch context.operation {
-                    case .open, .increasePosition:
-                        layoutTableHeaderView(
-                            title: R.string.localizable.position_submitted(),
-                            subtitle: R.string.localizable.position_submitted_description()
+                canDismissInteractively = true
+                hasSucceeded = true
+                tableHeaderView.setIcon(progress: .success)
+                switch context.operation {
+                case .open, .increasePosition:
+                    layoutTableHeaderView(
+                        title: R.string.localizable.position_submitted(),
+                        subtitle: R.string.localizable.position_submitted_description()
+                    )
+                case .increaseMargin:
+                    layoutTableHeaderView(
+                        title: R.string.localizable.perps_margin_submitted(),
+                        subtitle: R.string.localizable.position_submitted_description()
+                    )
+                }
+                tableView.setContentOffset(.zero, animated: true)
+                loadFinishedTrayView()
+                if let navigationController = UIApplication.shared.homeNavigationController {
+                    var viewControllers = navigationController.viewControllers
+                    viewControllers.removeAll { viewController in
+                        viewController is OpenPerpsPositionViewController
+                    }
+                    if context.presentMarketViewOnSuccess,
+                       !(viewControllers.last is PerpetualMarketViewController)
+                    {
+                        let market = PerpetualMarketViewController(
+                            session: session,
+                            wallet: context.wallet,
+                            viewModel: context.viewModel,
                         )
-                    case .increaseMargin:
-                        layoutTableHeaderView(
-                            title: R.string.localizable.perps_margin_submitted(),
-                            subtitle: R.string.localizable.position_submitted_description()
+                        EventReporting.report(
+                            event: .marketDetail,
+                            tags: ["type": "perps", "source": "open_position"]
                         )
+                        viewControllers.append(market)
                     }
-                    tableView.setContentOffset(.zero, animated: true)
-                    loadFinishedTrayView()
-                    if let navigationController = UIApplication.shared.homeNavigationController {
-                        var viewControllers = navigationController.viewControllers
-                        viewControllers.removeAll { viewController in
-                            viewController is OpenPerpsPositionViewController
-                        }
-                        if context.presentMarketViewOnSuccess,
-                           !(viewControllers.last is PerpetualMarketViewController)
-                        {
-                            let market = PerpetualMarketViewController(
-                                wallet: context.wallet,
-                                viewModel: context.viewModel,
-                            )
-                            reporter.report(
-                                event: .marketDetail,
-                                tags: ["type": "perps", "source": "open_position"]
-                            )
-                            viewControllers.append(market)
-                        }
-                        navigationController.setViewControllers(viewControllers, animated: false)
-                    }
-                    if let callback = context.onDismissAfterSuccess {
-                        onDismiss = callback
-                    }
-                    switch context.operation {
-                    case .open:
-                        reporter.report(
-                            event: .tradePerpsOpenEnd,
-                            tags: [
-                                "leverage": "\(context.leverageMultiplier)",
-                                "asset_level": Reporter.assetLevel(decimalUSDPrice: operation.token.decimalUSDPrice, decimalAmount: operation.amount),
-                            ]
-                        )
-                    case .increasePosition:
-                        reporter.report(event: .tradePerpsAddPositionEnd)
-                    case .increaseMargin:
-                        reporter.report(event: .tradePerpsAddMarginEnd)
-                    }
+                    navigationController.setViewControllers(viewControllers, animated: false)
+                }
+                if let callback = context.onDismissAfterSuccess {
+                    onDismiss = callback
+                }
+                switch context.operation {
+                case .open:
+                    EventReporting.report(
+                        event: .tradePerpsOpenEnd,
+                        tags: [
+                            "leverage": "\(context.leverageMultiplier)",
+                            "asset_level": EventReporting.assetLevel(decimalUSDPrice: operation.token.decimalUSDPrice, decimalAmount: operation.amount),
+                        ]
+                    )
+                case .increasePosition:
+                    EventReporting.report(event: .tradePerpsAddPositionEnd)
+                case .increaseMargin:
+                    EventReporting.report(event: .tradePerpsAddMarginEnd)
                 }
             } catch {
-                let errorDescription = if let error = error as? MixinAPIError, PINVerificationFailureHandler.canHandle(error: error) {
-                    await PINVerificationFailureHandler.handle(error: error)
-                } else {
-                    error.localizedDescription
+                let errorDescription = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .failure)
+                let title = switch context.operation {
+                case .open, .increasePosition:
+                    R.string.localizable.position_opening_failed()
+                case .increaseMargin:
+                    R.string.localizable.perps_adding_margin_failed()
                 }
-                await MainActor.run {
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .failure)
-                    let title = switch context.operation {
-                    case .open, .increasePosition:
-                        R.string.localizable.position_opening_failed()
-                    case .increaseMargin:
-                        R.string.localizable.perps_adding_margin_failed()
-                    }
-                    layoutTableHeaderView(
-                        title: title,
-                        subtitle: errorDescription,
-                        style: .destructive
+                layoutTableHeaderView(
+                    title: title,
+                    subtitle: errorDescription,
+                    style: .destructive
+                )
+                tableView.setContentOffset(.zero, animated: true)
+                switch error {
+                case HTTPClient.HTTPClientError.response(.malformedPin),
+                     HTTPClient.HTTPClientError.response(.incorrectPIN),
+                     TIPNode.Error.response(.incorrectPIN),
+                     TIPNode.Error.response(.internalServer):
+                    loadDoubleButtonTrayView(
+                        leftTitle: R.string.localizable.cancel(),
+                        leftAction: #selector(close(_:)),
+                        rightTitle: R.string.localizable.retry(),
+                        rightAction: #selector(confirm(_:)),
+                        animation: .vertical
                     )
-                    tableView.setContentOffset(.zero, animated: true)
-                    switch error {
-                    case MixinAPIResponseError.malformedPin, MixinAPIResponseError.incorrectPin, TIPNode.Error.response(.incorrectPIN), TIPNode.Error.response(.internalServer):
-                        loadDoubleButtonTrayView(
-                            leftTitle: R.string.localizable.cancel(),
-                            leftAction: #selector(close(_:)),
-                            rightTitle: R.string.localizable.retry(),
-                            rightAction: #selector(confirm(_:)),
-                            animation: .vertical
-                        )
-                    default:
-                        loadSingleButtonTrayView(
-                            title: R.string.localizable.got_it(),
-                            action: #selector(close(_:))
-                        )
-                    }
+                default:
+                    loadSingleButtonTrayView(
+                        title: R.string.localizable.got_it(),
+                        action: #selector(close(_:))
+                    )
                 }
             }
         }

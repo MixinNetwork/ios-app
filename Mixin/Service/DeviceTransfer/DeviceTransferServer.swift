@@ -1,6 +1,7 @@
 import Foundation
+import MixinFoundation
 import Network
-import MixinServices
+import MixinClient
 
 final class DeviceTransferServer {
     
@@ -17,7 +18,7 @@ final class DeviceTransferServer {
     }
     
     let code: UInt16 = .random(in: 0...999)
-    let key = DeviceTransferKey()
+    let key: DeviceTransferKey
     
     // Access on the private `queue`
     @Published private(set) var state: State = .idle
@@ -25,8 +26,9 @@ final class DeviceTransferServer {
     // Access on main queue
     @Published private(set) var lastConnectionRejectedReason: ConnectionRejectedReason?
     
-    private let queue = Queue(label: "one.mixin.messenger.DeviceTransferServer")
-    private let dataLoaderQueue = Queue(label: "one.mixin.messenger.DeviceTransferServer.Loader")
+    private let client: MixinClient
+    private let queue = DispatchQueue(label: "one.mixin.messenger.DeviceTransferServer")
+    private let dataLoaderQueue = DispatchQueue(label: "one.mixin.messenger.DeviceTransferServer.Loader")
     private let speedInspector = NetworkSpeedInspector()
     private let maxMemoryConsumption = 10 * Int(bytesPerMegaByte)
     private let maxWaitingTimeIntervalUntilContentProcessed: TimeInterval = 10
@@ -41,12 +43,15 @@ final class DeviceTransferServer {
         Unmanaged<DeviceTransferServer>.passUnretained(self).toOpaque()
     }
     
-    init() {
-        Logger.general.info(category: "DeviceTransferServer", message: "\(opaquePointer) init")
+    init(client: MixinClient) throws(CryptoError) {
+        self.client = client
+        key = try DeviceTransferKey()
+        DeviceTransferProtocol.setLogger(client.logs.general)
+        client.logs.general.info(category: "DeviceTransferServer", message: "\(opaquePointer) init")
     }
     
     deinit {
-        Logger.general.info(category: "DeviceTransferServer", message: "\(opaquePointer) deinit")
+        client.logs.general.info(category: "DeviceTransferServer", message: "\(opaquePointer) deinit")
     }
     
 }
@@ -55,9 +60,10 @@ final class DeviceTransferServer {
 extension DeviceTransferServer {
     
     func startListening(onFailure: @escaping (Error) -> Void) {
-        queue.async { [weak self] in
+        let logger = client.logs.general
+        queue.async { [weak self, logger] in
             guard self?.listener == nil else {
-                Logger.general.warn(category: "DeviceTransferServer", message: "Listener inited")
+                logger.warning(category: "DeviceTransferServer", message: "Listener inited")
                 return
             }
             
@@ -69,30 +75,30 @@ extension DeviceTransferServer {
                 return
             }
             
-            listener.stateUpdateHandler = { [unowned listener] state in
+            listener.stateUpdateHandler = { [unowned listener, logger] state in
                 switch state {
                 case .ready:
                     do {
                         let hostname = try NetworkInterface.firstEthernetHostname()
                         switch (self, listener.port) {
                         case (nil, _):
-                            Logger.general.warn(category: "DeviceTransferServer", message: "Listener ready after server deinited")
+                            logger.warning(category: "DeviceTransferServer", message: "Listener ready after server deinited")
                         case (_, nil):
-                            Logger.general.warn(category: "DeviceTransferServer", message: "Listener ready without a port")
+                            logger.warning(category: "DeviceTransferServer", message: "Listener ready without a port")
                         case let (.some(self), .some(port)):
-                            Logger.general.info(category: "DeviceTransferServer", message: "Listening on [\(hostname)]:\(port.rawValue)")
+                            logger.info(category: "DeviceTransferServer", message: "Listening on [\(hostname)]:\(port.rawValue)")
                             self.state = .listening(hostname: hostname, port: port.rawValue)
                         }
                     } catch {
-                        Logger.general.warn(category: "DeviceTransferServer", message: "Listener ready without a hostname")
+                        logger.warning(category: "DeviceTransferServer", message: "Listener ready without a hostname")
                         self?.state = .closed(.exception(.failed(error)))
                     }
                 case let .failed(error), let .waiting(error):
-                    Logger.general.warn(category: "DeviceTransferServer", message: "Not listening: \(error)")
+                    logger.warning(category: "DeviceTransferServer", message: "Not listening: \(error)")
                 case .setup:
-                    Logger.general.info(category: "DeviceTransferServer", message: "Setting up listener")
+                    logger.info(category: "DeviceTransferServer", message: "Setting up listener")
                 case .cancelled:
-                    Logger.general.info(category: "DeviceTransferServer", message: "Listener cancelled")
+                    logger.info(category: "DeviceTransferServer", message: "Listener cancelled")
                 @unknown default:
                     break
                 }
@@ -109,7 +115,7 @@ extension DeviceTransferServer {
             
             if let self {
                 self.listener = listener
-                listener.start(queue: self.queue.dispatchQueue)
+                listener.start(queue: self.queue)
             }
         }
     }
@@ -127,12 +133,12 @@ extension DeviceTransferServer {
 extension DeviceTransferServer {
     
     private func startSpeedInspecting() {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         speedInspectingTimer?.invalidate()
         speedInspector.clear()
-        speedInspectingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+        speedInspectingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self, logger = client.logs.general] timer in
             guard let self else {
-                Logger.general.warn(category: "DeviceTransferServer", message: "Timer fired after deinited")
+                logger.warning(category: "DeviceTransferServer", message: "Timer fired after deinited")
                 return
             }
             let speed = self.speedInspector.drain()
@@ -145,7 +151,7 @@ extension DeviceTransferServer {
     }
     
     private func stopSpeedInspecting() {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         speedInspectingTimer?.invalidate()
     }
     
@@ -155,13 +161,13 @@ extension DeviceTransferServer {
 extension DeviceTransferServer {
     
     func consumeLastConnectionBlockedReason() {
-        assert(Queue.main.isCurrent)
+        assert(Thread.isMainThread)
         lastConnectionRejectedReason = nil
     }
     
     private func stop(reason: DeviceTransferClosedReason) {
-        assert(queue.isCurrent)
-        Logger.general.info(category: "DeviceTransferServer", message: "Stop with reason: \(reason)")
+        dispatchPrecondition(condition: .onQueue(queue))
+        client.logs.general.info(category: "DeviceTransferServer", message: "Stop with reason: \(reason)")
         listener?.cancel()
         listener = nil
         connection?.cancel()
@@ -176,7 +182,7 @@ extension DeviceTransferServer {
     }
     
     private func rejectCurrentConnection(reason: ConnectionRejectedReason) {
-        assert(queue.isCurrent)
+        dispatchPrecondition(condition: .onQueue(queue))
         DispatchQueue.main.sync {
             self.lastConnectionRejectedReason = reason
         }
@@ -185,52 +191,53 @@ extension DeviceTransferServer {
             self.connection = nil
         }
         startListening { error in
-            Logger.general.error(category: "DeviceTransferServer", message: "Failed to start listening after connection rejected")
+            self.client.logs.general.error(category: "DeviceTransferServer", message: "Failed to start listening after connection rejected")
             self.state = .closed(.exception(.failed(error)))
         }
     }
     
     private func startNewConnection(_ connection: NWConnection) {
-        assert(queue.isCurrent)
+        dispatchPrecondition(condition: .onQueue(queue))
+        let logger = client.logs.general
         guard self.connection == nil else {
-            Logger.general.warn(category: "DeviceTransferServer", message: "New connection cancelled")
+            logger.warning(category: "DeviceTransferServer", message: "New connection cancelled")
             connection.cancel()
             return
         }
         self.connection = connection
-        connection.stateUpdateHandler = { [weak self] state in
+        connection.stateUpdateHandler = { [weak self, logger] state in
             switch state {
             case .setup:
-                Logger.general.info(category: "DeviceTransferServer", message: "Setting up new connection")
+                logger.info(category: "DeviceTransferServer", message: "Setting up new connection")
             case .waiting(let error):
-                Logger.general.warn(category: "DeviceTransferServer", message: "Waiting: \(error)")
+                logger.warning(category: "DeviceTransferServer", message: "Waiting: \(error)")
             case .preparing:
-                Logger.general.info(category: "DeviceTransferServer", message: "Preparing new connection")
+                logger.info(category: "DeviceTransferServer", message: "Preparing new connection")
             case .ready:
-                Logger.general.info(category: "DeviceTransferServer", message: "Connection ready")
+                logger.info(category: "DeviceTransferServer", message: "Connection ready")
                 if let self {
                     self.continueReceiving(connection: connection)
                     DispatchQueue.main.async(execute: self.startSpeedInspecting)
                 }
             case .failed(let error):
-                Logger.general.warn(category: "DeviceTransferServer", message: "Failed: \(error)")
+                logger.warning(category: "DeviceTransferServer", message: "Failed: \(error)")
                 self?.stop(reason: .exception(.failed(error)))
             case .cancelled:
-                Logger.general.info(category: "DeviceTransferServer", message: "Connection cancelled")
+                logger.info(category: "DeviceTransferServer", message: "Connection cancelled")
             @unknown default:
                 break
             }
         }
-        connection.start(queue: queue.dispatchQueue)
+        connection.start(queue: queue)
     }
     
     private func continueReceiving(connection: NWConnection) {
-        connection.receiveMessage { [weak self] completeContent, contentContext, isComplete, error in
+        connection.receiveMessage { [weak self, logger = client.logs.general] completeContent, contentContext, isComplete, error in
             guard let self else {
-                Logger.general.warn(category: "DeviceTransferServer", message: "Receiving message after server deinited")
+                logger.warning(category: "DeviceTransferServer", message: "Receiving message after server deinited")
                 return
             }
-            assert(self.queue.isCurrent)
+            dispatchPrecondition(condition: .onQueue(self.queue))
             
             guard
                 let content = completeContent,
@@ -238,11 +245,11 @@ extension DeviceTransferServer {
             else {
                 switch error {
                 case .posix(.ECANCELED):
-                    Logger.general.info(category: "DeviceTransferServer", message: "Stop receiving on cancellation")
+                    client.logs.general.info(category: "DeviceTransferServer", message: "Stop receiving on cancellation")
                 case .some(let error):
-                    Logger.general.error(category: "DeviceTransferServer", message: "Stop receiving on: \(error)")
+                    client.logs.general.error(category: "DeviceTransferServer", message: "Stop receiving on: \(error)")
                 case .none:
-                    Logger.general.warn(category: "DeviceTransferServer", message: "Stop receiving with content: \(completeContent?.count ?? -1), context: \(String(describing: contentContext)), complete: \(isComplete)")
+                    client.logs.general.warning(category: "DeviceTransferServer", message: "Stop receiving with content: \(completeContent?.count ?? -1), context: \(String(describing: contentContext)), complete: \(isComplete)")
                 }
                 return
             }
@@ -259,23 +266,23 @@ extension DeviceTransferServer {
                         return
                     }
                     do {
-                        let decryptedData = try AESCryptor.decrypt(encryptedData, with: self.key.aes)
+                        let decryptedData = try AESCBCCryptor.decrypt(ivPrefixedCiphertext: encryptedData, key: self.key.aes)
                         let command = try JSONDecoder.default.decode(DeviceTransferCommand.self, from: decryptedData)
                         self.handle(command: command, on: connection)
                     } catch {
-                        Logger.general.error(category: "DeviceTransferServer", message: "Unable to decode the command: \(error)")
+                        client.logs.general.error(category: "DeviceTransferServer", message: "Unable to decode the command: \(error)")
                     }
                 case .message:
-                    Logger.general.warn(category: "DeviceTransferServer", message: "Received a message from remote")
+                    client.logs.general.warning(category: "DeviceTransferServer", message: "Received a message from remote")
                 case .file:
-                    Logger.general.warn(category: "DeviceTransferServer", message: "Received a file from remote")
+                    client.logs.general.warning(category: "DeviceTransferServer", message: "Received a file from remote")
                 }
             } else {
-                Logger.general.warn(category: "DeviceTransferServer", message: "Received data without a header")
+                client.logs.general.warning(category: "DeviceTransferServer", message: "Received data without a header")
             }
             
             if let error {
-                Logger.general.error(category: "DeviceTransferServer", message: "Error receiving message: \(error)")
+                client.logs.general.error(category: "DeviceTransferServer", message: "Error receiving message: \(error)")
             } else {
                 self.continueReceiving(connection: connection)
             }
@@ -283,10 +290,10 @@ extension DeviceTransferServer {
     }
     
     private func handle(command: DeviceTransferCommand, on connection: NWConnection) {
-        assert(queue.isCurrent)
+        dispatchPrecondition(condition: .onQueue(queue))
         switch command.action {
         case let .connect(code, userID):
-            if userID != myUserId {
+            if userID != client.userID {
                 rejectCurrentConnection(reason: .mismatchedUser)
             } else if code != self.code {
                 rejectCurrentConnection(reason: .mismatchedCode)
@@ -302,10 +309,10 @@ extension DeviceTransferServer {
             if case let .transfer(_, speed) = state {
                 state = .transfer(progress: progress, speed: speed)
             } else {
-                Logger.general.warn(category: "DeviceTransferServer", message: "Drop progress command")
+                client.logs.general.warning(category: "DeviceTransferServer", message: "Drop progress command")
             }
         case .pull, .push, .start, .cancel:
-            Logger.general.warn(category: "DeviceTransferServer", message: "Invalid command: \(command)")
+            client.logs.general.warning(category: "DeviceTransferServer", message: "Invalid command: \(command)")
         }
     }
     
@@ -315,12 +322,16 @@ extension DeviceTransferServer {
 extension DeviceTransferServer {
     
     private func startTransfer(on connection: NWConnection, remotePlatform: DeviceTransferPlatform) {
-        assert(queue.isCurrent)
+        dispatchPrecondition(condition: .onQueue(queue))
         guard case .transfer = state else {
-            Logger.general.warn(category: "DeviceTransferServer", message: "Not transfering due to invalid state")
+            client.logs.general.warning(category: "DeviceTransferServer", message: "Not transfering due to invalid state")
             return
         }
-        let dataSource = DeviceTransferServerDataSource(key: key, remotePlatform: remotePlatform)
+        let dataSource = DeviceTransferServerDataSource(
+            client: client,
+            key: key,
+            remotePlatform: remotePlatform,
+        )
         let count = dataSource.totalCount()
         let start = DeviceTransferCommand(action: .start(count))
         do {
@@ -331,46 +342,46 @@ extension DeviceTransferServer {
             }
             connection.send(content: data, completion: .contentProcessed({ error in
                 if let error {
-                    Logger.general.error(category: "DeviceTransferServer", message: "Error sending start command: \(error)")
+                    self.client.logs.general.error(category: "DeviceTransferServer", message: "Error sending start command: \(error)")
                 } else {
                     self.transferData(dataSource: dataSource, connection: connection)
                 }
             }))
         } catch {
-            Logger.general.error(category: "DeviceTransferServer", message: "Failed to output start command: \(error)")
+            client.logs.general.error(category: "DeviceTransferServer", message: "Failed to output start command: \(error)")
             stop(reason: .exception(.encrypt(error)))
         }
     }
     
     private func transferData(dataSource: DeviceTransferServerDataSource, connection: NWConnection) {
-        assert(self.queue.isCurrent)
+        dispatchPrecondition(condition: .onQueue(self.queue))
         let speedConditioner = NetworkSpeedConditioner(maxCount: maxMemoryConsumption,
                                                        timeoutInterval: maxWaitingTimeIntervalUntilContentProcessed)
-        dataLoaderQueue.async { [weak self, key] in
+        dataLoaderQueue.async { [weak self, key, logger = client.logs.general] in
             do {
                 try dataSource.enumerateItems { data, stop in
                     guard let self else {
-                        Logger.general.error(category: "DeviceTransferServer", message: "Stop transfering due to server deinited")
+                        logger.error(category: "DeviceTransferServer", message: "Stop transfering due to server deinited")
                         stop = true
                         return
                     }
                     let count = data.count
                     if speedConditioner.wait(count) == .timedOut {
-                        Logger.general.warn(category: "DeviceTransferServer", message: "SpeedConditioner timeout")
+                        logger.warning(category: "DeviceTransferServer", message: "SpeedConditioner timeout")
                     }
                     if connection.state == .ready {
                         connection.send(content: data, completion: .contentProcessed({ error in
-                            assert(self.queue.isCurrent)
+                            dispatchPrecondition(condition: .onQueue(self.queue))
                             speedConditioner.signal(count)
                             DispatchQueue.main.async {
                                 self.speedInspector.add(byteCount: count)
                             }
                             if let error {
-                                Logger.general.error(category: "DeviceTransferServer", message: "Failed to send: \(error)")
+                                logger.error(category: "DeviceTransferServer", message: "Failed to send: \(error)")
                             }
                         }))
                     } else {
-                        Logger.general.error(category: "DeviceTransferServer", message: "Stop transfering due to connection is not ready: \(connection.state)")
+                        logger.error(category: "DeviceTransferServer", message: "Stop transfering due to connection is not ready: \(connection.state)")
                         stop = true
                     }
                 }
@@ -378,9 +389,9 @@ extension DeviceTransferServer {
                 let data = try DeviceTransferProtocol.output(command: finish, key: key)
                 connection.send(content: data, completion: .idempotent)
             } catch {
-                Logger.general.error(category: "DeviceTransferServer", message: "Failed to transfer: \(error)")
+                logger.error(category: "DeviceTransferServer", message: "Failed to transfer: \(error)")
                 self?.queue.async {
-                    self?.stop(reason: .exception(.encrypt(error)))
+                    self?.stop(reason: .exception(error as? DeviceTransferError ?? .encrypt(error)))
                 }
             }
         }

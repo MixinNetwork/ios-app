@@ -1,12 +1,23 @@
 import UIKit
-import MixinServices
+import MixinClient
 
-class GroupAnnouncementViewController: AnnouncementViewController {
-
-    private var conversation: ConversationItem!
-
+final class GroupAnnouncementViewController: AnnouncementViewController {
+    
     override var announcement: String {
-        return conversation.announcement
+        conversation.announcement
+    }
+    
+    private let client: MixinClient
+    private let conversation: ConversationItem
+    
+    init(client: MixinClient, conversation: ConversationItem) {
+        self.client = client
+        self.conversation = conversation
+        super.init()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -19,22 +30,23 @@ class GroupAnnouncementViewController: AnnouncementViewController {
             return
         }
         saveButton.isBusy = true
-        ConversationAPI.updateGroupAnnouncement(conversationId: conversation.conversationId, announcement: newAnnouncement) { [weak self] (response) in
-            switch response {
-            case let .success(conversation):
-                let change = ConversationChange(conversationId: conversation.conversationId, action: .updateConversation(conversation: conversation))
-                NotificationCenter.default.post(name: MixinServices.conversationDidChangeNotification, object: change)
+        Task { [weak self, client, id = conversation.conversationId, newAnnouncement] in
+            do {
+                let response = try await client.http.updateGroupAnnouncement(
+                    conversationID: id,
+                    announcement: newAnnouncement,
+                )
+                try await client.withMessaging { try await $0.saveConversation(response) }
+                self?.conversation.announcement = response.announcement
                 self?.saveSuccessAction()
-            case let .failure(error):
-                self?.saveFailedAction(error: error)
+            } catch {
+                if MixinClientError.isLifecycleInterruption(error) {
+                    self?.saveButton.isBusy = false
+                } else {
+                    self?.saveFailedAction(error: error)
+                }
             }
         }
-    }
-    
-    class func instance(conversation: ConversationItem) -> UIViewController {
-        let vc = GroupAnnouncementViewController()
-        vc.conversation = conversation
-        return vc
     }
     
 }

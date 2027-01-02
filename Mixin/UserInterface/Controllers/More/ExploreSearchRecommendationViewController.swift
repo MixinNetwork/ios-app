@@ -1,13 +1,29 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ExploreSearchRecommendationViewController: UIViewController {
     
+    private let session: SignedInSession
     private let groupHorizontalMargin: CGFloat = 20
     
     private var viewModels: [RecentSearchViewModel] = []
+    private var reloadTask: Task<Void, Never>?
     
     private weak var collectionView: UICollectionView!
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
+    deinit {
+        reloadTask?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
     
     override func loadView() {
         let layout = UICollectionViewCompositionalLayout { [weak self, groupHorizontalMargin] sectionIndex, environment in
@@ -60,41 +76,40 @@ final class ExploreSearchRecommendationViewController: UIViewController {
     }
     
     @objc private func reloadData() {
-        DispatchQueue.global().async {
-            let searches = AppGroupUserDefaults.User.recentSearches
-            let viewModels: [RecentSearchViewModel] = searches.compactMap { item in
+        reloadTask?.cancel()
+        let client = session.client
+        reloadTask = Task { [weak self] in
+            let searches = client.userDefaults.user.recentSearches
+            var viewModels: [RecentSearchViewModel] = []
+            for item in searches {
+                guard !Task.isCancelled else {
+                    return
+                }
                 switch item {
                 case let .mixinToken(assetID):
-                    if let token = TokenDAO.shared.tokenItem(assetID: assetID) {
-                       return .mixinToken(token)
-                    } else {
-                        return nil
+                    if let token = try? await client.tokenItem(assetID: assetID) {
+                        viewModels.append(.mixinToken(token))
                     }
                 case let .app(userID):
-                    if let item = UserDAO.shared.getUser(userId: userID) {
-                        return .user(item)
-                    } else {
-                        return nil
+                    if let item = try? await client.users.fetchItem(id: userID) {
+                        viewModels.append(.user(item))
                     }
                 case let .link(title, url):
-                    return .link(title: title, url: url)
+                    viewModels.append(.link(title: title, url: url))
                 case let .dapp(name):
-                    let dapp = DispatchQueue.main.sync {
-                        Web3Chain.all.flatMap(\.dapps)
-                    }.first { dapp in
+                    let dapp = Web3Chain.all.flatMap(\.dapps).first { dapp in
                         dapp.name == name
                     }
                     if let dapp {
-                        return .dapp(app: dapp)
-                    } else {
-                        return nil
+                        viewModels.append(.dapp(app: dapp))
                     }
                 }
             }
-            DispatchQueue.main.async {
-                self.viewModels = viewModels
-                self.collectionView.reloadData()
+            guard let self, !Task.isCancelled else {
+                return
             }
+            self.viewModels = viewModels
+            self.collectionView.reloadData()
         }
     }
     
@@ -159,7 +174,7 @@ extension ExploreSearchRecommendationViewController: UICollectionViewDelegate {
         let viewModel = viewModels[indexPath.item]
         switch viewModel.content {
         case let .mixinToken(token):
-            parent?.pushTokenViewController(token: token)
+            parent?.pushTokenViewController(assetID: token.assetID)
         case let .user(item):
             parent?.pushConversationViewController(userItem: item)
         case let .link(url):
@@ -177,7 +192,7 @@ extension ExploreSearchRecommendationViewController: RecentSearchHeaderView.Dele
     func recentSearchHeaderViewDidSendAction(_ view: RecentSearchHeaderView) {
         viewModels = []
         collectionView.reloadData()
-        AppGroupUserDefaults.User.removeAllRecentSearches()
+        session.client.userDefaults.user.removeAllRecentSearches()
     }
     
 }

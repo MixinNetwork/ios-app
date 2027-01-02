@@ -1,5 +1,7 @@
-import Foundation
-import MixinServices
+import UIKit
+import MixinFoundation
+import MessagingEngine
+import MixinClient
 
 class MessageReceiver {
     
@@ -13,16 +15,16 @@ class MessageReceiver {
     let badgeImage: UIImage?
     let item: Item
     
-    init?(conversation: ConversationItem) {
-        if conversation.category == ConversationCategory.CONTACT.rawValue {
+    init?(conversation: ConversationItem, owner: UserItem?) {
+        if conversation.category == ConversationCategory.contact.rawValue {
             let userId = conversation.ownerId
-            guard !userId.isEmpty, let user = MessageReceiver.user(id: userId) else {
+            guard let user = owner, user.userId == userId else {
                 return nil
             }
             name = user.fullName
             badgeImage = user.badge?.smallImage
             item = .user(user)
-        } else if conversation.category == ConversationCategory.GROUP.rawValue {
+        } else if conversation.category == ConversationCategory.group.rawValue {
             name = conversation.name
             badgeImage = R.image.group_indicator_small()
             item = .group(conversation)
@@ -32,11 +34,11 @@ class MessageReceiver {
         conversationId = conversation.conversationId
     }
     
-    init(user: UserItem) {
+    init(user: UserItem, userID: String) {
         name = user.fullName
         badgeImage = user.badge?.smallImage
         item = .user(user)
-        conversationId = ConversationDAO.shared.makeConversationId(userId: user.userId, ownerUserId: myUserId)
+        conversationId = UUID.uniqueObjectIDString(min(userID, user.userId) + max(userID, user.userId))
     }
     
     func matches(lowercasedKeyword keyword: String) -> Bool {
@@ -62,25 +64,6 @@ extension MessageReceiver: Hashable {
     
     func hash(into hasher: inout Hasher) {
         hasher.combine(conversationId)
-    }
-    
-}
-
-extension MessageReceiver {
-    
-    private static func user(id: String) -> UserItem? {
-        if let user = UserDAO.shared.getUser(userId: id) {
-            return user
-        } else if case let .success(user) = UserAPI.showUser(userId: id) {
-            UserDAO.shared.updateUsers(users: [user])
-            if let user = UserDAO.shared.getUser(userId: id) {
-                return user
-            } else {
-                return nil
-            }
-        } else {
-            return nil
-        }
     }
     
 }

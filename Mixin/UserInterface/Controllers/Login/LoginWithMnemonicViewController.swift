@@ -1,25 +1,28 @@
 import UIKit
 import CryptoKit
-import MixinServices
+import MixinClient
 
 final class LoginWithMnemonicViewController: IntroductionViewController, LoginAccountHandler {
     
     enum Action {
         case signInWithMixinMnemonics(MixinMnemonics)
         case signInWithBIP39Mnemonics(MixinMnemonics)
-        case signUp(MixinMnemonics?)
+        case signUp
     }
     
+    let client: OnboardingClient
     private let action: Action
     private let busyIndicator = ActivityIndicatorView()
     
-    private lazy var captcha = Captcha(viewController: self)
+    private lazy var captcha = Captcha(viewController: self, logger: client.logs.login)
     
     private weak var loginButtonIfLoaded: UIButton?
     
     private var loginContext: LoginContext?
+    private var loginTask: Task<Void, Never>?
     
-    init(action: Action) {
+    init(client: OnboardingClient, action: Action) {
+        self.client = client
         self.action = action
         super.init()
     }
@@ -77,6 +80,13 @@ final class LoginWithMnemonicViewController: IntroductionViewController, LoginAc
         login(self)
     }
     
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isMovingFromParent || navigationController == nil {
+            loginTask?.cancel()
+        }
+    }
+    
     @objc private func presentCustomerService(_ sender: Any) {
         CustomerServiceViewController.invoke(
             presentLoginLogsOnLongPressingTitle: true,
@@ -86,44 +96,11 @@ final class LoginWithMnemonicViewController: IntroductionViewController, LoginAc
     
     @objc private func login(_ sender: Any) {
         showLoading()
-        if let context = loginContext {
-            Logger.login.info(category: "MnemonicLogin", message: "Using saved context")
-            login(context: context)
-        } else {
-            DispatchQueue.global().async { [action, weak self] in
-                do {
-                    let mnemonics: MixinMnemonics
-                    switch action {
-                    case let .signInWithMixinMnemonics(m):
-                        mnemonics = m
-                        Logger.login.info(category: "MnemonicLogin", message: "Sign in with arbitrary mixin mnemonics")
-                    case let .signInWithBIP39Mnemonics(m):
-                        mnemonics = m
-                        Logger.login.info(category: "MnemonicLogin", message: "Sign in with arbitrary bip39 mnemonics")
-                    case .signUp(let m):
-                        if let m {
-                            mnemonics = m
-                            Logger.login.info(category: "MnemonicLogin", message: "Sign up with arbitrary mnemonics")
-                        } else {
-                            mnemonics = try .random()
-                            // Save generated random mnemonics
-                            AppGroupKeychain.mnemonics = mnemonics.entropy
-                            Logger.login.info(category: "MnemonicLogin", message: "Sign up with random mnemonics")
-                        }
-                    }
-                    self?.verifySession(mnemonics: mnemonics, captchaToken: nil)
-                } catch {
-                    Logger.login.error(category: "MnemonicLogin", message: "\(error)")
-                    DispatchQueue.main.async {
-                        self?.showError(error.localizedDescription)
-                    }
-                }
-            }
-        }
+        verifySession(captchaToken: nil)
     }
     
     @objc private func goToSignIn(_ sender: Any) {
-        let signIn = SignInWithMobileNumberViewController(loginSource: "sign_up")
+        let signIn = SignInWithMobileNumberViewController(client: client, loginSource: "sign_up")
         navigationController?.pushViewController(replacingCurrent: signIn, animated: true)
     }
     
@@ -166,7 +143,7 @@ final class LoginWithMnemonicViewController: IntroductionViewController, LoginAc
 
 extension LoginWithMnemonicViewController: Captcha.Reporting {
     
-    var reportingContent: (event: Reporter.Event, type: String?) {
+    var reportingContent: (event: EventReporting.Event, type: String?) {
         switch action {
         case .signUp:
             (event: .signUpCAPTCHA, type: nil)
@@ -179,145 +156,126 @@ extension LoginWithMnemonicViewController: Captcha.Reporting {
 
 extension LoginWithMnemonicViewController {
     
-    private enum LoginError: Error {
-        case loadVerificationID
-    }
-    
     private struct LoginContext {
-        let masterKey: Ed25519PrivateKey
+        let verification: SessionVerificationContext
         let verificationID: String
         let sessionKey: Ed25519PrivateKey
     }
     
-    private func verifySession(mnemonics: MixinMnemonics, captchaToken: CaptchaToken?) {
-        Logger.login.info(category: "MnemonicLogin", message: "Verificate")
-        let context: SessionVerificationContext
-        do {
-            context = try SessionVerificationContext(mnemonics: mnemonics)
-        } catch {
-            Logger.login.error(category: "MnemonicLogin", message: "\(error)")
-            DispatchQueue.main.async { [weak self] in
-                self?.showError(error.localizedDescription)
-            }
-            return
-        }
-        AccountAPI.anonymousSessionVerifications(
-            publicKey: context.publicKey,
-            message: context.message,
-            signature: context.signature,
-            captchaToken: captchaToken
-        ) { [weak self] result in
-            guard let self else {
-                return
-            }
-            switch result {
-            case .success(let verification):
-                let sessionKey: Ed25519PrivateKey
-                do {
-                    sessionKey = try Ed25519PrivateKey()
-                } catch {
-                    self.showError(error.localizedDescription)
+    private func verifySession(captchaToken: CaptchaToken?) {
+        let logger = client.logs.login
+        loginTask = Task { [self] in
+            do {
+                if let loginContext {
+                    logger.info(category: "MnemonicLogin", message: "Using saved context")
+                    try await login(context: loginContext)
                     return
                 }
-                let context = LoginContext(
-                    masterKey: context.masterKey,
-                    verificationID: verification.id,
-                    sessionKey: sessionKey,
+                let mnemonics: MixinMnemonics
+                switch action {
+                case let .signInWithMixinMnemonics(value):
+                    logger.info(category: "MnemonicLogin", message: "Sign in with arbitrary mixin mnemonics")
+                    mnemonics = value
+                case let .signInWithBIP39Mnemonics(value):
+                    logger.info(category: "MnemonicLogin", message: "Sign in with arbitrary bip39 mnemonics")
+                    mnemonics = value
+                case .signUp:
+                    if let entropy = try await client.mnemonicsEntropy() {
+                        logger.info(category: "MnemonicLogin", message: "Sign up with saved mnemonics")
+                        mnemonics = try MixinMnemonics(entropy: entropy)
+                    } else {
+                        logger.info(category: "MnemonicLogin", message: "Sign up with random mnemonics")
+                        mnemonics = try .random()
+                        try await client.setMnemonicsEntropy(mnemonics.entropy)
+                        logger.info(category: "MnemonicLogin", message: "Mnemonics saved to Keychain")
+                    }
+                }
+                let verification = try await SessionVerificationContext.generate(mnemonics: mnemonics)
+                let parameters = captchaToken?.asVerificationParameters()
+                logger.info(category: "MnemonicLogin", message: "Verify session")
+                let response = try await client.http.verifications(
+                    publicKey: verification.publicKey,
+                    message: verification.message,
+                    signature: verification.signature,
+                    captchaParameters: parameters,
                 )
-                self.loginContext = context
-                if let deactivation = verification.deactivation {
-                    let window = DeleteAccountAbortWindow(deactivation: deactivation) { abort in
+                try Task.checkCancellation()
+                let context = LoginContext(
+                    verification: verification,
+                    verificationID: response.id,
+                    sessionKey: try Ed25519PrivateKey(),
+                )
+                if let deactivation = Deactivation(
+                    requestedAt: response.deactivationRequestedAt,
+                    effectiveAt: response.deactivationEffectiveAt,
+                ) {
+                    let window = DeleteAccountAbortWindow(deactivation: deactivation) { [weak self] abort in
                         if abort {
-                            self.navigationController?.popToRootViewController(animated: true)
+                            self?.navigationController?.popToRootViewController(animated: true)
                         } else {
-                            self.login(context: context)
+                            self?.loginContext = context
+                            self?.verifySession(captchaToken: nil)
                         }
                     }
-                    self.present(window, animated: true)
+                    present(window, animated: true)
                 } else {
-                    self.login(context: context)
+                    loginContext = context
+                    try await login(context: context)
                 }
-            case let .failure(.response(error)) where .requiresCaptcha ~= error:
-                Logger.login.info(category: "MnemonicLogin", message: "Captcha")
-                self.captcha.validate(errorDescription: error.description) { [weak self] (result) in
+            } catch let HTTPClient.HTTPClientError.response(error) where error == .requiresCaptcha {
+                loginContext = nil
+                logger.info(category: "MnemonicLogin", message: "Captcha")
+                captcha.validate(errorDescription: error.description) { [weak self] result in
                     switch result {
                     case .success(let token):
-                        self?.verifySession(mnemonics: mnemonics, captchaToken: token)
+                        self?.verifySession(captchaToken: token)
                     case .cancel, .timedOut:
                         self?.navigationController?.popViewController(animated: true)
                     }
                 }
-            case .failure(let error):
-                Logger.login.error(category: "MnemonicLogin", message: "\(error)")
-                switch action {
-                case .signInWithMixinMnemonics, .signInWithBIP39Mnemonics:
-                    reporter.report(event: .errorSessionVerifications, tags: ["source":"login"])
-                case .signUp:
-                    reporter.report(event: .errorSessionVerifications, tags: ["source":"sign_up"])
+            } catch {
+                guard !Task.isCancelled else {
+                    return
                 }
-                self.showError(error.localizedDescription)
+                logger.error(category: "MnemonicLogin", message: "\(error)")
+                if loginContext == nil {
+                    let source = switch action {
+                    case .signInWithMixinMnemonics, .signInWithBIP39Mnemonics: "login"
+                    case .signUp: "sign_up"
+                    }
+                    EventReporting.report(event: .errorSessionVerifications, tags: ["source": source])
+                }
+                showError(error.localizedDescription)
             }
         }
     }
     
-    private func login(context: LoginContext) {
-        Logger.login.info(category: "MnemonicLogin", message: "Login")
-        do {
-            guard let idData = context.verificationID.data(using: .utf8) else {
-                throw LoginError.loadVerificationID
-            }
-            SignalProtocol.shared.initSignal()
-            let masterSignature = try context.masterKey.signature(for: idData)
-            let registrationID = Int(SignalProtocol.shared.getRegistrationId())
-            let sessionSecret = context.sessionKey.publicKey.rawRepresentation
-            AccountAPI.login(
-                verificationID: context.verificationID,
-                masterSignature: masterSignature,
-                registrationID: registrationID,
-                sessionSecret: sessionSecret
-            ) { [weak self] result in
-                guard let self else {
-                    return
-                }
-                switch result {
-                case let .success(account):
-                    let intent: AccountVerificationIntent
-                    switch self.action {
-                    case let .signInWithMixinMnemonics(mnemonics):
-                        intent = .signIn(.mixinMnemonics)
-                        if account.isAnonymous {
-                            AppGroupKeychain.mnemonics = mnemonics.entropy
-                            Logger.login.info(category: "MnemonicLogin", message: "Mnemonics saved to Keychain")
-                        }
-                    case let .signInWithBIP39Mnemonics(mnemonics):
-                        intent = .signIn(.bip39Mnemonics)
-                        if account.isAnonymous {
-                            AppGroupKeychain.mnemonics = mnemonics.entropy
-                            Logger.login.info(category: "MnemonicLogin", message: "Mnemonics saved to Keychain")
-                        }
-                    case .signUp:
-                        intent = .signUp(.mixinMnemonics)
-                        reporter.report(event: .signUpAccountCreated)
-                    }
-                    let error = self.login(
-                        account: account,
-                        intent: intent,
-                        sessionKey: context.sessionKey,
-                    )
-                    if let error {
-                        Logger.login.error(category: "MnemonicLogin", message: "\(error)")
-                        self.showError(error.localizedDescription)
-                    }
-                case let .failure(error):
-                    Logger.login.error(category: "MnemonicLogin", message: "\(error)")
-                    self.showError(error.localizedDescription)
-                }
-            }
-        } catch {
-            Logger.login.error(category: "MnemonicLogin", message: "\(error)")
-            self.loginContext = nil
-            self.showError(error.localizedDescription)
+    private func login(context: LoginContext) async throws {
+        client.logs.login.info(category: "MnemonicLogin", message: "Login")
+        let signature = try context.verification.masterKey.signature(for: Data(context.verificationID.utf8))
+        let registrationID = try await client.initializeSignalIdentity()
+        let account = try await client.http.verifications(
+            verificationID: context.verificationID,
+            masterSignature: signature,
+            registrationID: Int(registrationID),
+            sessionPublicKey: context.sessionKey.publicKey,
+        )
+        let intent: AccountVerificationIntent
+        switch action {
+        case .signInWithMixinMnemonics:
+            intent = .signIn(.mixinMnemonics)
+        case .signInWithBIP39Mnemonics:
+            intent = .signIn(.bip39Mnemonics)
+        case .signUp:
+            intent = .signUp(.mixinMnemonics)
+            EventReporting.report(event: .signUpAccountCreated)
         }
+        try await completeLogin(
+            account: account,
+            intent: intent,
+            sessionKey: context.sessionKey,
+            entropy: context.verification.mnemonics.entropy,
+        )
     }
     
 }

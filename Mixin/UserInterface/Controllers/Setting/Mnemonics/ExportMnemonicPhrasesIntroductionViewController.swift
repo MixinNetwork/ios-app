@@ -2,6 +2,17 @@ import UIKit
 
 final class ExportMnemonicPhrasesIntroductionViewController: IntroductionViewController {
     
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         imageView.image = R.image.mnemonic_phrase()
@@ -35,7 +46,7 @@ final class ExportMnemonicPhrasesIntroductionViewController: IntroductionViewCon
     }
     
     @objc private func showPhrases(_ sender: Any) {
-        let next = ExportMnemonicPhrasesValidationViewController()
+        let next = ExportMnemonicPhrasesValidationViewController(session: session)
         navigationController?.pushViewController(replacingCurrent: next, animated: true)
     }
     

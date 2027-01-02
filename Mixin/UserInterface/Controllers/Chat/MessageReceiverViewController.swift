@@ -1,6 +1,9 @@
 import UIKit
+import MixinFoundation
 import AVFoundation
-import MixinServices
+import MessagingEngine
+import MixinClient
+import MixinStorage
 
 class MessageReceiverViewController: PeerViewController<[MessageReceiver], CheckmarkPeerCell, MessageReceiverSearchResult> {
     
@@ -8,24 +11,30 @@ class MessageReceiverViewController: PeerViewController<[MessageReceiver], Check
         true
     }
     
+    private let session: SignedInSession
+    private let messageContent: MessageContent
+    
     private lazy var sendButton: UIBarButtonItem = .button(
         title: R.string.localizable.send(),
         target: self,
         action: #selector(send(_:)),
     )
     
-    private var messageContent: MessageContent!
     private var selections: [MessageReceiver] = [] {
         didSet {
             sendButton.isEnabled = selections.count > 0
         }
     }
     
-    class func instance(content: MessageContent) -> UIViewController {
-        let vc = MessageReceiverViewController()
-        vc.messageContent = content
-        vc.title = R.string.localizable.share_to()
-        return vc
+    init(session: SignedInSession, content: MessageContent) {
+        self.session = session
+        self.messageContent = content
+        super.init(client: session.client)
+        title = R.string.localizable.share_to()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -36,24 +45,43 @@ class MessageReceiverViewController: PeerViewController<[MessageReceiver], Check
         collectionView.dataSource = self
     }
     
-    override func catalog(users: [UserItem]) -> (titles: [String], models: [[MessageReceiver]]) {
-        var contacts = [UserItem]()
-        var apps = [UserItem]()
-        for user in users {
-            if user.isBot {
-                apps.append(user)
-            } else {
-                contacts.append(user)
+    override func initData() {
+        Task { [weak self, client] in
+            do {
+                let (users, recent) = try await client.readChat { db in
+                    let users = try db.contacts(UserItem.self)
+                    let conversations = try db.conversations(ConversationItem.self)
+                    let owners = Dictionary(uniqueKeysWithValues: users.map { ($0.userId, $0) })
+                    let recent = try conversations.compactMap { conversation in
+                        let id = conversation.ownerId
+                        let owner = try owners[id] ?? db.user(UserItem.self, id: id)
+                        return MessageReceiver(conversation: conversation, owner: owner)
+                    }
+                    return (users, recent)
+                }
+                guard let self else {
+                    return
+                }
+                sectionTitles = [
+                    R.string.localizable.recent_chats(),
+                    R.string.localizable.contacts(),
+                    R.string.localizable.bots(),
+                ]
+                let userID = client.userID
+                models = [
+                    recent,
+                    users.filter { !$0.isBot }.map { MessageReceiver(user: $0, userID: userID) },
+                    users.filter(\.isBot).map { MessageReceiver(user: $0, userID: userID) },
+                ]
+                tableView.reloadData()
+                reloadTableViewSelections()
+                if let searchingKeyword {
+                    search(keyword: searchingKeyword)
+                }
+            } catch {
+                client.logs.general.error(category: "Recipients", message: "\(error)")
             }
         }
-        let contactReceivers = contacts.map(MessageReceiver.init)
-        let appReceivers = apps.map(MessageReceiver.init)
-        let conversations = ConversationDAO.shared.conversationList()
-            .compactMap(MessageReceiver.init)
-        let titles = [R.string.localizable.recent_chats(),
-                      R.string.localizable.contacts(),
-                      R.string.localizable.bots()]
-        return (titles, [conversations, contactReceivers, appReceivers])
     }
     
     override func search(keyword: String) {
@@ -157,36 +185,54 @@ extension MessageReceiverViewController {
     
     @objc private func send(_ sender: UIBarButtonItem) {
         navigationItem.rightBarButtonItem = .busyIndicator()
-        let content = self.messageContent!
-        let selections = self.selections
-        DispatchQueue.global().async { [weak self] in
-            for receiver in selections {
-                let messages = MessageReceiverViewController.makeMessages(content: content, to: receiver)
-                guard !messages.isEmpty else {
-                    continue
-                }
-                let expireIn = ConversationDAO.shared.getExpireIn(conversationId: receiver.conversationId) ?? 0
-                switch receiver.item {
-                case .group:
-                    for m in messages {
-                        SendMessageService.shared.sendMessage(message: m.message,
-                                                              children: m.children,
-                                                              ownerUser: nil,
-                                                              isGroupMessage: true,
-                                                              expireIn: expireIn)
+        let content = messageContent
+        Task { [weak self, client, selections] in
+            do {
+                let originals: [String: [TranscriptMessage]]
+                if case let .messages(items) = content {
+                    let ids = items.filter { $0.category.hasSuffix("_TRANSCRIPT") }.map(\.messageId)
+                    originals = try await client.readChat { db in
+                        var children: [String: [TranscriptMessage]] = [:]
+                        for id in ids {
+                            children[id] = try db.children(TranscriptMessage.self, id: id)
+                        }
+                        return children
                     }
-                case .user(let user):
-                    for m in messages {
-                        SendMessageService.shared.sendMessage(message: m.message,
-                                                              children: m.children,
-                                                              ownerUser: user,
-                                                              isGroupMessage: false,
-                                                              expireIn: expireIn)
+                } else {
+                    originals = [:]
+                }
+                let builder = Builder(
+                    userID: client.userID,
+                    attachments: client.attachments,
+                    originals: originals,
+                )
+                for receiver in selections {
+                    let id = receiver.conversationId
+                    let expireIn = try await client.conversations.fetchItem(id: id)?.expireIn ?? 0
+                    let owner: UserItem?
+                    switch receiver.item {
+                    case .group:
+                        owner = nil
+                    case .user(let user):
+                        owner = user
+                    }
+                    let messages = await builder.makeMessages(content: content, to: receiver)
+                    for item in messages {
+                        try await client.enqueueMessage(
+                            item.message,
+                            children: item.children,
+                            owner: owner,
+                            isGroup: owner == nil,
+                            silent: false,
+                            expireIn: expireIn,
+                        )
                     }
                 }
-            }
-            DispatchQueue.main.async {
                 self?.popToConversationWithLastSelection()
+            } catch {
+                self?.navigationItem.rightBarButtonItem = self?.sendButton
+                client.logs.general.error(category: "Forward", message: "\(error)")
+                showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
             }
         }
     }
@@ -269,9 +315,9 @@ extension MessageReceiverViewController {
             let vc: ConversationViewController
             switch receiver.item {
             case .group(let conversation):
-                vc = ConversationViewController.instance(conversation: conversation)
+                vc = ConversationViewController.instance(session: session, conversation: conversation)
             case .user(let user):
-                vc = ConversationViewController.instance(ownerUser: user)
+                vc = ConversationViewController.instance(session: session, ownerUser: user)
             }
             navigationController?.pushViewController(afterRoot: vc)
         } else {
@@ -320,160 +366,378 @@ extension MessageReceiverViewController {
         
     }
     
-    private static func makeMessages(content: MessageContent, to receiver: MessageReceiver) -> [ComposedMessage] {
-        switch content {
-        case .message(var message):
-            message.messageId = UUID().uuidString.lowercased()
-            message.conversationId = receiver.conversationId
-            message.createdAt = Date().toUTCString()
-            return [ComposedMessage(message: message, children: nil)].compactMap { $0 }
-        case .messages(let messages):
-            let date = Date()
-            let counter = Counter(value: -1)
-            return messages.compactMap({ (original) -> ComposedMessage? in
-                let interval = TimeInterval(counter.advancedValue) / millisecondsPerSecond
-                let createdAt = date.addingTimeInterval(interval).toUTCString()
-                return makeMessage(message: original, to: receiver, createdAt: createdAt)
-            })
-        case .post(let text):
-            return [makeMessage(post: text, to: receiver.conversationId)]
-                .compactMap { ComposedMessage(message: $0, children: nil) }
-        case .contact(let userId):
-            return [makeMessage(userId: userId, to: receiver.conversationId)]
-                .compactMap { ComposedMessage(message: $0, children: nil) }
-        case .photo(let image):
-            return [makeMessage(image: image, to: receiver.conversationId)]
-                .compactMap { ComposedMessage(message: $0, children: nil) }
-        case .text(let text):
-            return [makeMessage(text: text, to: receiver.conversationId)]
-                .compactMap { ComposedMessage(message: $0, children: nil) }
-        case .video(let url):
-            return [makeMessage(videoUrl: url, to: receiver.conversationId)]
-                .compactMap { ComposedMessage(message: $0, children: nil) }
-        case .appCard(let appCard):
-            return [makeMessage(appCard: appCard, to: receiver.conversationId)]
-                .compactMap { ComposedMessage(message: $0, children: nil) }
-        case .transcript(let messages):
-            return [makeTranscriptMessage(messages: messages, to: receiver.conversationId)]
-                .compactMap { $0 }
-        case .transcriptMessage(let transcriptId, let item):
-            if let message = makeMessage(message: item, transcriptId: transcriptId, to: receiver, createdAt: Date().toUTCString()) {
-                return [message]
-            } else {
-                return []
+    private struct Builder {
+        
+        let userID: String
+        let attachments: AttachmentStorageLocation
+        let originals: [String: [TranscriptMessage]]
+        
+        func makeMessages(content: MessageContent, to receiver: MessageReceiver) async -> [ComposedMessage] {
+            switch content {
+            case .message(var message):
+                message.messageID = UUID().uuidString.lowercased()
+                message.conversationID = receiver.conversationId
+                message.createdAt = Date().rfc3339String()
+                return [ComposedMessage(message: message, children: nil)].compactMap { $0 }
+            case .messages(let messages):
+                let date = Date()
+                return messages.enumerated().compactMap({ index, original -> ComposedMessage? in
+                    let interval = TimeInterval(index) / millisecondsPerSecond
+                    let createdAt = date.addingTimeInterval(interval).rfc3339String()
+                    return makeMessage(message: original, transcriptId: nil, to: receiver, createdAt: createdAt)
+                })
+            case .post(let text):
+                return [makeMessage(post: text, to: receiver.conversationId)]
+                    .compactMap { ComposedMessage(message: $0, children: nil) }
+            case .contact(let userId):
+                return [makeMessage(userId: userId, to: receiver.conversationId)]
+                    .compactMap { ComposedMessage(message: $0, children: nil) }
+            case .photo(let image):
+                return [makeMessage(image: image, to: receiver.conversationId)]
+                    .compactMap { ComposedMessage(message: $0, children: nil) }
+            case .text(let text):
+                return [makeMessage(text: text, to: receiver.conversationId)]
+                    .compactMap { ComposedMessage(message: $0, children: nil) }
+            case .video(let url):
+                return [makeMessage(videoUrl: url, to: receiver.conversationId)]
+                    .compactMap { ComposedMessage(message: $0, children: nil) }
+            case .appCard(let appCard):
+                return [makeMessage(appCard: appCard, to: receiver.conversationId)]
+                    .compactMap { ComposedMessage(message: $0, children: nil) }
+            case .transcript(let messages):
+                return [makeTranscriptMessage(messages: messages, to: receiver.conversationId)]
+                    .compactMap { $0 }
+            case .transcriptMessage(let transcriptId, let item):
+                if let message = makeMessage(message: item, transcriptId: transcriptId, to: receiver, createdAt: Date().rfc3339String()) {
+                    return [message]
+                } else {
+                    return []
+                }
             }
         }
-    }
-    
-    // Copy media file in case of deletion or recalling
-    private static func mediaUrl(from message: MessageItem, transcriptId: String?, with newMessageId: String) -> String? {
-        guard let category = AttachmentContainer.Category(messageCategory: message.category), let mediaFilename = message.mediaUrl else {
-            return message.mediaUrl
-        }
         
-        let fromURL: URL
-        if let transcriptId = transcriptId {
-            fromURL = AttachmentContainer.url(transcriptId: transcriptId, filename: mediaFilename)
-        } else {
-            fromURL = AttachmentContainer.url(for: category, filename: mediaFilename)
-        }
-        guard FileManager.default.fileExists(atPath: fromURL.path) else {
-            return message.mediaUrl
-        }
-        let filename = newMessageId + "." + fromURL.pathExtension
-        let toURL = AttachmentContainer.url(for: category, filename: filename)
-        try? FileManager.default.copyItem(at: fromURL, to: toURL)
-        
-        if message.category.hasSuffix("_VIDEO") {
-            // Copy video thumbnail
-            let source: URL
+        // Copy media file in case of deletion or recalling
+        private func mediaUrl(from message: MessageItem, transcriptId: String?, with newMessageId: String) -> String? {
+            guard let category = AttachmentStorageDirectory(messageCategory: message.category), let mediaFilename = message.mediaUrl else {
+                return message.mediaUrl
+            }
+            
+            let fromURL: URL?
             if let transcriptId = transcriptId {
-                source = AttachmentContainer.videoThumbnailURL(transcriptId: transcriptId, videoFilename: mediaFilename)
+                fromURL = attachments.transcriptFileURL(transcriptID: transcriptId, filename: mediaFilename)
             } else {
-                source = AttachmentContainer.videoThumbnailURL(videoFilename: mediaFilename)
+                fromURL = attachments.fileURL(for: category, filename: mediaFilename)
             }
-            let destination = AttachmentContainer.url(for: .videos, filename: newMessageId + ExtensionName.jpeg.withDot)
-            try? FileManager.default.copyItem(at: source, to: destination)
-        }
-        
-        return toURL.lastPathComponent
-    }
-    
-    private static func makeMessage(message: MessageItem, transcriptId: String? = nil, to receiver: MessageReceiver, createdAt: String) -> ComposedMessage? {
-        var newMessage = Message.createMessage(category: message.category,
-                                               conversationId: receiver.conversationId,
-                                               createdAt: createdAt,
-                                               userId: myUserId)
-        let isSignalMessage: Bool
-        switch receiver.item {
-        case .group:
-            isSignalMessage = true
-        case .user(let user):
-            isSignalMessage = !user.isBot
-        }
-        if ["_TEXT", "_POST", "_LOCATION"].contains(where: message.category.hasSuffix) || ["APP_CARD"].contains(message.category) {
-            newMessage.content = message.content
-        } else if message.category.hasSuffix("_IMAGE") {
-            newMessage.category = isSignalMessage ? MessageCategory.SIGNAL_IMAGE.rawValue : MessageCategory.PLAIN_IMAGE.rawValue
-            newMessage.thumbImage = message.thumbImage
-            newMessage.mediaSize = message.mediaSize
-            newMessage.mediaWidth = message.mediaWidth
-            newMessage.mediaHeight = message.mediaHeight
-            newMessage.mediaMimeType = message.mediaMimeType
-            newMessage.mediaUrl = mediaUrl(from: message, transcriptId: transcriptId, with: newMessage.messageId)
-            newMessage.mediaStatus = MediaStatus.PENDING.rawValue
-            newMessage.caption = message.caption
-        } else if message.category.hasSuffix("_DATA") {
-            newMessage.category = isSignalMessage ? MessageCategory.SIGNAL_DATA.rawValue : MessageCategory.PLAIN_DATA.rawValue
-            newMessage.name = message.name
-            newMessage.mediaSize = message.mediaSize
-            newMessage.mediaMimeType = message.mediaMimeType
-            newMessage.mediaUrl = mediaUrl(from: message, transcriptId: transcriptId, with: newMessage.messageId)
-            newMessage.mediaStatus = MediaStatus.PENDING.rawValue
-        } else if message.category.hasSuffix("_AUDIO") {
-            newMessage.category = isSignalMessage ? MessageCategory.SIGNAL_AUDIO.rawValue : MessageCategory.PLAIN_AUDIO.rawValue
-            newMessage.mediaSize = message.mediaSize
-            newMessage.mediaMimeType = message.mediaMimeType
-            newMessage.mediaUrl = mediaUrl(from: message, transcriptId: transcriptId, with: newMessage.messageId)
-            newMessage.mediaWaveform = message.mediaWaveform
-            newMessage.mediaDuration = message.mediaDuration
-            newMessage.mediaStatus = MediaStatus.PENDING.rawValue
-        } else if message.category.hasSuffix("_VIDEO") {
-            newMessage.category = isSignalMessage ? MessageCategory.SIGNAL_VIDEO.rawValue : MessageCategory.PLAIN_VIDEO.rawValue
-            newMessage.thumbImage = message.thumbImage
-            newMessage.mediaSize = message.mediaSize
-            newMessage.mediaWidth = message.mediaWidth
-            newMessage.mediaHeight = message.mediaHeight
-            newMessage.mediaMimeType = message.mediaMimeType
-            newMessage.mediaUrl = mediaUrl(from: message, transcriptId: transcriptId, with: newMessage.messageId)
-            newMessage.mediaStatus = MediaStatus.PENDING.rawValue
-            newMessage.mediaDuration = message.mediaDuration
-        } else if message.category.hasSuffix("_STICKER") {
-            newMessage.mediaUrl = message.mediaUrl
-            newMessage.stickerId = message.stickerId
-            newMessage.mediaStatus = MediaStatus.PENDING.rawValue
-            let transferData = TransferStickerData(stickerId: message.stickerId ?? "")
-            newMessage.content = try! JSONEncoder().encode(transferData).base64EncodedString()
-        } else if message.category.hasSuffix("_CONTACT") {
-            guard let sharedUserId = message.sharedUserId else {
+            guard let fromURL, FileManager.default.fileExists(atPath: fromURL.path) else {
+                return message.mediaUrl
+            }
+            let filename = newMessageId + "." + fromURL.pathExtension
+            guard let toURL = attachments.fileURL(for: category, filename: filename) else {
                 return nil
             }
-            newMessage.sharedUserId = sharedUserId
-            let transferData = TransferContactData(userId: sharedUserId)
-            newMessage.content = try! JSONEncoder().encode(transferData).base64EncodedString()
-        } else if message.category.hasSuffix("_LIVE"), let width = message.mediaWidth, let height = message.mediaHeight, let mediaUrl = message.mediaUrl, let thumbUrl = message.thumbUrl {
-            newMessage.mediaWidth = message.mediaWidth
-            newMessage.mediaHeight = message.mediaHeight
-            newMessage.mediaUrl = message.mediaUrl
-            newMessage.thumbUrl = message.thumbUrl
-            let live = TransferLiveData(width: width, height: height, thumbUrl: thumbUrl, url: mediaUrl, shareable: true)
-            let liveData = try! JSONEncoder.default.encode(live)
-            newMessage.content = String(data: liveData, encoding: .utf8)
-        } else if message.category.hasSuffix("_TRANSCRIPT") {
+            do {
+                try FileManager.default.createDirectory(at: toURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: fromURL, to: toURL)
+            } catch {
+                return nil
+            }
+            
+            if message.category.hasSuffix("_VIDEO") {
+                // Copy video thumbnail
+                let source: URL?
+                if let transcriptId = transcriptId {
+                    source = attachments.transcriptVideoThumbnailURL(transcriptID: transcriptId, videoFilename: mediaFilename)
+                } else {
+                    source = attachments.videoThumbnailURL(videoFilename: mediaFilename)
+                }
+                let destination = attachments.fileURL(for: .videos, filename: newMessageId + ExtensionName.jpeg.withDot)
+                if let source, let destination {
+                    try? FileManager.default.copyItem(at: source, to: destination)
+                }
+            }
+            
+            return toURL.lastPathComponent
+        }
+        
+        private func makeMessage(message: MessageItem, transcriptId: String? = nil, to receiver: MessageReceiver, createdAt: String) -> ComposedMessage? {
+            var newMessage = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: receiver.conversationId,
+                userID: userID,
+                category: message.category,
+                content: nil,
+                createdAt: createdAt,
+            )
+            let isSignalMessage: Bool
+            switch receiver.item {
+            case .group:
+                isSignalMessage = true
+            case .user(let user):
+                isSignalMessage = !user.isBot
+            }
+            if ["_TEXT", "_POST", "_LOCATION"].contains(where: message.category.hasSuffix) || ["APP_CARD"].contains(message.category) {
+                newMessage.content = message.content
+            } else if message.category.hasSuffix("_IMAGE") {
+                newMessage.category = isSignalMessage ? MessageCategory.signalImage.rawValue : MessageCategory.plainImage.rawValue
+                newMessage.thumbImage = message.thumbImage
+                newMessage.mediaSize = message.mediaSize
+                newMessage.mediaWidth = message.mediaWidth
+                newMessage.mediaHeight = message.mediaHeight
+                newMessage.mediaMimeType = message.mediaMimeType
+                newMessage.mediaURL = mediaUrl(from: message, transcriptId: transcriptId, with: newMessage.messageID)
+                newMessage.mediaStatus = MediaStatus.pending.rawValue
+                newMessage.caption = message.caption
+            } else if message.category.hasSuffix("_DATA") {
+                newMessage.category = isSignalMessage ? MessageCategory.signalData.rawValue : MessageCategory.plainData.rawValue
+                newMessage.name = message.name
+                newMessage.mediaSize = message.mediaSize
+                newMessage.mediaMimeType = message.mediaMimeType
+                newMessage.mediaURL = mediaUrl(from: message, transcriptId: transcriptId, with: newMessage.messageID)
+                newMessage.mediaStatus = MediaStatus.pending.rawValue
+            } else if message.category.hasSuffix("_AUDIO") {
+                newMessage.category = isSignalMessage ? MessageCategory.signalAudio.rawValue : MessageCategory.plainAudio.rawValue
+                newMessage.mediaSize = message.mediaSize
+                newMessage.mediaMimeType = message.mediaMimeType
+                newMessage.mediaURL = mediaUrl(from: message, transcriptId: transcriptId, with: newMessage.messageID)
+                newMessage.mediaWaveform = message.mediaWaveform
+                newMessage.mediaDuration = message.mediaDuration
+                newMessage.mediaStatus = MediaStatus.pending.rawValue
+            } else if message.category.hasSuffix("_VIDEO") {
+                newMessage.category = isSignalMessage ? MessageCategory.signalVideo.rawValue : MessageCategory.plainVideo.rawValue
+                newMessage.thumbImage = message.thumbImage
+                newMessage.mediaSize = message.mediaSize
+                newMessage.mediaWidth = message.mediaWidth
+                newMessage.mediaHeight = message.mediaHeight
+                newMessage.mediaMimeType = message.mediaMimeType
+                newMessage.mediaURL = mediaUrl(from: message, transcriptId: transcriptId, with: newMessage.messageID)
+                newMessage.mediaStatus = MediaStatus.pending.rawValue
+                newMessage.mediaDuration = message.mediaDuration
+            } else if message.category.hasSuffix("_STICKER") {
+                newMessage.mediaURL = message.mediaUrl
+                newMessage.stickerID = message.stickerId
+                newMessage.mediaStatus = MediaStatus.pending.rawValue
+            } else if message.category.hasSuffix("_CONTACT") {
+                guard let sharedUserId = message.sharedUserId else {
+                    return nil
+                }
+                newMessage.sharedUserID = sharedUserId
+            } else if message.category.hasSuffix("_LIVE"), let width = message.mediaWidth, let height = message.mediaHeight, let mediaUrl = message.mediaUrl, let thumbUrl = message.thumbUrl {
+                newMessage.mediaWidth = message.mediaWidth
+                newMessage.mediaHeight = message.mediaHeight
+                newMessage.mediaURL = message.mediaUrl
+                newMessage.thumbURL = message.thumbUrl
+                let live = TransferLiveData(width: width, height: height, thumbURL: thumbUrl, url: mediaUrl, isShareable: true)
+                let liveData = try! JSONEncoder.default.encode(live)
+                newMessage.content = String(data: liveData, encoding: .utf8)
+            } else if message.category.hasSuffix("_TRANSCRIPT") {
+                let transcriptId = UUID().uuidString.lowercased()
+                let children: [TranscriptMessage] = (originals[message.messageId] ?? []).map { original in
+                    let mediaUrl: String?
+                    if MessageCategory.isMediaCategory(original.category), let sourceFilename = original.mediaURL {
+                        do {
+                            let extensionName: String
+                            if let lastComponent = sourceFilename.components(separatedBy: ".").lazy.last {
+                                extensionName = lastComponent
+                            } else {
+                                extensionName = ""
+                            }
+                            let destinationFilename = original.messageID + "." + extensionName
+                            let source = attachments.transcriptFileURL(transcriptID: message.messageId, filename: sourceFilename)
+                            let destination = attachments.transcriptFileURL(transcriptID: transcriptId, filename: destinationFilename)
+                            guard let source, let destination else {
+                                throw CocoaError(.fileWriteInvalidFileName)
+                            }
+                            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            try FileManager.default.copyItem(at: source, to: destination)
+                            if original.category.hasSuffix("_VIDEO") {
+                                let source = attachments.transcriptVideoThumbnailURL(transcriptID: message.messageId, videoFilename: sourceFilename)
+                                let destination = attachments.transcriptVideoThumbnailURL(transcriptID: transcriptId, videoFilename: destinationFilename)
+                                if let source, let destination {
+                                    try? FileManager.default.copyItem(at: source, to: destination)
+                                }
+                            }
+                            mediaUrl = destinationFilename
+                        } catch {
+                            mediaUrl = nil
+                        }
+                    } else {
+                        mediaUrl = nil
+                    }
+                    var child = original
+                    child.transcriptID = transcriptId
+                    child.mediaURL = mediaUrl
+                    return child
+                }
+                let message = Message(
+                    messageID: transcriptId,
+                    conversationID: receiver.conversationId,
+                    userID: userID,
+                    category: message.category,
+                    content: message.content,
+                    createdAt: Date().rfc3339String(),
+                )
+                return ComposedMessage(message: message, children: children)
+            } else {
+                return nil
+            }
+            
+            let hasAttachment = message.category.hasSuffix("_IMAGE")
+                || message.category.hasSuffix("_VIDEO")
+                || message.category.hasSuffix("_AUDIO")
+                || message.category.hasSuffix("_DATA")
+            let isAttachmentMetadataReady = message.category.hasPrefix("PLAIN_") || (!message.mediaKey.isNilOrEmpty && !message.mediaDigest.isNilOrEmpty)
+            let copyAttachmentMetadata = hasAttachment
+                && isAttachmentMetadataReady
+                && !message.content.isNilOrEmpty
+                && UUID(uuidString: message.content ?? "") == nil
+                && newMessage.category == message.category
+            if copyAttachmentMetadata {
+                newMessage.content = message.content
+                newMessage.mediaKey = message.mediaKey
+                newMessage.mediaDigest = message.mediaDigest
+            }
+            
+            return ComposedMessage(message: newMessage, children: nil)
+        }
+        
+        private func makeMessage(userId: String, to conversationId: String) -> Message? {
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: userID,
+                category: MessageCategory.signalContact.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            message.sharedUserID = userId
+            return message
+        }
+        
+        private func makeMessage(appCard: AppCardData, to conversationId: String) -> Message? {
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: userID,
+                category: MessageCategory.appCard.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            message.content = try! JSONEncoder().encode(appCard).base64EncodedString()
+            return message
+        }
+        
+        private func makeMessage(image: UIImage, to conversationId: String) -> Message? {
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: userID,
+                category: MessageCategory.signalImage.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            let filename = message.messageID + ExtensionName.jpeg.withDot
+            guard let path = attachments.fileURL(for: .photos, filename: filename) else {
+                return nil
+            }
+            try? FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard image.saveToFile(path: path), FileManager.default.fileSize(path.path) > 0, image.size.width > 0, image.size.height > 0 else {
+                showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
+                return nil
+            }
+            message.thumbImage = image.blurHash()
+            message.mediaSize = FileManager.default.fileSize(path.path)
+            message.mediaWidth = Int(image.size.width)
+            message.mediaHeight = Int(image.size.height)
+            message.mediaMimeType = "image/jpeg"
+            message.mediaURL = filename
+            message.mediaStatus = MediaStatus.pending.rawValue
+            return message
+        }
+        
+        private func makeMessage(text: String, to conversationId: String) -> Message {
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: userID,
+                category: MessageCategory.signalText.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            message.content = text
+            return message
+        }
+        
+        private func makeMessage(post: String, to conversationId: String) -> Message {
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: userID,
+                category: MessageCategory.signalPost.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            message.content = post
+            return message
+        }
+        
+        private func makeMessage(videoUrl: URL, to conversationId: String) -> Message? {
+            let asset = AVAsset(url: videoUrl)
+            guard asset.duration.isValid, let videoTrack = asset.tracks(withMediaType: .video).first else {
+                return nil
+            }
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: userID,
+                category: MessageCategory.signalVideo.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            if let thumbnail = UIImage(withFirstFrameOfVideoAtURL: videoUrl) {
+                guard let thumbnailURL = attachments.videoThumbnailURL(videoFilename: videoUrl.lastPathComponent) else {
+                    return nil
+                }
+                thumbnail.saveToFile(path: thumbnailURL)
+                message.thumbImage = thumbnail.blurHash()
+            } else {
+                return nil
+            }
+            message.mediaDuration = Int64(asset.duration.seconds * millisecondsPerSecond)
+            let size = videoTrack.naturalSize.applying(videoTrack.preferredTransform)
+            message.mediaWidth = Int(abs(size.width))
+            message.mediaHeight = Int(abs(size.height))
+            message.mediaSize = FileManager.default.fileSize(videoUrl.path)
+            message.mediaMimeType = FileManager.default.mimeType(ext: videoUrl.pathExtension)
+            message.mediaURL = videoUrl.lastPathComponent
+            message.mediaStatus = MediaStatus.pending.rawValue
+            return message
+        }
+        
+        private func makeTranscriptMessage(messages: [MessageItem], to conversationId: String) -> ComposedMessage? {
             let transcriptId = UUID().uuidString.lowercased()
-            let children: [TranscriptMessage] = TranscriptMessageDAO.shared.childMessages(with: message.messageId).map { original in
-                let mediaUrl: String?
-                if MessageCategory.allMediaCategoriesString.contains(original.category), let sourceFilename = original.mediaUrl {
+            let sortedMessageItems = messages.sorted(by: { $0.createdAt < $1.createdAt })
+            let children = makeTranscriptChildren(with: transcriptId,
+                                                  from: sortedMessageItems)
+            let message = Message(
+                messageID: transcriptId,
+                conversationID: conversationId,
+                userID: userID,
+                category: MessageCategory.signalTranscript.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            return ComposedMessage(message: message, children: children)
+        }
+        
+        private func makeTranscriptChildren(with transcriptId: String, from messages: [MessageItem]) -> [TranscriptMessage] {
+            return messages.compactMap { item -> TranscriptMessage? in
+                let mediaUrl: String? = {
+                    guard
+                        let category = AttachmentStorageDirectory(messageCategory: item.category),
+                        let sourceFilename = item.mediaUrl
+                    else {
+                        return nil
+                    }
                     do {
                         let extensionName: String
                         if let lastComponent = sourceFilename.components(separatedBy: ".").lazy.last {
@@ -481,200 +745,37 @@ extension MessageReceiverViewController {
                         } else {
                             extensionName = ""
                         }
-                        let destinationFilename = original.messageId + "." + extensionName
-                        let source = AttachmentContainer.url(transcriptId: message.messageId, filename: sourceFilename)
-                        let destination = AttachmentContainer.url(transcriptId: transcriptId, filename: destinationFilename)
-                        try FileManager.default.copyItem(at: source, to: destination)
-                        if original.category.hasSuffix("_VIDEO") {
-                            let source = AttachmentContainer.videoThumbnailURL(transcriptId: message.messageId, videoFilename: sourceFilename)
-                            let destination = AttachmentContainer.videoThumbnailURL(transcriptId: transcriptId, videoFilename: destinationFilename)
-                            try? FileManager.default.copyItem(at: source, to: destination)
+                        let destinationFilename = item.messageId + "." + extensionName
+                        let source = attachments.fileURL(for: category, filename: sourceFilename)
+                        let destination = attachments.transcriptFileURL(transcriptID: transcriptId, filename: destinationFilename)
+                        guard let source, let destination else {
+                            throw CocoaError(.fileWriteInvalidFileName)
                         }
-                        mediaUrl = destinationFilename
+                        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try FileManager.default.copyItem(at: source, to: destination)
+                        if category == .videos {
+                            let source = attachments.videoThumbnailURL(videoFilename: sourceFilename)
+                            let destination = attachments.transcriptVideoThumbnailURL(transcriptID: transcriptId, videoFilename: destinationFilename)
+                            if let source, let destination {
+                                try? FileManager.default.copyItem(at: source, to: destination)
+                            }
+                        }
+                        return destinationFilename
                     } catch {
-                        mediaUrl = nil
+                        return nil
                     }
-                } else {
-                    mediaUrl = nil
-                }
-                return TranscriptMessage(transcriptId: transcriptId, mediaUrl: mediaUrl, message: original)
+                }()
+                let thumbImage = UIImage(thumbnailString: item.thumbImage)?.blurHash()
+                let child = TranscriptMessage(
+                    transcriptID: transcriptId,
+                    mediaURL: mediaUrl,
+                    thumbImage: thumbImage,
+                    item: item,
+                )
+                return child
             }
-            let message = Message.createMessage(messageId: transcriptId,
-                                                conversationId: receiver.conversationId,
-                                                userId: myUserId,
-                                                category: message.category,
-                                                content: message.content,
-                                                status: MessageStatus.SENDING.rawValue,
-                                                createdAt: Date().toUTCString())
-            return ComposedMessage(message: message, children: children)
-        } else {
-            return nil
         }
         
-        let hasAttachment = message.category.hasSuffix("_IMAGE")
-            || message.category.hasSuffix("_VIDEO")
-            || message.category.hasSuffix("_AUDIO")
-            || message.category.hasSuffix("_DATA")
-        let isAttachmentMetadataReady = message.category.hasPrefix("PLAIN_") || (!message.mediaKey.isNilOrEmpty && !message.mediaDigest.isNilOrEmpty)
-        let copyAttachmentMetadata = hasAttachment
-            && isAttachmentMetadataReady
-            && !message.content.isNilOrEmpty
-            && UUID(uuidString: message.content ?? "") == nil
-            && newMessage.category == message.category
-        if copyAttachmentMetadata {
-            newMessage.content = message.content
-            newMessage.mediaKey = message.mediaKey
-            newMessage.mediaDigest = message.mediaDigest
-        }
-        
-        return ComposedMessage(message: newMessage, children: nil)
-    }
-    
-    private static func makeMessage(userId: String, to conversationId: String) -> Message? {
-        var message = Message.createMessage(category: MessageCategory.SIGNAL_CONTACT.rawValue,
-                                            conversationId: conversationId,
-                                            userId: myUserId)
-        message.sharedUserId = userId
-        let transferData = TransferContactData(userId: userId)
-        message.content = try! JSONEncoder().encode(transferData).base64EncodedString()
-        return message
-    }
-    
-    private static func makeMessage(appCard: AppCardData, to conversationId: String) -> Message? {
-        var message = Message.createMessage(category: MessageCategory.APP_CARD.rawValue,
-                                            conversationId: conversationId,
-                                            userId: myUserId)
-        message.content = try! JSONEncoder().encode(appCard).base64EncodedString()
-        return message
-    }
-    
-    private static func makeMessage(image: UIImage, to conversationId: String) -> Message? {
-        var message = Message.createMessage(category: MessageCategory.SIGNAL_IMAGE.rawValue,
-                                            conversationId: conversationId,
-                                            userId: myUserId)
-        let filename = message.messageId + ExtensionName.jpeg.withDot
-        let path = AttachmentContainer.url(for: .photos, filename: filename)
-        guard image.saveToFile(path: path), FileManager.default.fileSize(path.path) > 0, image.size.width > 0, image.size.height > 0 else {
-            showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
-            return nil
-        }
-        message.thumbImage = image.blurHash()
-        message.mediaSize = FileManager.default.fileSize(path.path)
-        message.mediaWidth = Int(image.size.width)
-        message.mediaHeight = Int(image.size.height)
-        message.mediaMimeType = "image/jpeg"
-        message.mediaUrl = filename
-        message.mediaStatus = MediaStatus.PENDING.rawValue
-        return message
-    }
-    
-    private static func makeMessage(text: String, to conversationId: String) -> Message {
-        var message = Message.createMessage(category: MessageCategory.SIGNAL_TEXT.rawValue,
-                                            conversationId: conversationId,
-                                            userId: myUserId)
-        message.content = text
-        return message
-    }
-    
-    private static func makeMessage(post: String, to conversationId: String) -> Message {
-        var message = Message.createMessage(category: MessageCategory.SIGNAL_POST.rawValue,
-                                            conversationId: conversationId,
-                                            userId: myUserId)
-        message.content = post
-        return message
-    }
-    
-    private static func makeMessage(videoUrl: URL, to conversationId: String) -> Message? {
-        let asset = AVAsset(url: videoUrl)
-        guard asset.duration.isValid, let videoTrack = asset.tracks(withMediaType: .video).first else {
-            return nil
-        }
-        var message = Message.createMessage(category: MessageCategory.SIGNAL_VIDEO.rawValue,
-                                            conversationId: conversationId,
-                                            userId: myUserId)
-        if let thumbnail = UIImage(withFirstFrameOfVideoAtURL: videoUrl) {
-            let thumbnailURL = AttachmentContainer.videoThumbnailURL(videoFilename: videoUrl.lastPathComponent)
-            thumbnail.saveToFile(path: thumbnailURL)
-            message.thumbImage = thumbnail.blurHash()
-        } else {
-            return nil
-        }
-        message.mediaDuration = Int64(asset.duration.seconds * millisecondsPerSecond)
-        let size = videoTrack.naturalSize.applying(videoTrack.preferredTransform)
-        message.mediaWidth = Int(abs(size.width))
-        message.mediaHeight = Int(abs(size.height))
-        message.mediaSize = FileManager.default.fileSize(videoUrl.path)
-        message.mediaMimeType = FileManager.default.mimeType(ext: videoUrl.pathExtension)
-        message.mediaUrl = videoUrl.lastPathComponent
-        message.mediaStatus = MediaStatus.PENDING.rawValue
-        return message
-    }
-    
-    private static func makeTranscriptMessage(messages: [MessageItem], to conversationId: String) -> ComposedMessage? {
-        let transcriptId = UUID().uuidString.lowercased()
-        let sortedMessageItems = messages.sorted(by: { $0.createdAt < $1.createdAt })
-        let children = makeTranscriptChildren(with: transcriptId,
-                                              from: sortedMessageItems)
-        let localContents = sortedMessageItems.compactMap(TranscriptMessage.LocalContent.init)
-        let content: String
-        if let data = try? JSONEncoder.default.encode(localContents), let localContent = String(data: data, encoding: .utf8) {
-            content = localContent
-        } else {
-            content = ""
-        }
-        let message = Message.createMessage(messageId: transcriptId,
-                                            conversationId: conversationId,
-                                            userId: myUserId,
-                                            category: MessageCategory.SIGNAL_TRANSCRIPT.rawValue,
-                                            content: content,
-                                            status: MessageStatus.SENDING.rawValue,
-                                            createdAt: Date().toUTCString())
-        return ComposedMessage(message: message, children: children)
-    }
-    
-}
-
-extension MessageReceiverViewController {
-    
-    private static func makeTranscriptChildren(with transcriptId: String, from messages: [MessageItem]) -> [TranscriptMessage] {
-        let categoriesWithAttachment = Set(AttachmentContainer.Category.allCases.flatMap { $0.messageCategory }.map { $0.rawValue })
-        return messages.compactMap { item -> TranscriptMessage? in
-            let mediaUrl: String? = {
-                guard
-                    categoriesWithAttachment.contains(item.category),
-                    let category = AttachmentContainer.Category(messageCategory: item.category),
-                    let sourceFilename = item.mediaUrl
-                else {
-                    return nil
-                }
-                do {
-                    let extensionName: String
-                    if let lastComponent = sourceFilename.components(separatedBy: ".").lazy.last {
-                        extensionName = lastComponent
-                    } else {
-                        extensionName = ""
-                    }
-                    let destinationFilename = item.messageId + "." + extensionName
-                    let source = AttachmentContainer.url(for: category, filename: sourceFilename)
-                    let destination = AttachmentContainer.url(transcriptId: transcriptId, filename: destinationFilename)
-                    try FileManager.default.copyItem(at: source, to: destination)
-                    if category == .videos {
-                        let source = AttachmentContainer.videoThumbnailURL(videoFilename: sourceFilename)
-                        let destination = AttachmentContainer.videoThumbnailURL(transcriptId: transcriptId, videoFilename: destinationFilename)
-                        try? FileManager.default.copyItem(at: source, to: destination)
-                    }
-                    return destinationFilename
-                } catch {
-                    return nil
-                }
-            }()
-            let thumbImage = UIImage(thumbnailString: item.thumbImage)?.blurHash()
-            let child = TranscriptMessage(transcriptId: transcriptId,
-                                          mediaUrl: mediaUrl,
-                                          thumbImage: thumbImage, 
-                                          messageItem: item)
-            return child
-        }
     }
     
 }

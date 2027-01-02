@@ -1,7 +1,9 @@
+import MixinStorage
+import MixinMarkdown
 import UIKit
 import WebKit
 import PDFKit
-import MixinServices
+import MixinFoundation
 
 final class PostWebViewController: WebViewController {
     
@@ -15,9 +17,9 @@ final class PostWebViewController: WebViewController {
     private var pageTitle: String?
     private var html: String?
     
-    init(message: Message) {
+    init(session: SignedInSession, message: Message) {
         self.message = message
-        super.init()
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -65,7 +67,7 @@ final class PostWebViewController: WebViewController {
     override func moreAction(_ sender: Any) {
         let controller = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         controller.addAction(UIAlertAction(title: R.string.localizable.forward(), style: .default, handler: { (_) in
-            let vc = MessageReceiverViewController.instance(content: .message(self.message))
+            let vc = MessageReceiverViewController(session: self.session, content: .message(self.message))
             self.navigationController?.pushViewController(vc, animated: true)
         }))
         if let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
@@ -95,7 +97,7 @@ extension PostWebViewController: WKNavigationDelegate {
             decisionHandler(.cancel)
         }
         
-        if UrlWindow.checkUrl(url: url) {
+        if session.urlRouter.open(url, from: .other) {
             return
         }
         UIApplication.shared.homeNavigationController?.pushWebViewController(
@@ -153,7 +155,8 @@ extension PostWebViewController {
         } else {
             filename = R.string.localizable.post()
         }
-        Logger.general.debug(category: "PostPDFRenderer", message: "Using filename: \(filename)")
+        let client = session.client
+        client.logs.general.debug(category: "PostPDFRenderer", message: "Using filename: \(filename)")
         let url = cacheURL.appendingPathComponent(filename + ExtensionName.pdf.withDot)
         let pageBounds = CGRect(x: 0, y: 0, width: 612, height: 792) // 8.5 by 11 inches according to UIGraphicsBeginPDFContextToFile(_:_:_:)
         let renderer = WebViewRenderer(webView: webView, pageBounds: pageBounds)
@@ -167,17 +170,17 @@ extension PostWebViewController {
                     let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
                     activity.completionWithItemsHandler = { (_, completed, _, _) in
                         try? FileManager.default.removeItem(at: url)
-                        guard completed else {
+                        // The attachment pipeline resumes pending uploads when the app regains its lease.
+                        guard completed, client.userDefaults.user[.reloadConversation] else {
                             return
                         }
-                        if AppGroupUserDefaults.User.hasRestoreUploadAttachment {
-                            AppGroupUserDefaults.User.hasRestoreUploadAttachment = false
-                            JobService.shared.restoreUploadJobs()
-                        }
-                        if AppGroupUserDefaults.User.reloadConversation {
-                            AppGroupUserDefaults.User.reloadConversation = false
-                            UIApplication.shared.currentConversationViewController()?.dataSource.reload()
-                        }
+                        client.userDefaults.user[.reloadConversation] = false
+                        UIApplication.shared.currentConversationViewController()?.dataSource.reload(
+                            initialMessageId: nil,
+                            prepareBeforeReload: nil,
+                            completion: nil,
+                            animatedReloading: false,
+                        )
                     }
                     self.present(activity, animated: true, completion: nil)
                 } else {

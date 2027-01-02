@@ -4,7 +4,10 @@ class HiddenTokensViewController: UIViewController {
     
     weak var tableView: UITableView!
     
-    init() {
+    let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
         super.init(nibName: nil, bundle: nil)
     }
     

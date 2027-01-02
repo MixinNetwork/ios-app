@@ -1,6 +1,7 @@
 import UIKit
+import MixinFoundation
 import WebKit
-import MixinServices
+import MixinClient
 
 final class ClipSwitcher {
     
@@ -10,13 +11,17 @@ final class ClipSwitcher {
         clips.count >= Self.maxNumber
     }
     
+    private let session: SignedInSession
     private let encoder = JSONEncoder.default
     
     private(set) var clips: [Clip] = []
     private(set) weak var fullscreenSwitcherIfLoaded: ClipSwitcherViewController?
     
     private lazy var fullscreenSwitcher: ClipSwitcherViewController = {
-        let controller = R.storyboard.home.clip_switcher()!
+        let storyboard = UIStoryboard(name: "Home", bundle: nil)
+        let controller = storyboard.instantiateViewController(identifier: "clip_switcher") { coder in
+            ClipSwitcherViewController(session: self.session, coder: coder)
+        }
         self.fullscreenSwitcherIfLoaded = controller
         return controller
     }()
@@ -26,7 +31,8 @@ final class ClipSwitcher {
         return container?.minimizedClipSwitcherViewController
     }
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(updateSerializedClip(_:)),
                                                name: Clip.propertiesDidUpdateNotification,
@@ -38,7 +44,7 @@ final class ClipSwitcher {
     }
     
     func loadClipsFromPreviousSession() {
-        clips = AppGroupUserDefaults.User.clips.compactMap { (data) -> Clip? in
+        clips = session.client.userDefaults.user[.clips].compactMap { (data) -> Clip? in
             try? JSONDecoder.default.decode(Clip.self, from: data)
         }
         if !clips.isEmpty, let controller = minimizedController {
@@ -72,8 +78,8 @@ final class ClipSwitcher {
             clip.thumbnail = image
         }
         
-        if clips.count == AppGroupUserDefaults.User.clips.count + 1, let encoded = try? encoder.encode(clip) {
-            AppGroupUserDefaults.User.clips.append(encoded)
+        if clips.count == session.client.userDefaults.user[.clips].count + 1, let encoded = try? encoder.encode(clip) {
+            session.client.userDefaults.user[.clips].append(encoded)
         } else {
             updateAllSerializedClips()
         }
@@ -82,8 +88,8 @@ final class ClipSwitcher {
     func removeClip(at index: Int) {
         minimizedController?.removeClip(at: index, animated: true)
         clips.remove(at: index)
-        if index < AppGroupUserDefaults.User.clips.count {
-            AppGroupUserDefaults.User.clips.remove(at: index)
+        if index < session.client.userDefaults.user[.clips].count {
+            session.client.userDefaults.user[.clips].remove(at: index)
         } else {
             updateAllSerializedClips()
         }
@@ -120,15 +126,15 @@ final class ClipSwitcher {
         guard let clip = notification.object as? Clip else {
             return
         }
-        if let index = clips.firstIndex(where: { $0 == clip }), index < AppGroupUserDefaults.User.clips.count, let encoded = try? encoder.encode(clip) {
-            AppGroupUserDefaults.User.clips[index] = encoded
+        if let index = clips.firstIndex(where: { $0 == clip }), index < session.client.userDefaults.user[.clips].count, let encoded = try? encoder.encode(clip) {
+            session.client.userDefaults.user[.clips][index] = encoded
         } else {
             updateAllSerializedClips()
         }
     }
     
     private func updateAllSerializedClips() {
-        AppGroupUserDefaults.User.clips = clips.compactMap { (clip) -> Data? in
+        session.client.userDefaults.user[.clips] = clips.compactMap { (clip) -> Data? in
             try? JSONEncoder.default.encode(clip)
         }
     }

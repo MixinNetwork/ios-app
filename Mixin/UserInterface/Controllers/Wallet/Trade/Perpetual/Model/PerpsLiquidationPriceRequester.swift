@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 class PerpsLiquidationPriceRequester {
     
@@ -30,7 +31,7 @@ class PerpsLiquidationPriceRequester {
         }
         
         init(error: Error, intent: Intent, marginSymbol: String?) {
-            guard case let .response(error) = error as? MixinAPIError else {
+            guard case let .response(error) = error as? BotAPIError else {
                 self = .other(description: error.localizedDescription)
                 return
             }
@@ -87,10 +88,15 @@ class PerpsLiquidationPriceRequester {
         
     }
     
+    fileprivate let session: SignedInSession
     fileprivate let debounceInterval: UInt64 = 500 // In msec
     fileprivate let failRetryInterval: UInt64 = 3 // In sec
     
     fileprivate var task: Task<Void, Error>?
+    
+    init(session: SignedInSession) {
+        self.session = session
+    }
     
     deinit {
         task?.cancel()
@@ -107,9 +113,10 @@ final class OpenPerpsPositionLiquidationPriceRequester: PerpsLiquidationPriceReq
     private let marketID: String
     private let side: PerpetualOrderSide
     
-    init(marketID: String, side: PerpetualOrderSide) {
+    init(session: SignedInSession, marketID: String, side: PerpetualOrderSide) {
         self.marketID = marketID
         self.side = side
+        super.init(session: session)
     }
     
     @MainActor
@@ -121,29 +128,25 @@ final class OpenPerpsPositionLiquidationPriceRequester: PerpsLiquidationPriceReq
         onFailure: @escaping @MainActor (LiquidationPriceError) -> Void,
     ) {
         task?.cancel()
-        task = Task { [debounceInterval, marketID, side] in
-            while LoginManager.shared.isLoggedIn {
+        task = Task { [session, debounceInterval, failRetryInterval, marketID, side] in
+            while !Task.isCancelled {
                 try await Task.sleep(nanoseconds: debounceInterval * NSEC_PER_MSEC)
                 try Task.checkCancellation()
                 do {
-                    let price = try await RouteAPI.perpsLiquidationPrice(
+                    let price = try await session.route.perps.liquidationPrice(
                         action: .open(marketID: marketID, side: side, leverage: leverage),
                         amount: amount
                     )
                     try Task.checkCancellation()
-                    await MainActor.run {
-                        onSuccess(price)
-                    }
+                    onSuccess(price)
                     return
-                } catch is CancellationError {
-                    // Ignore
-                } catch let error as MixinAPIError where error.worthRetrying {
+                } catch where MixinClientError.isLifecycleInterruption(error) {
+                    return
+                } catch let error as BotAPIError where error.worthRetrying {
                     try await Task.sleep(nanoseconds: failRetryInterval * NSEC_PER_SEC)
                 } catch {
                     let error = LiquidationPriceError(error: error, intent: .open, marginSymbol: symbol)
-                    await MainActor.run {
-                        onFailure(error)
-                    }
+                    onFailure(error)
                     return
                 }
             }
@@ -160,9 +163,9 @@ final class EditPerpsPositionLiquidationPriceRequester: PerpsLiquidationPriceReq
         case decreaseMargin
     }
     
-    private let action: RouteAPI.LiquidationPriceAction
+    private let action: RouteClient.Perps.LiquidationPriceAction
     
-    init(positionID: String, action: Action) {
+    init(session: SignedInSession, positionID: String, action: Action) {
         self.action = switch action {
         case .increasePosition:
                 .increasePosition(positionID: positionID)
@@ -171,6 +174,7 @@ final class EditPerpsPositionLiquidationPriceRequester: PerpsLiquidationPriceReq
         case .decreaseMargin:
                 .decreaseMargin(positionID: positionID)
         }
+        super.init(session: session)
     }
     
     @MainActor
@@ -181,29 +185,25 @@ final class EditPerpsPositionLiquidationPriceRequester: PerpsLiquidationPriceReq
         onFailure: @escaping @MainActor (LiquidationPriceError) -> Void,
     ) {
         task?.cancel()
-        task = Task { [debounceInterval, action] in
-            while LoginManager.shared.isLoggedIn {
+        task = Task { [session, debounceInterval, failRetryInterval, action] in
+            while !Task.isCancelled {
                 try await Task.sleep(nanoseconds: debounceInterval * NSEC_PER_MSEC)
                 try Task.checkCancellation()
                 do {
-                    let price = try await RouteAPI.perpsLiquidationPrice(
+                    let price = try await session.route.perps.liquidationPrice(
                         action: action,
                         amount: amount
                     )
                     try Task.checkCancellation()
-                    await MainActor.run {
-                        onSuccess(price)
-                    }
+                    onSuccess(price)
                     return
-                } catch is CancellationError {
-                    // Ignore
-                } catch let error as MixinAPIError where error.worthRetrying {
+                } catch where MixinClientError.isLifecycleInterruption(error) {
+                    return
+                } catch let error as BotAPIError where error.worthRetrying {
                     try await Task.sleep(nanoseconds: failRetryInterval * NSEC_PER_SEC)
                 } catch {
                     let error = LiquidationPriceError(error: error, intent: .edit, marginSymbol: symbol)
-                    await MainActor.run {
-                        onFailure(error)
-                    }
+                    onFailure(error)
                     return
                 }
             }

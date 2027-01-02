@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ApplyReferralCodeViewController: AuthenticationPreviewViewController {
     
@@ -9,11 +9,16 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
     
     private var reportingStatus = "cancel"
     
-    init(code: String, precentage: String, inviter: UserItem) {
+    init(
+        session: SignedInSession,
+        code: String,
+        precentage: String,
+        inviter: UserItem,
+    ) {
         self.code = code
         self.precentage = precentage
         self.inviter = inviter
-        super.init(warnings: [])
+        super.init(session: session, warnings: [])
     }
     
     required init?(coder: NSCoder) {
@@ -21,7 +26,7 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
     }
     
     deinit {
-        reporter.report(event: .referralEnd, tags: ["status": reportingStatus])
+        EventReporting.report(event: .referralEnd, tags: ["status": reportingStatus])
     }
     
     override func viewDidLoad() {
@@ -42,7 +47,7 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
         
         trayView?.backgroundColor = R.color.background_quaternary()
         
-        reporter.report(event: .referralPreview)
+        EventReporting.report(event: .referralPreview)
     }
     
     override func loadTableView() {
@@ -79,13 +84,10 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
         tableHeaderView.setIcon(progress: .busy)
         layoutTableHeaderViewByDefault()
         replaceTrayView(with: nil, animation: .vertical)
-        ReferralAPI.bindReferral(code: code) { [weak self] result in
-            guard let self else {
-                return
-            }
-            self.canDismissInteractively = true
-            switch result {
-            case .success:
+        Task {
+            defer { canDismissInteractively = true }
+            do {
+                try await session.client.http.bindReferral(code: code)
                 self.tableHeaderView.setIcon(progress: .success)
                 self.tableHeaderView.titleLabel.text = R.string.localizable.apply_referral_code()
                 self.tableView.setContentOffset(.zero, animated: true)
@@ -95,7 +97,7 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
                 )
                 self.trayView?.backgroundColor = R.color.background_quaternary()
                 self.reportingStatus = "success"
-            case .failure(let error):
+            } catch {
                 self.tableHeaderView.setIcon(progress: .failure)
                 self.layoutTableHeaderView(
                     title: R.string.localizable.referral_code_applying_failed(),
@@ -103,7 +105,7 @@ final class ApplyReferralCodeViewController: AuthenticationPreviewViewController
                     style: .destructive
                 )
                 self.tableView.setContentOffset(.zero, animated: true)
-                if error.worthRetrying {
+                if let error = error as? HTTPClient.HTTPClientError, error.worthRetrying {
                     self.loadDoubleButtonTrayView(
                         leftTitle: R.string.localizable.cancel(),
                         leftAction: #selector(close(_:)),

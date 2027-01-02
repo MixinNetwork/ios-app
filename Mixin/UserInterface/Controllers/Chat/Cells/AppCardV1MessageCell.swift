@@ -1,6 +1,6 @@
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 final class AppCardV1MessageCell: DetailInfoMessageCell {
     
@@ -39,7 +39,11 @@ final class AppCardV1MessageCell: DetailInfoMessageCell {
         if let viewModel = viewModel as? AppCardV1MessageViewModel {
             contentLeadingConstraint.constant = viewModel.leadingConstant
             contentTrailingConstraint.constant = viewModel.trailingConstant
-            cardContentView.reloadData(with: viewModel.content, coverThumbnail: viewModel.thumbnail)
+            cardContentView.reloadData(
+                with: viewModel.content,
+                coverThumbnail: viewModel.thumbnail,
+                fonts: viewModel.fonts,
+            )
             if !viewModel.content.actions.isEmpty {
                 let buttonsView: AppButtonGroupView
                 if let view = self.buttonsView {
@@ -136,7 +140,11 @@ extension AppCardV1MessageCell {
         private var descriptionContainerView: UIStackView?
         private(set) var descriptionLabel: TextLabel?
         
-        static func layoutMetrics(for content: AppCardData.V1Content, width: CGFloat) -> LayoutMetrics {
+        static func layoutMetrics(
+            for content: AppCardData.V1Content,
+            width: CGFloat,
+            fonts: MessageFontSet.Snapshot,
+        ) -> LayoutMetrics {
             let hasCover = content.cover != nil
             let hasTitle = !(content.title?.isEmpty ?? true)
             let hasDescription = !(content.description?.isEmpty ?? true)
@@ -160,7 +168,7 @@ extension AppCardV1MessageCell {
             if let title = content.title, !title.isEmpty {
                 let titleMetrics = TextLabel.layoutMetrics(
                     text: title,
-                    font: MessageFontSet.appCardV1Title.scaled,
+                    font: fonts.appCardV1Title,
                     textAlignment: .left,
                     fittingSize: labelFittingSize
                 )
@@ -173,7 +181,7 @@ extension AppCardV1MessageCell {
             if let description = content.description, !description.isEmpty {
                 let descriptionMetrics = TextLabel.layoutMetrics(
                     text: description,
-                    font: MessageFontSet.cardSubtitle.scaled,
+                    font: fonts.cardSubtitle,
                     textAlignment: .left,
                     lineSpacing: descriptionLineSpacing,
                     fittingSize: labelFittingSize
@@ -197,7 +205,11 @@ extension AppCardV1MessageCell {
             coverImageView?.sd_cancelCurrentImageLoad()
         }
         
-        func reloadData(with content: AppCardData.V1Content, coverThumbnail: UIImage?) {
+        func reloadData(
+            with content: AppCardData.V1Content,
+            coverThumbnail: UIImage?,
+            fonts: MessageFontSet.Snapshot,
+        ) {
             let hasCoverImage: Bool
             if let cover = content.cover {
                 let imageView: SDAnimatedImageView
@@ -258,7 +270,7 @@ extension AppCardV1MessageCell {
                     containerView = marginStackView
                 }
                 containerView.layoutMargins.top = hasCoverImage ? 0 : Self.otherSpacing
-                titleLabel.font = MessageFontSet.appCardV1Title.scaled
+                titleLabel.font = fonts.appCardV1Title
                 titleLabel.text = title
                 hasTitle = true
             } else {
@@ -290,7 +302,7 @@ extension AppCardV1MessageCell {
                     containerView = marginStackView
                 }
                 containerView.layoutMargins.top = (!hasCoverImage && !hasTitle) ? Self.otherSpacing : 0
-                descriptionLabel.font = MessageFontSet.cardSubtitle.scaled
+                descriptionLabel.font = fonts.cardSubtitle
                 descriptionLabel.setText(description, additionalLinks: content.descriptionLinks)
             } else {
                 descriptionContainerView?.isHidden = true

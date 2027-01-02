@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MessagingEngine
 
 protocol AttachmentExpirationHintingMessageCell: AttachmentLoadingMessageCell {
     var expiredHintLabel: UILabel { get }
@@ -27,7 +27,7 @@ extension AttachmentExpirationHintingMessageCell where Self: PhotoRepresentableM
         operationButton.center = CGPoint(x: viewModel.photoFrame.midX, y: viewModel.photoFrame.midY)
         if let viewModel = viewModel as? AttachmentLoadingViewModel {
             updateOperationButtonStyle()
-            if viewModel.mediaStatus == MediaStatus.EXPIRED.rawValue {
+            if viewModel.mediaStatus == MediaStatus.expired.rawValue {
                 expiredHintLabel.isHidden = false
                 operationButton.center.y -= expiredHintLabel.frame.height
                 expiredHintLabel.center.x = operationButton.center.x

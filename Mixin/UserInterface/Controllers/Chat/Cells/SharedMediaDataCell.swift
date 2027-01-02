@@ -1,5 +1,6 @@
+import MixinClient
 import UIKit
-import MixinServices
+import MessagingEngine
 
 class SharedMediaDataCell: ModernSelectedBackgroundCell, AttachmentLoadingMessageCell {
     
@@ -10,21 +11,12 @@ class SharedMediaDataCell: ModernSelectedBackgroundCell, AttachmentLoadingMessag
     
     var viewModel: MessageViewModel?
     
-    weak var attachmentLoadingDelegate: AttachmentLoadingMessageCellDelegate?
-    
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
+    var transferObservation: AttachmentTransferObservation?
     
     override func awakeFromNib() {
         super.awakeFromNib()
         extensionNameLabel.layer.cornerRadius = 25
         extensionNameLabel.layer.masksToBounds = true
-    }
-    
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        NotificationCenter.default.removeObserver(self)
     }
     
     func render(viewModel: DataMessageViewModel) {
@@ -33,10 +25,9 @@ class SharedMediaDataCell: ModernSelectedBackgroundCell, AttachmentLoadingMessag
             extensionNameLabel.text = FileManager.default.pathExtension(mimeType: mediaMimeType)
         }
         titleLabel.text = viewModel.message.name
-        let mediaExpired = viewModel.message.mediaStatus == MediaStatus.EXPIRED.rawValue
+        let mediaExpired = viewModel.message.mediaStatus == MediaStatus.expired.rawValue
         subtitleLabel.text = mediaExpired ? R.string.localizable.expired() : viewModel.sizeRepresentation
         updateOperationButtonStyle()
-        NotificationCenter.default.addObserver(self, selector: #selector(updateDownloadProgress(_:)), name: AttachmentLoadingJob.progressNotification, object: nil)
     }
     
     func updateProgress() {
@@ -59,21 +50,7 @@ class SharedMediaDataCell: ModernSelectedBackgroundCell, AttachmentLoadingMessag
     }
     
     @IBAction func operationAction(_ sender: Any) {
-        attachmentLoadingDelegate?.attachmentLoadingCellDidSelectNetworkOperation(self)
-    }
-    
-    @objc func updateDownloadProgress(_ notification: Notification) {
-        guard
-            let userInfo = notification.userInfo,
-            let messageId = userInfo[AttachmentLoadingJob.UserInfoKey.messageId] as? String,
-            let progress = userInfo[AttachmentLoadingJob.UserInfoKey.progress] as? Double,
-            let viewModel = viewModel as? (MessageViewModel & AttachmentLoadingViewModel),
-            messageId == viewModel.message.messageId
-        else {
-            return
-        }
-        viewModel.progress = progress
-        updateProgress()
+        toggleAttachmentTransfer()
     }
     
 }

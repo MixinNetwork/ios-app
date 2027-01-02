@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 struct PerpetualPositionViewModel {
     
@@ -105,7 +106,7 @@ struct PerpetualPositionViewModel {
         } else {
             position.entryPrice
         }
-        self.date = if let date = DateFormatter.iso8601Full.date(from: position.createdAt) {
+        self.date = if let date = Date(rfc3339: position.createdAt) {
             DateFormatter.dateFull.string(from: date)
         } else {
             position.createdAt

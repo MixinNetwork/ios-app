@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 enum Web3AddressValidator {
     
@@ -36,6 +36,7 @@ enum Web3AddressValidator {
     }
     
     static func validate(
+        session: SignedInSession,
         string: String,
         payment: Web3SendingTokenPayment,
         onSuccess: @escaping @MainActor (Web3TransferValidationResult) -> Void,
@@ -55,19 +56,19 @@ enum Web3AddressValidator {
                 let linkToken: Web3TokenItem
                 switch link.tokenID {
                 case .assetID(let id):
-                    if let localToken = Web3TokenDAO.shared.token(walletID: walletID, assetID: id) {
+                    if let localToken = try await session.web3Store.tokens.token(walletID: walletID, assetID: id) {
                         linkToken = localToken
                     } else {
-                        guard let address = Web3AddressDAO.shared.address(walletID: walletID, chainID: link.chainID) else {
+                        guard let address = try await session.web3Store.addresses.address(walletID: walletID, chainID: link.chainID) else {
                             throw ValidationError.invalidFormat
                         }
-                        let remoteToken = try await RouteAPI.asset(assetID: id, address: address.destination)
-                        Web3TokenDAO.shared.save(tokens: [remoteToken], zeroOutOthers: false)
-                        let chain = ChainDAO.shared.chain(chainId: remoteToken.chainID)
+                        let remoteToken = try await session.route.web3.asset(assetID: id, address: address.destination)
+                        try await session.web3Store.tokens.save(tokens: [remoteToken], zeroOutOthers: false)
+                        let chain = try await session.client.chains.fetch(id: remoteToken.chainID)
                         linkToken = Web3TokenItem(token: remoteToken, hidden: false, chain: chain)
                     }
                 case .assetKey(let key):
-                    if let localToken = Web3TokenDAO.shared.token(walletID: walletID, assetKey: key) {
+                    if let localToken = try await session.web3Store.tokens.token(walletID: walletID, assetKey: key) {
                         linkToken = localToken
                     } else {
                         throw ValidationError.unknownAssetKey
@@ -84,6 +85,7 @@ enum Web3AddressValidator {
                     }
                     let token = linkToken
                     let (address, label) = try await validate(
+                        session: session,
                         chainID: link.chainID,
                         assetID: token.assetID,
                         destination: link.destination
@@ -95,24 +97,28 @@ enum Web3AddressValidator {
                     )
                     let operation: Web3TransferOperation = switch chain.specification {
                     case .bitcoin:
-                        try BitcoinTransferToAddressOperation(
+                        try await BitcoinTransferToAddressOperation(
+                            signedInSession: session,
                             payment: addressPayment,
-                            decimalAmount: amount
+                            decimalAmount: amount,
                         )
                     case .pearl:
-                        try PearlTransferToAddressOperation(
+                        try await PearlTransferToAddressOperation(
+                            signedInSession: session,
                             payment: addressPayment,
-                            decimalAmount: amount
+                            decimalAmount: amount,
                         )
                     case let .evm(chainID):
-                        try EVMTransferToAddressOperation(
+                        try await EVMTransferToAddressOperation(
+                            signedInSession: session,
                             evmChainID: chainID,
                             payment: addressPayment,
                             decimalAmount: amount,
                             feePolicy: .alwaysNative,
                         )
                     case .solana:
-                        try SolanaTransferToAddressOperation(
+                        try await SolanaTransferToAddressOperation(
+                            signedInSession: session,
                             payment: addressPayment,
                             decimalAmount: amount,
                             feePolicy: .alwaysNative,
@@ -161,6 +167,7 @@ enum Web3AddressValidator {
                     }
                 } else {
                     let (address, label) = try await validate(
+                        session: session,
                         chainID: link.chainID,
                         assetID: payment.token.assetID,
                         destination: link.destination
@@ -172,6 +179,7 @@ enum Web3AddressValidator {
             } catch TransferLinkError.notTransferLink {
                 do {
                     let (address, label) = try await validate(
+                        session: session,
                         chainID: payment.chain.chainID,
                         assetID: payment.token.assetID,
                         destination: string
@@ -193,15 +201,17 @@ enum Web3AddressValidator {
     }
     
     private static func validate(
+        session: SignedInSession,
         chainID: String,
         assetID: String,
         destination: String,
     ) async throws -> (address: String, label: AddressLabel?) {
-        let response = try await ExternalAPI.checkAddress(
+        let response = try await session.client.http.checkAddress(
             chainID: chainID,
             assetID: assetID,
             destination: destination,
-            tag: nil
+            tag: nil,
+            skippingTag: false,
         )
         guard destination.lowercased() == response.destination.lowercased() else {
             throw ValidationError.mismatchedDestination
@@ -209,17 +219,17 @@ enum Web3AddressValidator {
         guard response.tag.isNilOrEmpty else {
             throw ValidationError.mismatchedTag
         }
-        if let entry = DepositEntryDAO.shared.primaryEntry(ofChainWith: chainID),
+        if let entry = try await session.client.primaryDepositEntry(chainID: chainID),
            entry.destination == response.destination
         {
             return (address: entry.destination, label: .wallet(.privacy))
-        } else if let wallet = Web3WalletDAO.shared.wallet(destination: response.destination),
-                  let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chainID)
+        } else if let wallet = try await session.web3Store.wallets.wallet(destination: response.destination),
+                  let address = try await session.web3Store.addresses.address(walletID: wallet.walletID, chainID: chainID)
         {
-            return (address: address.destination, label: .wallet(.common(wallet)))
-        } else if let wallet = SafeWalletDAO.shared.wallet(safeAddress: response.destination) {
+            return (address: address.destination, label: try await .receivingWallet(wallet, client: session.client))
+        } else if let wallet = try await session.web3Store.safeWallets.wallet(safeAddress: response.destination) {
             return (address: response.destination, label: .wallet(.safe(wallet)))
-        } else if let address = AddressDAO.shared.address(chainID: chainID, destination: response.destination, tag: "") {
+        } else if let address = try await session.client.withdrawalAddress(chainID: chainID, destination: response.destination, tag: "") {
             return (address: address.destination, label: .addressBook(address.label))
         } else {
             return (address: response.destination, label: nil)

@@ -1,9 +1,12 @@
 import CoreServices
+import MixinFoundation
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 final class StickerAddViewController: UIViewController {
+    
+    private let stickerStore: StickerStore
     
     enum Source {
         case message(MessageItem)
@@ -32,7 +35,8 @@ final class StickerAddViewController: UIViewController {
         }
     }
     
-    init(source: Source) {
+    init(stickerStore: StickerStore, source: Source) {
+        self.stickerStore = stickerStore
         self.source = source
         let nib = R.nib.stickerAddView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -61,7 +65,7 @@ final class StickerAddViewController: UIViewController {
                                              progress: nil,
                                              completed: updateRightButton)
             } else if let mediaUrl = item.mediaUrl {
-                let url = AttachmentContainer.url(for: .photos, filename: mediaUrl)
+                let url = stickerStore.client.attachments.fileURL(for: .photos, filename: mediaUrl)
                 previewImageView.sd_setImage(with: url,
                                              placeholderImage: nil,
                                              context: localImageContext,
@@ -165,18 +169,13 @@ extension StickerAddViewController {
             return
         }
         let image = data.base64RawURLEncodedString()
-        StickerAPI.addSticker(base64EncodedImage: image) { [weak self] (result) in
-            switch result {
-            case let .success(sticker):
-                SDImageCache.persistentSticker.storeImageData(toDisk: data, forKey: sticker.assetUrl)
-                DispatchQueue.global().async { [weak self] in
-                    StickerDAO.shared.insertOrUpdateFavoriteSticker(sticker: sticker)
-                    DispatchQueue.main.async {
-                        showAutoHiddenHud(style: .notification, text: R.string.localizable.added())
-                        self?.navigationController?.popViewController(animated: true)
-                    }
-                }
-            case let .failure(error):
+        Task { [weak self, stickerStore] in
+            do {
+                let sticker = try await stickerStore.addFavorite(.image(image))
+                StickerStore.cache.storeImageData(toDisk: data, forKey: sticker.assetURL)
+                showAutoHiddenHud(style: .notification, text: R.string.localizable.added())
+                self?.navigationController?.popViewController(animated: true)
+            } catch {
                 self?.isSaving = false
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }

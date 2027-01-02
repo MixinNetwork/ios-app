@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 struct TradeOrderViewModel {
     
@@ -196,7 +197,7 @@ struct TradeOrderViewModel {
         }
         
         if let expiredAt = order.expiredAt {
-            self.expiration = if let date = DateFormatter.iso8601Full.date(from: expiredAt) {
+            self.expiration = if let date = Date(rfc3339: expiredAt) {
                 if date.timeIntervalSinceNow > 365 * .day {
                     R.string.localizable.trade_expiry_never()
                 } else {
@@ -209,7 +210,7 @@ struct TradeOrderViewModel {
             self.expiration = nil
         }
         self.createdAt = order.createdAt
-        self.createdAtRepresentation = if let date = DateFormatter.iso8601Full.date(from: order.createdAt) {
+        self.createdAtRepresentation = if let date = Date(rfc3339: order.createdAt) {
             DateFormatter.dateFull.string(from: date)
         } else {
             order.createdAt

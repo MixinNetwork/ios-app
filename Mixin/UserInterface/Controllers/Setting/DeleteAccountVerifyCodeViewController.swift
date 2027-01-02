@@ -1,13 +1,16 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DeleteAccountVerifyCodeViewController: VerificationCodeViewController {
     
     private var context: DeleteAccountContext
     
-    private lazy var captcha = Captcha(viewController: self)
+    private lazy var captcha = Captcha(viewController: self, logger: session.client.logs.login)
     
-    init(context: DeleteAccountContext) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, context: DeleteAccountContext) {
+        self.session = session
         self.context = context
         super.init()
     }
@@ -35,19 +38,18 @@ final class DeleteAccountVerifyCodeViewController: VerificationCodeViewControlle
     }
     
     override func requestVerificationCode(captchaToken token: CaptchaToken?) {
-        AccountAPI.deactivateVerifications(
-            phoneNumber: context.phoneNumber,
-            captchaToken: token
-        ) { [weak self] (result) in
-            guard let self else {
-                return
-            }
-            switch result {
-            case .success(let verification):
+        Task {
+            do {
+                let verification = try await session.client.http.requestPhoneVerification(
+                    phone: context.phoneNumber,
+                    purpose: VerificationPurpose.deactivate.rawValue,
+                    salt: nil,
+                    captchaParameters: token?.asVerificationParameters(),
+                )
                 self.context.verificationID = verification.id
                 self.resendButton.isBusy = false
                 self.resendButton.beginCountDown(self.resendInterval)
-            case let .failure(.response(error)) where .requiresCaptcha ~= error:
+            } catch let HTTPClient.HTTPClientError.response(error) where error == .requiresCaptcha {
                 self.captcha.validate(errorDescription: error.description) { [weak self] (result) in
                     switch result {
                     case .success(let token):
@@ -56,7 +58,7 @@ final class DeleteAccountVerifyCodeViewController: VerificationCodeViewControlle
                         self?.resendButton.isBusy = false
                     }
                 }
-            case .failure(let error):
+            } catch {
                 self.alert(error.localizedDescription)
                 self.resendButton.isBusy = false
             }
@@ -71,21 +73,17 @@ extension DeleteAccountVerifyCodeViewController {
         isBusy = true
         verificationCodeField.resignFirstResponder()
         let code = verificationCodeField.text
-        AccountAPI.deactiveVerification(verificationID: context.verificationID, code: code) { [weak self] (result) in
-            guard let self else {
-                return
-            }
-            switch result {
-            case .success:
-                let window = DeleteAccountConfirmWindow(verificationID: self.context.verificationID)
-                self.present(window, animated: true)
-            case let .failure(error):
-                self.verificationCodeField.clear()
-                PINVerificationFailureHandler.handle(error: error) { [weak self] (description) in
-                    self?.alert(description, cancelHandler: { _ in
-                        self?.verificationCodeField.becomeFirstResponder()
-                    })
-                }
+        Task {
+            do {
+                try await session.client.http.verifyDeactivation(verificationID: context.verificationID, code: code)
+                let window = DeleteAccountConfirmWindow(session: session, verificationID: context.verificationID)
+                present(window, animated: true)
+            } catch {
+                verificationCodeField.clear()
+                let description = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+                alert(description, cancelHandler: { [weak self] _ in
+                    self?.verificationCodeField.becomeFirstResponder()
+                })
             }
             self.isBusy = false
         }

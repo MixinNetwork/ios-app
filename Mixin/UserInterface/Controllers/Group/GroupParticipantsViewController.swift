@@ -1,56 +1,74 @@
 import UIKit
-import MixinServices
+import MixinClient
 
-class GroupParticipantsViewController: UserItemPeerViewController<GroupParticipantCell> {
+final class GroupParticipantsViewController: UserItemPeerViewController<GroupParticipantCell> {
+    
+    private let session: SignedInSession
+    private let conversation: ConversationItem
     
     private var myRole = ""
-    private var conversation: ConversationItem!
+    private var eventsTask: Task<Void, Never>?
+    private var lifecycleTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
     
-    private lazy var responseHandler: (MixinAPI.Result<ConversationResponse>) -> Void = { result in
-        if case let .failure(error) = result {
-            showAutoHiddenHud(style: .error, text: error.localizedDescription)
-        }
+    init(session: SignedInSession, conversation: ConversationItem) {
+        self.session = session
+        self.conversation = conversation
+        super.init(client: session.client)
     }
     
-    private var hasAdminPrivileges: Bool {
-        return myRole == ParticipantRole.ADMIN.rawValue
-            || myRole == ParticipantRole.OWNER.rawValue
-    }
-    
-    private var showAdminActions: Bool {
-        return models.count < maxGroupMemberCount && hasAdminPrivileges
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-    
-    class func instance(conversation: ConversationItem) -> UIViewController {
-        let vc = GroupParticipantsViewController()
-        vc.conversation = conversation
-        return vc
+        eventsTask?.cancel()
+        lifecycleTask?.cancel()
+        refreshTask?.cancel()
+        loadTask?.cancel()
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.participants()
-        NotificationCenter.default.addObserver(self, selector: #selector(participantDidChange(_:)), name: ParticipantDAO.participantDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(conversationDidChange(_:)), name: MixinServices.conversationDidChangeNotification, object: nil)
-        let job = RefreshConversationJob(conversationId: conversation.conversationId)
-        ConcurrentJobQueue.shared.addJob(job: job)
     }
     
     override func initData() {
-        let op = ReloadParticipantsOperation(viewController: self)
-        queue.addOperation(op)
-    }
-    
-    override func search(keyword: String) {
-        queue.operations
-            .filter({ $0 is SearchOperation })
-            .forEach({ $0.cancel() })
-        let op = SearchOperation(viewController: self, keyword: keyword)
-        queue.addOperation(op)
+        let id = conversation.conversationId
+        eventsTask = Task { [weak self, client] in
+            let events = await client.events()
+            self?.reloadParticipants()
+            self?.refreshTask = Task { [weak self] in
+                do {
+                    try await client.withMessaging { try await $0.refreshGroup(conversationID: id) }
+                    // The sync event can precede the fetch of missing user profiles.
+                    self?.reloadParticipants()
+                } catch {
+                    if !MixinClientError.isLifecycleInterruption(error) {
+                        client.logs.general.warning(category: "Group", message: "Refresh group: \(error)")
+                    }
+                }
+            }
+            for await event in events {
+                switch event {
+                case .conversationSynced(id), .groupParticipantsChanged(id), .conversationStatusChanged(id, _):
+                    self?.reloadParticipants()
+                default:
+                    break
+                }
+            }
+        }
+        lifecycleTask = Task { [weak self, client] in
+            for await event in await client.lifecycleEvents() {
+                switch event {
+                case .didResumeAccess:
+                    self?.reloadParticipants()
+                default:
+                    break
+                }
+            }
+        }
     }
     
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -60,177 +78,120 @@ class GroupParticipantsViewController: UserItemPeerViewController<GroupParticipa
             return
         }
         let user = self.user(at: indexPath)
-        guard user.userId != myUserId else {
+        guard user.userId != client.userID else {
             return
         }
         let alc = UIAlertController(title: nil, message: user.fullName, preferredStyle: .actionSheet)
         alc.addAction(UIAlertAction(title: R.string.localizable.info(), style: .default, handler: { (action) in
-            self.showInfo(user: user)
+            let vc = UserProfileViewController(session: self.session, user: user)
+            self.present(vc, animated: true)
         }))
         alc.addAction(UIAlertAction(title: R.string.localizable.send_message(), style: .default, handler: { (action) in
-            self.sendMessage(to: user)
+            guard user.isCreatedByMessenger else {
+                return
+            }
+            let vc = ConversationViewController.instance(session: self.session, ownerUser: user)
+            self.navigationController?.pushViewController(afterRoot: vc)
         }))
         
-        if myRole == ParticipantRole.OWNER.rawValue {
-            if user.role.isEmpty {
-                alc.addAction(UIAlertAction(title: R.string.localizable.make_group_admin(), style: .default, handler: { (action) in
-                    self.makeAdmin(userId: user.userId)
-                }))
-            } else {
-                alc.addAction(UIAlertAction(title: R.string.localizable.dismiss_as_admin(), style: .default, handler: { (action) in
-                    self.dismissAdmin(userId: user.userId)
-                }))
-            }
+        let isOwner = myRole == Participant.Role.owner.rawValue
+        if isOwner {
+            let title = user.role.isEmpty
+                ? R.string.localizable.make_group_admin()
+                : R.string.localizable.dismiss_as_admin()
+            alc.addAction(UIAlertAction(title: title, style: .default) { _ in
+                self.updateParticipant(userID: user.userId, action: .setAdmin(user.role.isEmpty))
+            })
         }
-        if myRole == ParticipantRole.OWNER.rawValue || (user.role.isEmpty && !myRole.isEmpty) {
-            alc.addAction(UIAlertAction(title: R.string.localizable.remove_from_group(), style: .destructive, handler: { (action) in
-                self.remove(userId: user.userId)
-            }))
+        if isOwner || (user.role.isEmpty && !myRole.isEmpty) {
+            alc.addAction(UIAlertAction(title: R.string.localizable.remove_from_group(), style: .destructive) { _ in
+                self.updateParticipant(userID: user.userId, action: .remove)
+            })
         }
+        alc.popoverPresentationController?.sourceView = cell
         alc.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         present(alc, animated: true, completion: nil)
     }
     
-    private func updateRightBarButtonItem() {
-        if showAdminActions {
-            navigationItem.rightBarButtonItem = .tintedIcon(
-                image: R.image.ic_title_add(),
-                target: self,
-                action: #selector(presentAdminActions(_:)),
-            )
-        } else {
-            navigationItem.rightBarButtonItem = nil
-        }
-    }
-    
-}
-
-extension GroupParticipantsViewController {
-    
-    @objc func participantDidChange(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[ParticipantDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard conversationId == conversation.conversationId else {
-            return
-        }
-        queue.operations
-            .filter({ $0 is ReloadParticipantsOperation })
-            .forEach({ $0.cancel() })
-        let op = ReloadParticipantsOperation(viewController: self)
-        queue.addOperation(op)
-    }
-    
-    @objc func conversationDidChange(_ sender: Notification) {
-        guard let change = sender.object as? ConversationChange, change.conversationId == conversation.conversationId else {
-            return
-        }
-        switch change.action {
-        case let .updateConversation(conversation):
-            self.conversation.codeUrl = conversation.codeUrl
-        default:
-            break
-        }
-    }
-    
-    @objc private func presentAdminActions(_ sender: Any) {
+    @objc private func presentAdminActions(_ sender: UIBarButtonItem) {
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: R.string.localizable.add_participants(), style: .default, handler: { (_) in
             let id = self.conversation.conversationId
-            let vc = AddMemberViewController.instance(appendingMembersToConversationId: id)
+            let vc = AddMemberViewController(session: self.session, appendingTo: id)
             self.navigationController?.pushViewController(vc, animated: true)
         }))
         sheet.addAction(UIAlertAction(title: R.string.localizable.invite_to_group_via_link(), style: .default, handler: { (_) in
-            let vc = InviteLinkViewController(conversation: self.conversation)
+            let vc = InviteLinkViewController(client: self.client, conversation: self.conversation)
             self.navigationController?.pushViewController(vc, animated: true)
         }))
-        if #available(iOS 26.0, *), let source = sender as? UIBarButtonItem {
-            sheet.popoverPresentationController?.sourceItem = source
-        } else {
+        sheet.popoverPresentationController?.sourceItem = sender
+        if #unavailable(iOS 26.0) {
             sheet.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         }
         present(sheet, animated: true, completion: nil)
     }
     
-}
-
-extension GroupParticipantsViewController {
-    
-    class ReloadParticipantsOperation: Operation {
-        
-        weak var viewController: GroupParticipantsViewController?
-        
-        let conversationId: String
-        
-        init(viewController: GroupParticipantsViewController) {
-            self.viewController = viewController
-            self.conversationId = viewController.conversation.conversationId
-        }
-        
-        override func main() {
-            guard !isCancelled else {
-                return
-            }
-            let participants = ParticipantDAO.shared.getParticipants(conversationId: conversationId)
-            let me = participants.first(where: { (user) -> Bool in
-                user.userId == myUserId
-            })
-            DispatchQueue.main.sync {
-                guard !isCancelled, let viewController = viewController else {
+    private func reloadParticipants() {
+        loadTask?.cancel()
+        loadTask = Task { [weak self, client, id = conversation.conversationId] in
+            do {
+                let (participants, codeURL) = try await client.readChat { chat in
+                    let users = try chat.participants(UserItem.self, conversationID: id)
+                    let codeURL = try chat.groupInviteLink(conversationID: id)
+                    return (users, codeURL)
+                }
+                guard let self, !Task.isCancelled else {
                     return
                 }
-                viewController.models = participants
-                viewController.myRole = me?.role ?? ""
-                viewController.updateRightBarButtonItem()
-                if let keyword = viewController.searchingKeyword {
-                    viewController.search(keyword: keyword)
+                conversation.codeUrl = codeURL
+                models = participants
+                myRole = participants.first { $0.userId == client.userID }?.role ?? ""
+                let isAdmin = myRole == Participant.Role.admin.rawValue || myRole == Participant.Role.owner.rawValue
+                if isAdmin && participants.count < maxGroupMemberCount {
+                    navigationItem.rightBarButtonItem = .tintedIcon(
+                        image: R.image.ic_title_add(),
+                        target: self,
+                        action: #selector(presentAdminActions(_:)),
+                    )
                 } else {
-                    viewController.tableView.reloadData()
+                    navigationItem.rightBarButtonItem = nil
+                }
+                if let searchingKeyword {
+                    search(keyword: searchingKeyword)
+                } else {
+                    tableView.reloadData()
+                }
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
         }
-        
     }
     
-    private func showInfo(user: UserItem) {
-        let vc = UserProfileViewController(user: user)
-        present(vc, animated: true, completion: nil)
-    }
-    
-    private func sendMessage(to user: UserItem) {
-        guard user.isCreatedByMessenger else {
-            return
+    private func updateParticipant(userID: String, action: HTTPClient.GroupParticipantAction) {
+        cell(for: userID)?.startLoading()
+        Task { [weak self, client, id = conversation.conversationId] in
+            defer { self?.cell(for: userID)?.stopLoading() }
+            do {
+                try await client.http.updateGroupParticipant(
+                    conversationID: id,
+                    userID: userID,
+                    action: action,
+                )
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
+            }
         }
-        let vc = ConversationViewController.instance(ownerUser: user)
-        navigationController?.pushViewController(afterRoot: vc)
     }
     
-    private func makeAdmin(userId: String) {
-        cell(for: userId)?.startLoading()
-        ConversationAPI.adminParticipant(conversationId: conversation.conversationId,
-                                                userId: userId,
-                                                completion: responseHandler)
-    }
-
-    private func dismissAdmin(userId: String) {
-        cell(for: userId)?.startLoading()
-        ConversationAPI.dismissAdminParticipant(conversationId: conversation.conversationId,
-                                                userId: userId,
-                                                completion: responseHandler)
-    }
-    
-    private func remove(userId: String) {
-        cell(for: userId)?.startLoading()
-        ConversationAPI.removeParticipant(conversationId: conversation.conversationId,
-                                                 userId: userId,
-                                                 completion: responseHandler)
-    }
-    
-    private func cell(for userId: String) -> GroupParticipantCell? {
+    private func cell(for userID: String) -> GroupParticipantCell? {
         guard let indexPaths = tableView.indexPathsForVisibleRows else {
             return nil
         }
-        guard let indexPath = indexPaths.first(where: { self.user(at: $0).userId == userId }) else {
+        guard let indexPath = indexPaths.first(where: { self.user(at: $0).userId == userID }) else {
             return nil
         }
         return tableView.cellForRow(at: indexPath) as? GroupParticipantCell

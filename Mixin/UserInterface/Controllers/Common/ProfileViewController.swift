@@ -1,6 +1,6 @@
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 class ProfileViewController: ResizablePopupViewController {
     
@@ -60,11 +60,13 @@ class ProfileViewController: ResizablePopupViewController {
         return false
     }
     
+    let session: SignedInSession
+    
     private lazy var resizeRecognizerDelegate = PopupResizeGestureCoordinator(scrollView: resizableScrollView)
     
     private var menuItemGroups = [[ProfileMenuItem]]()
     private var reusableMenuItemViews = Set<ProfileMenuItemView>()
-    private var subordinateCircles: [CircleItem]? {
+    private var subordinateCircles: [UserStore.Circles.Summary]? {
         didSet {
             circleItemView.names = subordinateCircles?.map(\.name) ?? []
         }
@@ -73,6 +75,15 @@ class ProfileViewController: ResizablePopupViewController {
     private weak var editNameController: UIAlertController?
     private weak var avatarPreviewImageView: UIImageView?
     private weak var avatarPreviewBackgroundView: UIVisualEffectView?
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: R.nib.profileView.name, bundle: R.nib.profileView.bundle)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -240,6 +251,42 @@ class ProfileViewController: ResizablePopupViewController {
     }
     
     func updateMuteInterval(inSeconds interval: Int64) {
+        let client = session.client
+        let id = conversationId
+        let contactID = (self as? UserProfileViewController)?.user.userId
+        let hud = Hud()
+        hud.show(style: .busy, text: "")
+        Task {
+            do {
+                let response = try await client.http.muteConversation(
+                    conversationID: id,
+                    contactID: contactID,
+                    duration: interval,
+                )
+                try Task.checkCancellation()
+                try await client.conversations.updateMuteUntil(
+                    response.muteUntil,
+                    conversationID: id,
+                    contactID: contactID,
+                )
+                didUpdateMuteUntil(response.muteUntil)
+                let toastMessage: String
+                if interval == MuteInterval.none {
+                    toastMessage = R.string.localizable.unmuted()
+                } else if let date = DateFormatter.dateSimple.string(fromRFC3339: response.muteUntil) {
+                    toastMessage = R.string.localizable.mute_until(date)
+                } else {
+                    toastMessage = R.string.localizable.muted()
+                }
+                hud.set(style: .notification, text: toastMessage)
+            } catch {
+                hud.set(style: .error, text: error.localizedDescription)
+            }
+            hud.scheduleAutoHidden()
+        }
+    }
+    
+    func didUpdateMuteUntil(_ muteUntil: String) {
         
     }
     
@@ -273,11 +320,10 @@ class ProfileViewController: ResizablePopupViewController {
     }
     
     func reloadCircles(conversationId: String, userId: String?) {
-        DispatchQueue.global().async { [weak self] in
-            let circles = CircleDAO.shared.circles(of: conversationId, userId: userId)
-            DispatchQueue.main.sync {
-                self?.subordinateCircles = circles
-            }
+        let client = session.client
+        Task { [weak self] in
+            let circles = try? await client.circles.summaries(conversationID: conversationId, userID: userId)
+            self?.subordinateCircles = circles?.filter(\.containsConversation)
         }
     }
     
@@ -295,7 +341,7 @@ extension ProfileViewController: CoreTextLabelDelegate {
             guard !self.openUrlOutsideApplication(url) else {
                 return
             }
-            if !UrlWindow.checkUrl(url: url) {
+            if !self.session.urlRouter.open(url, from: .other) {
                 navigationController.pushWebViewController(
                     context: .init(conversationID: conversationId, initialURL: url)
                 )
@@ -322,7 +368,7 @@ extension ProfileViewController: CoreTextLabelDelegate {
 extension ProfileViewController {
     
     @objc func changeChatBackground() {
-        let controller = PreviewWallpaperViewController.instance(scope: .conversation(conversationId))
+        let controller = PreviewWallpaperViewController.instance(session: session, scope: .conversation(conversationId))
         dismissAndPush(controller)
     }
     
@@ -364,10 +410,13 @@ extension ProfileViewController {
         alert.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         alert.addAction(UIAlertAction(title: R.string.localizable.clear_chat(), style: .destructive, handler: { (_) in
             self.dismiss(animated: true, completion: nil)
-            DispatchQueue.global().async {
-                ConversationDAO.shared.clearChat(conversationId: conversationId)
-                DispatchQueue.main.async {
+            let client = self.session.client
+            Task {
+                do {
+                    try await client.withMessaging { try await $0.clearChat(conversationID: conversationId) }
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.cleared())
+                } catch {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
         }))
@@ -377,10 +426,14 @@ extension ProfileViewController {
     @objc func editCircle() {
         let circles = subordinateCircles ?? []
         let ownerId = (self as? UserProfileViewController)?.user.userId
-        let vc = ConversationCircleEditorViewController.instance(name: conversationName,
-                                                                 conversationId: conversationId,
-                                                                 ownerId: ownerId,
-                                                                 subordinateCircles: circles)
+        let client = session.client
+        let vc = ConversationCircleEditorViewController(
+            client: client,
+            name: conversationName,
+            conversationID: conversationId,
+            ownerID: ownerId,
+            subordinateCircles: circles,
+        )
         dismissAndPush(vc)
     }
     

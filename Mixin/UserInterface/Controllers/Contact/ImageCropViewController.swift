@@ -1,11 +1,11 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 #if DEBUG
 fileprivate var debugCropping = false
 fileprivate var orientation: UIImage.Orientation = .up {
     didSet {
-        Logger.general.debug(category: "ImageCropViewController", message: "Testing orientation: \(orientation)")
+        MixinLogger.debug(category: "ImageCropViewController", message: "Testing orientation: \(orientation)")
     }
 }
 #endif

@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import UIKit
+import MixinClient
 
 class UserItemPeerViewController<CellType: PeerCell>: PeerViewController<UserItem, CellType, UserSearchResult> {
     

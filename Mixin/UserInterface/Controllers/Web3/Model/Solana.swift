@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 enum Solana {
     

@@ -1,24 +1,24 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class SearchCollectibleViewController: UIViewController, SearchNavigationAnimating {
     
     @IBOutlet weak var collectionView: UICollectionView!
     @IBOutlet weak var collectionViewLayout: LeftAlignedCollectionViewFlowLayout!
     
+    private let session: SignedInSession
     private let searchBoxView = SearchBoxView()
     private let interitemSpacing: CGFloat = 15
-    private let queue = OperationQueue()
-    private let initDataOperation = BlockOperation()
     
+    private var searchTask: Task<Void, Never>?
     private var lastLayoutWidth: CGFloat?
     private var searchResults: [InscriptionOutput] = []
     private var lastKeyword: String?
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
         let nib = R.nib.searchCollectibleView
         super.init(nibName: nib.name, bundle: nib.bundle)
-        queue.maxConcurrentOperationCount = 1
     }
     
     required init?(coder: NSCoder) {
@@ -120,30 +120,34 @@ final class SearchCollectibleViewController: UIViewController, SearchNavigationA
             return
         }
         cancelSearchOperations()
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op] in
-            usleep(200 * 1000)
-            guard !op.isCancelled else {
-                return
-            }
-            let searchResults = InscriptionDAO.shared.search(keyword: keyword, limit: nil)
-            DispatchQueue.main.sync {
-                guard !op.isCancelled else {
+        searchTask = Task { [weak self, session] in
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+                let searchResults = try await session.client.inscriptionOutputs(
+                    hash: nil,
+                    keyword: keyword,
+                    limit: nil,
+                )
+                try Task.checkCancellation()
+                guard let self else {
                     return
                 }
                 self.lastKeyword = keyword
                 self.reloadData(with: searchResults)
                 self.searchBoxView.isBusy = false
+            } catch is CancellationError {
+                return
+            } catch {
+                session.client.logs.reportWalletError(error, category: "SearchCollectibleViewController")
+                self?.searchBoxView.isBusy = false
             }
         }
-        queue.addOperation(op)
         searchBoxView.isBusy = true
     }
     
     private func cancelSearchOperations() {
-        for operation in queue.operations {
-            operation.cancel()
-        }
+        searchTask?.cancel()
+        searchTask = nil
     }
     
     private func reloadData(with searchResults: [InscriptionOutput]) {
@@ -176,7 +180,7 @@ extension SearchCollectibleViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
         let item = searchResults[indexPath.item]
-        let preview = InscriptionViewController(output: item)
+        let preview = InscriptionViewController(session: session, output: item)
         navigationController?.pushViewController(preview, animated: true)
     }
     

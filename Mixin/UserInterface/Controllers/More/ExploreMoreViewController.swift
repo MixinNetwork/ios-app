@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ExploreMoreViewController: UIViewController, AssetChangeAccountRecoveryChecking {
     
@@ -15,13 +15,10 @@ final class ExploreMoreViewController: UIViewController, AssetChangeAccountRecov
     ]
     private let contactsLimit = 3
     private let botsLimit = 5
-    private let dataQueue = DispatchQueue(
-        label: "one.mixin.explore.data",
-        qos: .userInitiated,
-    )
     
     private var collectionView: UICollectionView!
     
+    private var account: Account
     private var contacts: [UserItem] = []
     private var contactsCount = 0
     private var hasMoreContacts = false
@@ -33,11 +30,28 @@ final class ExploreMoreViewController: UIViewController, AssetChangeAccountRecov
     
     private var pendingSections: Set<Section> = [.contacts, .bots]
     private var reloadWorkItem: DispatchWorkItem?
+    private var reloadTask: Task<Void, Never>?
+    private var observationTasks: [Task<Void, Never>] = []
     private var isVisible = false
     private var isReloading = false
     
     deinit {
         reloadWorkItem?.cancel()
+        reloadTask?.cancel()
+        observationTasks.forEach { $0.cancel() }
+        NotificationCenter.default.removeObserver(self)
+    }
+    
+    let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        self.account = session.client.accountSnapshot
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -233,52 +247,75 @@ final class ExploreMoreViewController: UIViewController, AssetChangeAccountRecov
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(reloadAccount),
-            name: LoginManager.accountDidChangeNotification,
-            object: nil,
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(usersDidChange(_:)),
-            name: UserDAO.usersDidChangeNotification,
-            object: nil,
-        )
-        NotificationCenter.default.addObserver(
-            self,
             selector: #selector(reloadBots),
-            name: FavoriteAppsDAO.favoriteAppsDidChangeNotification,
+            name: UserStore.Users.favoriteAppsDidChangeNotification,
             object: nil,
         )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadActions(_:)),
             name: BadgeManager.viewedNotification,
-            object: nil,
+            object: session.badges,
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(reloadActions(_:)),
-            name: AppGroupUserDefaults.Account.extensionSessionDidChangeNotification,
-            object: nil,
-        )
-        ContactAPI.syncContacts()
-        UserAPI.getFavoriteApps(ofUserWith: myUserId) { [weak self] result in
-            guard case let .success(apps) = result else {
-                return
-            }
-            DispatchQueue.global().async { [weak self] in
-                FavoriteAppsDAO.shared.updateFavoriteApps(apps, forUserWith: myUserId)
-                DispatchQueue.main.async { [weak self] in
-                    self?.reloadBots()
+        let client = session.client
+        observationTasks.append(Task { [weak self] in
+            for await account in await client.accountUpdates() {
+                guard let self else {
+                    return
                 }
-                UserAPI.showUsers(userIds: apps.map(\.appId)) { result in
-                    guard case let .success(users) = result else {
-                        return
+                self.account = account
+                self.setNeedsReload(sections: [.account])
+            }
+        })
+        observationTasks.append(Task { [weak self] in
+            for await event in await client.events() {
+                switch event {
+                case let .usersUpdated(userIDs):
+                    if !userIDs.allSatisfy({ $0 == client.userID }) {
+                        self?.setNeedsReload(sections: [.contacts, .bots])
                     }
-                    UserDAO.shared.updateUsers(users: users)
+                case .extensionSessionChanged:
+                    self?.setNeedsReload(sections: [.actions])
+                default:
+                    break
                 }
             }
-        }
+        })
+        observationTasks.append(Task { [weak self] in
+            for await event in await client.lifecycleEvents() {
+                switch event {
+                case .didResumeAccess:
+                    self?.reloadPendingSections()
+                default:
+                    break
+                }
+            }
+        })
+        observationTasks.append(Task {
+            do {
+                let users = try await client.http.friends()
+                try await client.users.upsertProfiles(users)
+            } catch {
+                MixinLogger.debug(category: "ExploreMore", message: "\(error)")
+            }
+        })
+        observationTasks.append(Task { [weak self] in
+            do {
+                let apps = try await client.http.favoriteApps(userID: client.userID)
+                try await client.users.replaceFavoriteApps(
+                    userID: client.userID,
+                    apps: apps.map { (id: $0.appID, createdAt: $0.createdAt ?? "") },
+                )
+                let appIDs = apps.map(\.appID)
+                if !appIDs.isEmpty {
+                    let users = try await client.http.fetchUsers(ids: appIDs)
+                    try await client.users.upsertProfiles(users)
+                    self?.setNeedsReload(sections: [.bots])
+                }
+            } catch {
+                // Keep existing behavior of ignoring background refresh failures.
+            }
+        })
     }
     
     override func viewWillAppear(_ animated: Bool) {
@@ -295,7 +332,7 @@ final class ExploreMoreViewController: UIViewController, AssetChangeAccountRecov
     }
     
     @IBAction func search(_ sender: Any) {
-        let searchViewController = ExploreAggregatedSearchViewController()
+        let searchViewController = ExploreAggregatedSearchViewController(session: session)
         navigationController?.pushViewController(searchViewController, animated: true)
     }
     
@@ -304,7 +341,7 @@ final class ExploreMoreViewController: UIViewController, AssetChangeAccountRecov
     }
     
     @IBAction func openSettings(_ sender: Any) {
-        let settings = SettingsViewController()
+        let settings = SettingsViewController(session: session)
         navigationController?.pushViewController(settings, animated: true)
     }
     
@@ -337,14 +374,16 @@ extension ExploreMoreViewController: UICollectionViewDataSource, UICollectionVie
         switch Section(rawValue: indexPath.section)! {
         case .account:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.user_center, for: indexPath)!
-            if let account = LoginManager.shared.account {
-                cell.load(account: account)
-            }
+            cell.load(account: account)
             cell.delegate = self
             return cell
         case .actions:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.explore_more_action, for: indexPath)!
-            cell.load(action: actions[indexPath.item])
+            cell.load(
+                action: actions[indexPath.item],
+                badges: session.badges,
+                isDesktopLoggedIn: session.client.userDefaults.account[.extensionSession]?.isEmpty == false,
+            )
             return cell
         case .contacts:
             let cell = collectionView.dequeueReusableCell(
@@ -433,27 +472,32 @@ extension ExploreMoreViewController: UICollectionViewDataSource, UICollectionVie
         collectionView.deselectItem(at: indexPath, animated: true)
         switch Section(rawValue: indexPath.section)! {
         case .account:
-            let userCenter = UserCenterViewController()
+            let userCenter = UserCenterViewController(session: session)
             navigationController?.pushViewController(userCenter, animated: true)
         case .actions:
             perform(action: actions[indexPath.item])
         case .contacts:
             let contact = contacts[indexPath.item]
-            let profile = UserProfileViewController(user: contact)
+            let profile = UserProfileViewController(session: session, user: contact)
             present(profile, animated: true, completion: nil)
         case .bots:
             let bot = bots[indexPath.item]
             if indexPath.item < favoriteBotsCount {
-                if let app = AppDAO.shared.getApp(ofUserId: bot.userId) {
-                    AppGroupUserDefaults.User.insertRecentlyUsedAppId(id: app.appId)
+                let client = session.client
+                Task { [weak self, session] in
+                    guard let app = try? await client.apps.fetch(userID: bot.userID) else {
+                        return
+                    }
+                    client.userDefaults.user.insertRecentlyUsedAppID(app.appId)
                     let appHome = MixinWebViewController(
-                        context: .init(conversationID: "", app: app, isAppVerified: bot.isVerified)
+                        session: session,
+                        context: .init(conversationID: "", app: app, isAppVerified: bot.isVerified),
                     )
-                    navigationController?.pushViewController(appHome, animated: true)
+                    self?.navigationController?.pushViewController(appHome, animated: true)
                 }
             } else {
                 let item = UserItem.createUser(from: bot)
-                let profile = UserProfileViewController(user: item)
+                let profile = UserProfileViewController(session: session, user: item)
                 present(profile, animated: true, completion: nil)
             }
         }
@@ -464,11 +508,11 @@ extension ExploreMoreViewController: UICollectionViewDataSource, UICollectionVie
 extension ExploreMoreViewController: UserCenterCellDelegate {
     
     func userCenterCellDidSelectQRCode(_ cell: UserCenterCell) {
-        guard let account = LoginManager.shared.account else {
-            return
+        let client = session.client
+        Task {
+            let qrCode = QRCodeViewController(account: await client.account)
+            present(qrCode, animated: true)
         }
-        let qrCode = QRCodeViewController(account: account)
-        present(qrCode, animated: true)
     }
     
 }
@@ -536,28 +580,15 @@ extension ExploreMoreViewController {
         navigationController.setViewControllers(viewControllers, animated: false)
     }
     
-    @objc private func reloadAccount() {
-        setNeedsReload(sections: [.account])
-    }
-    
     @objc private func reloadActions(_ notification: Notification) {
         if notification.name == BadgeManager.viewedNotification {
-            guard let identifier = notification.userInfo?[BadgeManager.identifierUserInfoKey] as? BadgeManager.Identifier,
+            guard let identifier = notification.userInfo?[BadgeManager.identifierUserInfoKey] as? BadgeIdentifier,
                   [.buy, .trade, .membership, .referral].contains(identifier)
             else {
                 return
             }
         }
         setNeedsReload(sections: [.actions])
-    }
-    
-    @objc private func usersDidChange(_ notification: Notification) {
-        if let users = notification.userInfo?[UserDAO.UserInfoKey.users] as? [UserResponse],
-           users.allSatisfy({ $0.userId == myUserId })
-        {
-            return
-        }
-        setNeedsReload(sections: [.contacts, .bots])
     }
     
     @objc private func reloadBots() {
@@ -589,57 +620,73 @@ extension ExploreMoreViewController {
         if !immediateSections.isEmpty {
             reload(sections: immediateSections)
         }
-        guard sections.contains(.contacts) || sections.contains(.bots) else {
+        let dataSections = sections.intersection([.contacts, .bots])
+        guard !dataSections.isEmpty else {
             return
         }
         isReloading = true
-        dataQueue.async { [weak self, contactsLimit, botsLimit] in
-            guard self != nil else {
-                return
-            }
-            let contacts: (users: [UserItem], count: Int)? = if sections.contains(.contacts) {
-                (
-                    UserDAO.shared.contactsWithoutApp(limit: contactsLimit),
-                    UserDAO.shared.contactsWithoutAppCount(),
-                )
-            } else {
-                nil
-            }
-            let bots: (users: [User], count: Int, favoritesCount: Int)?
-            if sections.contains(.bots) {
-                let favorites = FavoriteAppsDAO.shared.favoriteAppUsersOfUser(withId: myUserId)
-                let allBots = if favorites.count < botsLimit {
-                    favorites + UserDAO.shared.friendAppUsers(limit: botsLimit - favorites.count)
-                } else {
-                    favorites
+        let client = session.client
+        let contactsLimit = self.contactsLimit
+        let botsLimit = self.botsLimit
+        reloadTask = Task { [weak self] in
+            do {
+                let result: (
+                    contacts: (users: [UserItem], count: Int)?,
+                    bots: (users: [User], count: Int, favoritesCount: Int)?,
+                ) = try await client.readChat { db in
+                    let contacts: (users: [UserItem], count: Int)? = if dataSections.contains(.contacts) {
+                        (
+                            try db.contactsWithoutApp(UserItem.self, limit: contactsLimit),
+                            try db.contactsWithoutAppCount(),
+                        )
+                    } else {
+                        nil
+                    }
+                    let bots: (users: [User], count: Int, favoritesCount: Int)?
+                    if dataSections.contains(.bots) {
+                        let favorites = try db.favoriteAppUsers(userID: client.userID)
+                        let allBots = if favorites.count < botsLimit {
+                            favorites + (try db.friendAppUsers(limit: botsLimit - favorites.count))
+                        } else {
+                            favorites
+                        }
+                        let count = try db.friendAppUsersCount()
+                        bots = (allBots, count, favorites.count)
+                    } else {
+                        bots = nil
+                    }
+                    return (contacts, bots)
                 }
-                let count = UserDAO.shared.friendAppUsersCount()
-                bots = (allBots, count, favorites.count)
-            } else {
-                bots = nil
-            }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else {
+                guard let self, !Task.isCancelled else {
                     return
                 }
                 self.isReloading = false
                 if self.isVisible {
-                    if let contacts {
+                    if let contacts = result.contacts {
                         self.contacts = contacts.users
                         self.contactsCount = contacts.count
                         self.hasMoreContacts = contacts.count > contactsLimit
                     }
-                    if let bots {
+                    if let bots = result.bots {
                         self.bots = bots.users
                         self.botsCount = bots.count
                         self.hasMoreBots = bots.count > botsLimit
                         self.favoriteBotsCount = bots.favoritesCount
                     }
-                    self.reload(sections: sections.intersection([.contacts, .bots]))
+                    self.reload(sections: dataSections)
+                    self.reloadPendingSections()
                 } else {
-                    self.pendingSections.formUnion(sections)
+                    self.pendingSections.formUnion(dataSections)
                 }
-                self.reloadPendingSections()
+            } catch {
+                guard let self, !Task.isCancelled else {
+                    return
+                }
+                self.isReloading = false
+                self.pendingSections.formUnion(dataSections)
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    MixinLogger.debug(category: "ExploreMore", message: "Failed to reload sections: \(error)")
+                }
             }
         }
     }
@@ -647,14 +694,15 @@ extension ExploreMoreViewController {
     private func perform(action: ExploreMoreAction) {
         switch action {
         case .buy:
-            let buy = BuyTokenInputAmountViewController(wallet: .privacy)
+            let buy = BuyTokenInputAmountViewController(session: session, wallet: .privacy)
             navigationController?.pushViewController(buy, animated: true)
-            BadgeManager.shared.setHasViewed(identifier: .buy)
-            reporter.report(event: .buyStart, tags: ["wallet": "main", "source": "explore"])
+            session.badges.markViewed(.buy)
+            EventReporting.report(event: .buyStart, tags: ["wallet": "main", "source": "explore"])
         case .trade:
-            BadgeManager.shared.setHasViewed(identifier: .trade)
+            session.badges.markViewed(.trade)
             UserOperationAnalytics.tradeSource = .moreExplore
             let trade = TradeViewController(
+                session: session,
                 wallet: .privacy,
                 trading: nil,
                 sendAssetID: nil,
@@ -664,36 +712,38 @@ extension ExploreMoreViewController {
             guard let trade else {
                 return
             }
-            withAccountRecoveryChecked { [weak self] in
+            withAccountRecoveryChecked(session: session) { [weak self] in
                 self?.navigationController?.pushViewController(trade, animated: true)
             }
         case .membership:
-            if let membership = LoginManager.shared.account?.membership, let plan = membership.plan {
-                let membership = MembershipViewController(plan: plan, expiredAt: membership.expiredAt)
-                navigationController?.pushViewController(membership, animated: true)
-            } else {
-                let buy = MembershipPlansViewController(selectedPlan: nil)
-                present(buy, animated: true)
+            Task {
+                if let membership = await session.client.account.userMembership, let plan = membership.plan {
+                    let membership = MembershipViewController(session: session, plan: plan, expiredAt: membership.expiredAt)
+                    navigationController?.pushViewController(membership, animated: true)
+                } else {
+                    let buy = MembershipPlansViewController(session: session, selectedPlan: nil)
+                    present(buy, animated: true)
+                }
+                session.badges.markViewed(.membership)
             }
-            BadgeManager.shared.setHasViewed(identifier: .membership)
         case .referral:
             UIApplication.shared.homeNavigationController?.presentReferralPage()
-            BadgeManager.shared.setHasViewed(identifier: .referral)
+            session.badges.markViewed(.referral)
         case .linkDesktop:
-            let desktop = DesktopViewController()
+            let desktop = DesktopViewController(session: session)
             navigationController?.pushViewController(desktop, animated: true)
         case .customerService:
-            CustomerServiceViewController.invoke(reportingTags: nil)
+            CustomerServiceViewController.invoke(session: session, reportingTags: nil)
         }
     }
     
     private func showContacts() {
-        let contacts = ContactsViewController(showAddContactButton: true)
+        let contacts = ContactsViewController(session: session, showAddContactButton: true)
         navigationController?.pushViewController(contacts, animated: true)
     }
     
     private func showBots() {
-        let bots = BotsViewController()
+        let bots = BotsViewController(session: session)
         navigationController?.pushViewController(bots, animated: true)
     }
     

@@ -1,11 +1,13 @@
 import UIKit
-import MixinServices
+import MixinClient
 import OrderedCollections
 
 final class WalletSearchResultsViewController<ModelController: WalletSearchModelController>: UIViewController, UICollectionViewDelegate {
     
+    let session: SignedInSession
+    
     private let modelController: ModelController
-    private let queue = OperationQueue()
+    private var searchTask: Task<Void, Error>?
     private let aggregatedDisplayCount = 3
     
     private weak var collectionView: UICollectionView!
@@ -17,7 +19,8 @@ final class WalletSearchResultsViewController<ModelController: WalletSearchModel
     private var keyword = ""
     private var searchID = UUID()
     
-    init(modelController: ModelController) {
+    init(session: SignedInSession, modelController: ModelController) {
+        self.session = session
         self.modelController = modelController
         super.init(nibName: nil, bundle: nil)
     }
@@ -28,7 +31,6 @@ final class WalletSearchResultsViewController<ModelController: WalletSearchModel
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        queue.maxConcurrentOperationCount = 1
         view.backgroundColor = .background
         
         let categorySelectorLayout = UICollectionViewFlowLayout()
@@ -219,7 +221,7 @@ final class WalletSearchResultsViewController<ModelController: WalletSearchModel
             selectedCategory = .all
         }
         self.keyword = keyword
-        queue.cancelAllOperations()
+        searchTask?.cancel()
         let searchID = UUID()
         self.searchID = searchID
         results = nil
@@ -227,20 +229,16 @@ final class WalletSearchResultsViewController<ModelController: WalletSearchModel
         guard !keyword.isEmpty else {
             return
         }
-        let operation = BlockOperation()
         let category = selectedCategory
         let categories = category == .all ? modelController.supportedCategories.filter { $0 != .all } : [category]
         let limit = category == .all ? aggregatedDisplayCount + 1 : nil
-        operation.addExecutionBlock { [weak self, weak operation, modelController] in
-            guard let operation, !operation.isCancelled else {
-                return
-            }
+        searchTask = Task { [weak self, modelController] in
             var results: Results = [:]
             for category in categories {
-                guard !operation.isCancelled else {
+                guard !Task.isCancelled else {
                     return
                 }
-                results[category] = modelController.search(
+                results[category] = try await modelController.search(
                     keyword: keyword,
                     category: category,
                     limit: limit,
@@ -248,26 +246,23 @@ final class WalletSearchResultsViewController<ModelController: WalletSearchModel
                     matches[result.id] = result
                 }
             }
-            guard !operation.isCancelled else {
+            guard !Task.isCancelled else {
                 return
             }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.searchID == searchID else {
-                    return
-                }
-                if category == .all {
-                    self.categoryController.categories = modelController.supportedCategories.filter {
-                        $0 == .all || results[$0]?.isEmpty == false
-                    }
-                }
-                self.results = results
-                if !self.categoryController.categories.contains(self.selectedCategory) {
-                    self.selectedCategory = .all
-                }
-                self.applySnapshot()
+            guard let self, self.searchID == searchID else {
+                return
             }
+            if category == .all {
+                self.categoryController.categories = modelController.supportedCategories.filter {
+                    $0 == .all || results[$0]?.isEmpty == false
+                }
+            }
+            self.results = results
+            if !self.categoryController.categories.contains(self.selectedCategory) {
+                self.selectedCategory = .all
+            }
+            self.applySnapshot()
         }
-        queue.addOperation(operation)
     }
     
     private func select(category: WalletSearchCategory) {
@@ -337,6 +332,7 @@ final class WalletSearchResultsViewController<ModelController: WalletSearchModel
                 modelController.reportUserSelection(token: token)
             case let .perps(_, market):
                 let controller = PerpetualMarketViewController(
+                    session: session,
                     wallet: .privacy,
                     viewModel: PerpetualMarketViewModel(market: market),
                 )
@@ -346,7 +342,7 @@ final class WalletSearchResultsViewController<ModelController: WalletSearchModel
                     additionalURLQueries: ["production": viewModel.productionID]
                 )
             case .collectible(let output):
-                let inscription = InscriptionViewController(output: output)
+                let inscription = InscriptionViewController(session: session, output: output)
                 navigationController?.pushViewController(inscription, animated: true)
             }
         }

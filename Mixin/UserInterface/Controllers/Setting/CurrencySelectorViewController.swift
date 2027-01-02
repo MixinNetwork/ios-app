@@ -1,18 +1,18 @@
 import UIKit
-import MixinServices
+import MixinClient
 
-final class CurrencySelectorViewController: PopupSearchableTableViewController {
+final class CurrencySelectorViewController: PopupSearchableTableViewController, UITableViewDataSource, UITableViewDelegate {
     
-    private let currencies: [Currency]
+    private let currencies: [FiatCurrency]
     private let selectedCurrencyCode: String?
-    private let onSelectedChange: (Currency) -> Void
+    private let onSelectedChange: (FiatCurrency) -> Void
     
-    private var searchResults = [Currency]()
+    private var searchResults = [FiatCurrency]()
     
     init(
-        currencies: [Currency],
+        currencies: [FiatCurrency],
         selectedCurrencyCode: String?,
-        onSelectedChange: @escaping (Currency) -> Void
+        onSelectedChange: @escaping (FiatCurrency) -> Void,
     ) {
         self.currencies = currencies
         self.selectedCurrencyCode = selectedCurrencyCode
@@ -40,10 +40,6 @@ final class CurrencySelectorViewController: PopupSearchableTableViewController {
         }
     }
     
-}
-
-extension CurrencySelectorViewController: UITableViewDataSource {
-    
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         return isSearching ? searchResults.count : currencies.count
     }
@@ -56,10 +52,6 @@ extension CurrencySelectorViewController: UITableViewDataSource {
         cell.checkmarkImageView.isHidden = !isSelected
         return cell
     }
-    
-}
-
-extension CurrencySelectorViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)

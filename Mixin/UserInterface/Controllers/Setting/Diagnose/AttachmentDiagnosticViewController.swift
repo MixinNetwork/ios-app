@@ -1,7 +1,10 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 class AttachmentDiagnosticViewController: UIViewController {
+    
+    private let client: MixinClient
     
     @IBOutlet weak var textView: UITextView!
     
@@ -16,70 +19,48 @@ class AttachmentDiagnosticViewController: UIViewController {
         }
     }
     
+    init(client: MixinClient) {
+        self.client = client
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.clear_cache()
-        DispatchQueue.global().async { [weak self] in
-            func append(_ url: URL) -> Bool {
-                if let self = self {
-                    self.urls.append(url)
-                    self.textView.text.append(url.absoluteString + "\n")
-                    return true
-                } else {
-                    return false
-                }
-            }
-            
-            let categories: [AttachmentContainer.Category] = [.photos, .audios, .files, .videos]
-            
-            for category in categories {
-                let path = AttachmentContainer.url(for: category, filename: nil).path
-                guard let onDiskFilenames = try? FileManager.default.contentsOfDirectory(atPath: path), onDiskFilenames.count > 0 else {
-                    continue
-                }
-                
-                if category == .videos {
-                    let referencedFilenames = MessageDAO.shared
-                        .getMediaUrls(categories: category.messageCategory)
-                        .map({ NSString(string: $0).deletingPathExtension })
-                    for onDiskFilename in onDiskFilenames where !referencedFilenames.contains(where: { onDiskFilename.contains($0) }) {
-                        let url = AttachmentContainer.url(for: .videos, filename: onDiskFilename)
-                        let continueSearching: Bool = DispatchQueue.main.sync {
-                            append(url)
+        Task {
+            do {
+                let client = self.client
+                urls = try await Task.detached {
+                    var unused: [URL] = []
+                    for directory in AttachmentStorageDirectory.allCases {
+                        let url = client.attachments.directoryURL(for: directory)
+                        guard let files = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) else {
+                            continue
                         }
-                        if !continueSearching {
-                            return
+                        let names = try await client.mediaFilenames(categories: directory.messageCategories.map(\.rawValue))
+                        if directory == .videos {
+                            let stems = names.map { ($0 as NSString).deletingPathExtension }
+                            unused += files.filter { file in
+                                !stems.contains { file.lastPathComponent.contains($0) }
+                            }
+                        } else {
+                            let referenced = Set(names)
+                            unused += files.filter { !referenced.contains($0.lastPathComponent) }
                         }
                     }
-                } else {
-                    let referencedFilenames = Set(MessageDAO.shared.getMediaUrls(categories: category.messageCategory))
-                    for onDiskFilename in onDiskFilenames where !referencedFilenames.contains(onDiskFilename) {
-                        let url = AttachmentContainer.url(for: category, filename: onDiskFilename)
-                        let continueSearching: Bool = DispatchQueue.main.sync {
-                            append(url)
-                        }
-                        if !continueSearching {
-                            return
-                        }
-                    }
+                    return unused
+                }.value
+                isSearching = false
+                if let title = rightButtonTitle {
+                    navigationItem.rightBarButtonItem = .button(title: title, target: self, action: #selector(removeFiles(_:)))
                 }
-                if self == nil {
-                    return
-                }
-            }
-            DispatchQueue.main.async {
-                guard let self = self else {
-                    return
-                }
-                self.isSearching = false
-                if let title = self.rightButtonTitle {
-                    self.navigationItem.rightBarButtonItem = .button(
-                        title: title,
-                        target: self,
-                        action: #selector(self.removeFiles(_:))
-                    )
-                }
-                self.textView.text.append("Searching finished. \(self.urls.count) items found.\n")
+                textView.text = urls.map { $0.absoluteString + "\n" }.joined() + "Searching finished. \(urls.count) items found.\n"
+            } catch {
+                textView.text = error.localizedDescription
             }
         }
     }

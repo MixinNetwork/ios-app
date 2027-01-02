@@ -1,47 +1,80 @@
 import Foundation
 import GRDB
-import MixinServices
+import MixinClient
 
-extension MessageDAO {
+extension UserDatabaseExecutor {
     
-    func getPlaylistItems(ofConversationWith conversationId: String, aboveMessageWith messageId: String) -> [PlaylistItem] {
-        let sql = """
-            SELECT id, conversation_id, media_url, name
-            FROM messages
-            WHERE conversation_id = ?
-                AND category in ('SIGNAL_DATA', 'PLAIN_DATA', 'ENCRYPTED_DATA')
-                AND media_mime_type = 'audio/mpeg'
-                AND rowid < ?
-            ORDER BY created_at DESC
-        """
-        let rowId: Int? = db.select(column: .rowID,
-                                    from: Message.self,
-                                    where: Message.column(of: .messageId) == messageId)
-        if let id = rowId {
-            let messages: [PlaylistItem] = db.select(with: sql, arguments: [conversationId, id])
-            return messages.reversed()
-        } else {
-            return []
+    func playlistItems(
+        conversationID: String,
+        aboveMessageID: String,
+        attachments: AttachmentStorageLocation,
+    ) async throws -> [PlaylistItem] {
+        try await read { db in
+            guard let rowID = try Int64.fetchOne(
+                db,
+                sql: "SELECT rowid FROM messages WHERE id = ?",
+                arguments: [aboveMessageID],
+            ) else {
+                return []
+            }
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT id, media_url, name
+                    FROM messages
+                    WHERE conversation_id = ?
+                        AND category IN ('SIGNAL_DATA', 'PLAIN_DATA', 'ENCRYPTED_DATA')
+                        AND media_mime_type = 'audio/mpeg'
+                        AND rowid < ?
+                    ORDER BY created_at DESC
+                """,
+                arguments: [conversationID, rowID],
+            )
+            return rows.reversed().map { row in
+                PlaylistItem(
+                    messageID: row["id"],
+                    mediaURL: row["media_url"],
+                    name: row["name"],
+                    attachments: attachments,
+                )
+            }
         }
     }
     
-    func getPlaylistItems(ofConversationWith conversationId: String, belowMessageWith messageId: String) -> [PlaylistItem] {
-        let sql = """
-            SELECT id, conversation_id, media_url, name
-            FROM messages
-            WHERE conversation_id = ?
-                AND category in ('SIGNAL_DATA', 'PLAIN_DATA', 'ENCRYPTED_DATA')
-                AND media_mime_type = 'audio/mpeg'
-                AND rowid > ?
-            ORDER BY created_at ASC
-        """
-        let rowId: Int? = db.select(column: .rowID,
-                                    from: Message.self,
-                                    where: Message.column(of: .messageId) == messageId)
-        if let id = rowId {
-            return db.select(with: sql, arguments: [conversationId, id])
-        } else {
-            return []
+    func playlistItems(
+        conversationID: String,
+        belowMessageID: String,
+        attachments: AttachmentStorageLocation,
+    ) async throws -> [PlaylistItem] {
+        try await read { db in
+            guard let rowID = try Int64.fetchOne(
+                db,
+                sql: "SELECT rowid FROM messages WHERE id = ?",
+                arguments: [belowMessageID],
+            ) else {
+                return []
+            }
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT id, media_url, name
+                    FROM messages
+                    WHERE conversation_id = ?
+                        AND category IN ('SIGNAL_DATA', 'PLAIN_DATA', 'ENCRYPTED_DATA')
+                        AND media_mime_type = 'audio/mpeg'
+                        AND rowid > ?
+                    ORDER BY created_at ASC
+                """,
+                arguments: [conversationID, rowID],
+            )
+            return rows.map { row in
+                PlaylistItem(
+                    messageID: row["id"],
+                    mediaURL: row["media_url"],
+                    name: row["name"],
+                    attachments: attachments,
+                )
+            }
         }
     }
     

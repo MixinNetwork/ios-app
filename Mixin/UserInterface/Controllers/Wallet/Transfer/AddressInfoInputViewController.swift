@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     
@@ -11,6 +12,8 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     
     @IBOutlet weak var stackViewBottomConstraint: NSLayoutConstraint!
     
+    let session: SignedInSession
+    
     private let token: ValuableOnChainToken
     private let intent: Intent
     private let inputContent: InputContent
@@ -20,7 +23,8 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     
     private var switchableNetworks: [AddressBookNetwork] = []
     
-    private init(token: ValuableOnChainToken, intent: Intent, inputContent: InputContent) {
+    private init(session: SignedInSession, token: ValuableOnChainToken, intent: Intent, inputContent: InputContent) {
+        self.session = session
         self.token = token
         self.intent = intent
         self.inputContent = inputContent
@@ -33,11 +37,13 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     }
     
     static func newAddress(
+        session: SignedInSession,
         token: ValuableOnChainToken,
         switchableNetworks: [AddressBookNetwork],
         onFinish: (() -> Void)?,
     ) -> AddressInfoInputViewController {
         let controller = AddressInfoInputViewController(
+            session: session,
             token: token,
             intent: .newAddress(onFinish: onFinish),
             inputContent: .destination,
@@ -47,13 +53,14 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     }
     
     // Returns non-nil result if memo/tag is needed
-    static func oneTimeWithdraw(token: MixinTokenItem, destination: String) -> AddressInfoInputViewController? {
+    static func oneTimeWithdraw(session: SignedInSession, token: MixinTokenItem, destination: String) -> AddressInfoInputViewController? {
         let content = InputContent(token: token, destination: destination)
         switch content {
         case .destination, .label:
             return nil
         case .memo, .tag:
             return AddressInfoInputViewController(
+                session: session,
                 token: token,
                 intent: .oneTimeWithdraw,
                 inputContent: content
@@ -100,7 +107,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
         let networkName = AddressBookNetwork.name(chainID: token.chainID, chain: token.chain)
         switch inputContent {
         case .destination:
-            reporter.report(event: .addAddressStart)
+            EventReporting.report(event: .addAddressStart)
             switch intent {
             case .newAddress:
                 let networkSelector = headerView.loadNetworkSelectorView()
@@ -111,13 +118,13 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
                 headerView.loadTokenSummaryView().load(token: token)
             }
         case let .memo(destination), let .tag(destination):
-            reporter.report(event: .addAddressMemo)
+            EventReporting.report(event: .addAddressMemo)
             switch intent {
             case .newAddress:
                 formStackView.addArrangedSubview(makeInfoView(
                     title: R.string.localizable.network(),
                     content: networkName,
-                    iconURL: token.chain?.iconUrl,
+                    iconURL: token.chain?.iconURL,
                     minimumSpacing: 16,
                 ))
                 formStackView.addArrangedSubview(makeInfoView(
@@ -155,11 +162,11 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
                 formStackView.addArrangedSubview(addressView)
             }
         case let .label(address):
-            reporter.report(event: .addAddressLabel)
+            EventReporting.report(event: .addAddressLabel)
             formStackView.addArrangedSubview(makeInfoView(
                 title: R.string.localizable.network(),
                 content: networkName,
-                iconURL: token.chain?.iconUrl,
+                iconURL: token.chain?.iconURL,
                 minimumSpacing: 16,
             ))
             formStackView.addArrangedSubview(makeInfoView(
@@ -204,13 +211,13 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
             NotificationCenter.default.addObserver(
                 self,
                 selector: #selector(reloadSwitchableNetworks),
-                name: ChainDAO.chainsDidChangeNotification,
+                name: UserStore.Chains.didChangeNotification,
                 object: nil,
             )
             NotificationCenter.default.addObserver(
                 self,
                 selector: #selector(reloadSwitchableNetworks),
-                name: Web3AddressDAO.addressDidChangeNotification,
+                name: Web3Store.Addresses.addressDidChangeNotification,
                 object: nil,
             )
             reloadSwitchableNetworks()
@@ -238,6 +245,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
                     case .memo, .tag:
                         nextButton.isBusy = true
                         AddressValidator.validateSkippingTag(
+                            session: session,
                             chainID: token.chainID,
                             assetID: token.assetID,
                             destination: destination
@@ -257,6 +265,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
                     case let .label(address):
                         nextButton.isBusy = true
                         AddressValidator.validate(
+                            session: session,
                             chainID: token.chainID,
                             assetID: token.assetID,
                             destination: address.destination,
@@ -285,6 +294,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
             case let .memo(destination):
                 nextButton.isBusy = true
                 AddressValidator.validate(
+                    session: session,
                     chainID: token.chainID,
                     assetID: token.assetID,
                     destination: destination,
@@ -333,12 +343,12 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
             networks: switchableNetworks,
             selectedChainID: token.chainID
         )
-        selector.onSelect = { [weak self, token] network in
+        selector.onSelect = { [weak self, session, token] network in
             self?.dismiss(animated: true)
             guard network.chainID != token.chainID else {
                 return
             }
-            AddressBookTokenLoader.load(assetID: network.chainID, chain: network.chain) { token in
+            AddressBookTokenLoader.load(session: session, assetID: network.chainID, chain: network.chain) { token in
                 guard let self, let navigationController = self.navigationController else {
                     return
                 }
@@ -349,6 +359,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
                     nil
                 }
                 let input: AddressInfoInputViewController = .newAddress(
+                    session: session,
                     token: token,
                     switchableNetworks: self.switchableNetworks,
                     onFinish: onFinish,
@@ -369,12 +380,15 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     }
     
     @objc private func reloadSwitchableNetworks() {
-        DispatchQueue.global().async { [weak self] in
+        let session = self.session
+        Task { [weak self] in
+            let allChains = (try? await session.client.userStore { try await $0.chains.fetchAll() }) ?? [:]
+            let supportedChainIDs = await AddressBookNetwork.currentWalletChainIDs(session: session)
             let networks = AddressBookNetwork.all(
-                chains: ChainDAO.shared.allChains(),
-                supportedChainIDs: AddressBookNetwork.currentWalletChainIDs(),
+                chains: allChains,
+                supportedChainIDs: supportedChainIDs,
             )
-            DispatchQueue.main.async {
+            await MainActor.run {
                 self?.switchableNetworks = networks
                 self?.headerView.loadNetworkSelectorView().isEnabled = !networks.isEmpty
             }
@@ -383,6 +397,7 @@ final class AddressInfoInputViewController: KeyboardBasedLayoutViewController {
     
     private func pushNext(inputContent: InputContent) {
         let next = AddressInfoInputViewController(
+            session: session,
             token: token,
             intent: intent,
             inputContent: inputContent
@@ -473,7 +488,7 @@ extension AddressInfoInputViewController: AddressInfoInputHeaderView.Delegate {
 
 extension AddressInfoInputViewController: QRCodeScannerViewControllerDelegate {
     
-    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, shouldRecognizeString string: String) -> Bool {
+    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, didScan string: String) {
         switch inputContent {
         case .destination:
             let destination = IBANAddress(string: string)?.standarizedAddress ?? string
@@ -481,7 +496,6 @@ extension AddressInfoInputViewController: QRCodeScannerViewControllerDelegate {
         case .memo, .tag, .label:
             headerView.setContent(string)
         }
-        return false
     }
     
 }
@@ -545,6 +559,7 @@ extension AddressInfoInputViewController {
     
     private func saveNewAddress(address: any WithdrawableAddress, label: String) {
         let preview = EditAddressPreviewViewController(
+            session: session,
             token: token,
             label: label,
             destination: address.destination,
@@ -558,7 +573,7 @@ extension AddressInfoInputViewController {
             nil
         }
         preview.onSavingSuccess = { [weak preview] in
-            reporter.report(event: .addAddressEnd)
+            EventReporting.report(event: .addAddressEnd)
             guard let navigationController = self.navigationController else {
                 return
             }
@@ -576,6 +591,7 @@ extension AddressInfoInputViewController {
         nextButton.isBusy = true
         let destination = self.destination(bip21Unchecked: destination)
         AddressValidator.validate(
+            session: session,
             chainID: token.chainID,
             assetID: token.assetID,
             destination: destination,
@@ -586,7 +602,7 @@ extension AddressInfoInputViewController {
             }
             self.nextButton.isBusy = false
             if let token = token as? MixinTokenItem {
-                let next = WithdrawInputAmountViewController(tokenItem: token, destination: destination)
+                let next = WithdrawInputAmountViewController(session: session, tokenItem: token, destination: destination)
                 self.navigationController?.pushViewController(next, animated: true)
             }
         } onFailure: { [weak self] error in

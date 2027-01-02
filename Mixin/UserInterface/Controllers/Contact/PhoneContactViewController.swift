@@ -1,8 +1,19 @@
 import UIKit
 import MessageUI
-import MixinServices
+import MixinClient
 
 class PhoneContactViewController: PeerViewController<[PhoneContact], PhoneContactCell, PhoneContactSearchResult> {
+    
+    private var initialContacts: [PhoneContact]?
+    
+    init(client: MixinClient, initialContacts: [PhoneContact]?) {
+        self.initialContacts = initialContacts
+        super.init(client: client)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -12,26 +23,53 @@ class PhoneContactViewController: PeerViewController<[PhoneContact], PhoneContac
     }
     
     override func initData() {
-        initDataOperation.addExecutionBlock { [weak self] in
-            let contacts = UserDAO.shared.contactsWithoutApp(limit: nil)
-            let contactPhoneNumbers = Set(contacts.compactMap({ $0.phone }))
-            let phoneContacts = ContactsManager.shared.contacts
-                .filter({ !contactPhoneNumbers.contains($0.phoneNumber) })
-            let (titles, catalogedContacts) = UILocalizedIndexedCollation.current()
-                .catalog(phoneContacts, usingSelector: #selector(getter: PhoneContact.fullName))
-            DispatchQueue.main.sync {
-                guard let self = self else {
+        let initialContacts = self.initialContacts
+        self.initialContacts = nil
+        Task { [weak self, client] in
+            do {
+                let users = try await client.users.fetchContacts()
+                let numbers = Set(users.filter { $0.appID == nil && !$0.isBot }.compactMap(\.phone))
+                let phoneContacts: [PhoneContact]
+                if let initialContacts {
+                    phoneContacts = initialContacts
+                } else {
+                    phoneContacts = try await PhoneContact.fetchAll()
+                }
+                guard let self else {
                     return
                 }
-                self.sectionTitles = titles
-                self.models = catalogedContacts
-                self.tableView.reloadData()
-                self.tableView.checkEmpty(dataCount: catalogedContacts.count,
-                                          text: R.string.localizable.no_contacts(),
-                                          photo: R.image.emptyIndicator.ic_data()!)
+                self.initDataOperation.addExecutionBlock { [weak self] in
+                    let contacts = phoneContacts.filter { !numbers.contains($0.phoneNumber) }
+                    let (titles, groups) = UILocalizedIndexedCollation.current().catalog(
+                        contacts,
+                        usingSelector: #selector(getter: PhoneContact.fullName),
+                    )
+                    DispatchQueue.main.async {
+                        guard let self else {
+                            return
+                        }
+                        self.sectionTitles = titles
+                        self.models = groups
+                        if let keyword = self.searchingKeyword {
+                            self.search(keyword: keyword)
+                        } else {
+                            self.tableView.reloadData()
+                            self.tableView.checkEmpty(
+                                dataCount: groups.count,
+                                text: R.string.localizable.no_contacts(),
+                                photo: R.image.emptyIndicator.ic_data()!,
+                            )
+                        }
+                    }
+                }
+                self.queue.addOperation(self.initDataOperation)
+                if initialContacts == nil, phoneContacts.isEmpty, client.userDefaults.user[.autoUploadsContacts] {
+                    try await client.http.uploadContacts([])
+                }
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
-        queue.addOperation(initDataOperation)
     }
     
     override func search(keyword: String) {

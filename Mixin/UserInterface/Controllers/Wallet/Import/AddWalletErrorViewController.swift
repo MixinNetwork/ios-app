@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddWalletErrorViewController: IntroductionViewController {
     
@@ -9,22 +9,14 @@ final class AddWalletErrorViewController: IntroductionViewController {
         case unsupportedWatchAddress
     }
     
+    let session: SignedInSession
+    
     var onUseAnotherAddress: (() -> Void)?
     
     private let error: AddWalletError
     
-    private var isMembershipUpgradable: Bool {
-        guard let account = LoginManager.shared.account else {
-            return false
-        }
-        if let plan = account.membership?.unexpiredPlan {
-            return plan != .prosperity
-        } else {
-            return true
-        }
-    }
-    
-    init(error: AddWalletError) {
+    init(session: SignedInSession, error: AddWalletError) {
+        self.session = session
         self.error = error
         super.init()
     }
@@ -66,27 +58,30 @@ final class AddWalletErrorViewController: IntroductionViewController {
         case .tooManyWatchWallets, .unsupportedWatchAddress:
             titleLabel.text = R.string.localizable.add_failed()
         }
-        switch error {
-        case .tooManyWallets, .tooManyWatchWallets:
-            if isMembershipUpgradable {
-                contentTextView.text = R.string.localizable.error_too_many_wallets_upgrade()
-                actionButton.setTitle(R.string.localizable.upgrade_plan(), for: .normal)
-                actionButton.addTarget(self, action: #selector(upgradePlan(_:)), for: .touchUpInside)
-                addNotNowButton()
-            } else {
-                contentTextView.text = R.string.localizable.error_too_many_wallets()
-                actionButton.setTitle(R.string.localizable.ok(), for: .normal)
-                actionButton.addTarget(self, action: #selector(leave(_:)), for: .touchUpInside)
+        Task {
+            let plan = await session.client.account.userMembership?.unexpiredPlan
+            switch error {
+            case .tooManyWallets, .tooManyWatchWallets:
+                if plan != .prosperity {
+                    contentTextView.text = R.string.localizable.error_too_many_wallets_upgrade()
+                    actionButton.setTitle(R.string.localizable.upgrade_plan(), for: .normal)
+                    actionButton.addTarget(self, action: #selector(upgradePlan(_:)), for: .touchUpInside)
+                    addNotNowButton()
+                } else {
+                    contentTextView.text = R.string.localizable.error_too_many_wallets()
+                    actionButton.setTitle(R.string.localizable.ok(), for: .normal)
+                    actionButton.addTarget(self, action: #selector(leave(_:)), for: .touchUpInside)
+                }
+            case .unsupportedWatchAddress:
+                contentTextView.text = R.string.localizable.error_watch_address_not_supported()
+                actionButton.setTitle(R.string.localizable.use_another_address(), for: .normal)
+                actionButton.addTarget(self, action: #selector(useAnotherAddress(_:)), for: .touchUpInside)
             }
-        case .unsupportedWatchAddress:
-            contentTextView.text = R.string.localizable.error_watch_address_not_supported()
-            actionButton.setTitle(R.string.localizable.use_another_address(), for: .normal)
-            actionButton.addTarget(self, action: #selector(useAnotherAddress(_:)), for: .touchUpInside)
         }
     }
     
     @objc private func upgradePlan(_ sender: Any) {
-        let buy = MembershipPlansViewController(selectedPlan: nil)
+        let buy = MembershipPlansViewController(session: session, selectedPlan: nil)
         present(buy, animated: true) {
             self.navigationController?.popViewController(animated: false)
         }

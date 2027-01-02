@@ -1,6 +1,6 @@
 import UIKit
 import WalletConnectSign
-import MixinServices
+import MixinClient
 
 final class ConnectWalletViewController: WalletIdentifyingAuthenticationPreviewViewController {
     
@@ -12,6 +12,7 @@ final class ConnectWalletViewController: WalletIdentifyingAuthenticationPreviewV
     private var isProposalApproved = false
     
     init(
+        session: SignedInSession,
         wallet: Web3Wallet,
         addresses: [Web3Chain: Web3Address],
         proposal: WalletConnectSign.Session.Proposal,
@@ -21,7 +22,7 @@ final class ConnectWalletViewController: WalletIdentifyingAuthenticationPreviewV
         self.addresses = addresses
         self.proposal = proposal
         self.events = events
-        super.init(wallet: .common(wallet), warnings: [])
+        super.init(session: session, wallet: .common(wallet), warnings: [])
     }
     
     required init?(coder: NSCoder) {
@@ -101,11 +102,12 @@ final class ConnectWalletViewController: WalletIdentifyingAuthenticationPreviewV
     }
     
     override func performAction(with pin: String) {
-        Logger.web3.info(category: "Connect", message: "Will connect")
+        session.client.logs.web3.info(category: "Connect", message: "Will connect")
         canDismissInteractively = false
         tableHeaderView.setIcon(progress: .busy)
         tableHeaderView.titleLabel.text = R.string.localizable.connecting()
         replaceTrayView(with: nil, animation: .vertical)
+        let session = self.session
         Task.detached { [addresses, proposal, events] in
             do {
                 let accounts = try addresses.map { (chain, address) in
@@ -114,16 +116,7 @@ final class ConnectWalletViewController: WalletIdentifyingAuthenticationPreviewV
                         accountAddress: address.destination
                     )
                 }
-                try await withCheckedThrowingContinuation { continuation in
-                    AccountAPI.verify(pin: pin) { result in
-                        switch result {
-                        case .success:
-                            continuation.resume()
-                        case .failure(let error):
-                            continuation.resume(throwing: error)
-                        }
-                    }
-                }
+                try await session.tip.verifyPIN(pin)
                 let methods = WalletConnectSession.Method.allCases.map(\.rawValue)
                 let sessionNamespaces = try AutoNamespaces.build(
                     sessionProposal: proposal,
@@ -136,7 +129,7 @@ final class ConnectWalletViewController: WalletIdentifyingAuthenticationPreviewV
                     proposalId: proposal.id,
                     namespaces: sessionNamespaces
                 )
-                Logger.web3.info(category: "Connect", message: "Connected")
+                session.client.logs.web3.info(category: "Connect", message: "Connected")
                 await MainActor.run {
                     self.canDismissInteractively = true
                     self.isProposalApproved = true
@@ -150,7 +143,7 @@ final class ConnectWalletViewController: WalletIdentifyingAuthenticationPreviewV
                                                   action: #selector(self.close(_:)))
                 }
             } catch {
-                Logger.web3.error(category: "Connect", message: "Failed to approve: \(error)")
+                session.client.logs.web3.error(category: "Connect", message: "Failed to approve: \(error)")
                 await MainActor.run {
                     self.canDismissInteractively = true
                     self.tableHeaderView.setIcon(progress: .failure)
@@ -171,7 +164,7 @@ final class ConnectWalletViewController: WalletIdentifyingAuthenticationPreviewV
         guard !isProposalApproved else {
             return
         }
-        Logger.web3.info(category: "Connect", message: "Rejected by dismissing")
+        session.client.logs.web3.info(category: "Connect", message: "Rejected by dismissing")
         reject()
     }
     

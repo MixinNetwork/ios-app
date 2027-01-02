@@ -1,5 +1,5 @@
 import WebKit
-import MixinServices
+import MixinClient
 
 final class WebViewMessageHandler: NSObject, WKScriptMessageHandler {
     
@@ -40,13 +40,20 @@ final class WebViewMessageHandler: NSObject, WKScriptMessageHandler {
     
     weak var delegate: Delegate?
     
-    init(delegate: Delegate) {
+    private let session: SignedInSession?
+    
+    convenience init(delegate: Delegate) {
+        self.init(delegate: delegate, session: nil)
+    }
+    
+    init(delegate: Delegate, session: SignedInSession?) {
+        self.session = session
         self.delegate = delegate
         super.init()
     }
     
     deinit {
-        Logger.general.debug(category: "WebViewMessageHandler", message: "Deinited")
+        MixinLogger.debug(category: "WebViewMessageHandler", message: "Deinited")
     }
     
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -130,47 +137,40 @@ final class WebViewMessageHandler: NSObject, WKScriptMessageHandler {
             }
             let failureCallback = "\(callback)([]);"
             guard
+                let session,
                 let url = delegate.webViewMessageHanderGetCurrentURL(self),
                 delegate.webViewMessageHander(self, allowsSignBotWith: appID)
             else {
                 delegate.webViewMessageHander(self, didReceiveMessage: .signBotSignature(callback: failureCallback))
                 return
             }
-            DispatchQueue.global().async { [weak delegate] in
+            Task { @MainActor [weak delegate] in
                 do {
-                    let app: App?
-                    if let localApp = AppDAO.shared.getApp(appId: appID),
-                       localApp.resourcePatterns(accepts: url)
-                    {
-                        app = localApp
-                    } else {
-                        switch UserAPI.showUser(userId: appID) {
-                        case .success(let response):
-                            UserDAO.shared.updateUsers(users: [response])
-                            app = response.app
-                        case .failure:
-                            app = nil
-                        }
-                    }
-                    guard let app else {
+                    guard let app = try await session.client.webApp(id: appID, matching: url) else {
                         throw AppSigningError.noSuchApp
                     }
                     guard app.resourcePatterns(accepts: url) else {
                         throw AppSigningError.unauthorizedResource
                     }
-                    let signature = try RouteAPI.sign(
+                    guard delegate?.webViewMessageHanderGetCurrentURL(self) == url,
+                          delegate?.webViewMessageHander(self, allowsSignBotWith: appID) == true
+                    else {
+                        return
+                    }
+                    let signature = try await session.botSigner.sign(
                         appID: appID,
                         reloadPublicKey: reloadPublicKey,
                         method: method,
                         path: path,
-                        body: body.data(using: .utf8)
+                        body: body.data(using: .utf8),
                     )
-                    DispatchQueue.main.async {
-                        let result = "\(callback)('\(signature.timestamp)', '\(signature.signature)');"
-                        delegate?.webViewMessageHander(self, didReceiveMessage: .signBotSignature(callback: result))
+                    guard delegate?.webViewMessageHanderGetCurrentURL(self) == url else {
+                        return
                     }
+                    let result = "\(callback)('\(signature.timestamp)', '\(signature.signature)');"
+                    delegate?.webViewMessageHander(self, didReceiveMessage: .signBotSignature(callback: result))
                 } catch {
-                    DispatchQueue.main.async {
+                    if delegate?.webViewMessageHanderGetCurrentURL(self) == url {
                         delegate?.webViewMessageHander(self, didReceiveMessage: .signBotSignature(callback: failureCallback))
                     }
                 }

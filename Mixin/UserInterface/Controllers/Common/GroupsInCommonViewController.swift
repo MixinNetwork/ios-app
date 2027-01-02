@@ -1,18 +1,23 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class GroupsInCommonViewController: UIViewController {
     
     private let tableView = UITableView(frame: .zero, style: .plain)
     
     private var groupsInCommon = [GroupInCommon]()
-    private var userId: String!
+    private let session: SignedInSession
+    private let userID: String
     
-    class func instance(userId: String) -> UIViewController {
-        let vc = GroupsInCommonViewController()
-        vc.userId = userId
-        vc.title = R.string.localizable.groups_in_common()
-        return vc
+    init(session: SignedInSession, userID: String) {
+        self.session = session
+        self.userID = userID
+        super.init(nibName: nil, bundle: nil)
+        title = R.string.localizable.groups_in_common()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -25,17 +30,25 @@ final class GroupsInCommonViewController: UIViewController {
         tableView.backgroundColor = .clear
         tableView.separatorStyle = .none
         tableView.register(R.nib.groupInCommonCell)
-        DispatchQueue.global().async {
-            let groupsInCommon = ConversationDAO.shared.groupsInCommon(userId: self.userId)
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else {
+        Task { [weak self, client = session.client, userID] in
+            do {
+                let groups = try await client.conversations.fetchGroupsInCommon(
+                    GroupInCommon.self,
+                    accountID: client.userID,
+                    userID: userID,
+                )
+                guard let self else {
                     return
                 }
-                self.groupsInCommon = groupsInCommon
-                self.tableView.reloadData()
-                self.tableView.checkEmpty(dataCount: groupsInCommon.count,
-                                          text: R.string.localizable.no_results(),
-                                          photo: R.image.emptyIndicator.ic_search_result()!)
+                groupsInCommon = groups
+                tableView.reloadData()
+                tableView.checkEmpty(
+                    dataCount: groups.count,
+                    text: R.string.localizable.no_results(),
+                    photo: R.image.emptyIndicator.ic_search_result()!,
+                )
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }
@@ -60,17 +73,13 @@ extension GroupsInCommonViewController: UITableViewDataSource, UITableViewDelega
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        DispatchQueue.global().async { [weak self] in
-            guard
-                let conversationId = self?.groupsInCommon[indexPath.row].conversationId,
-                let conversation = ConversationDAO.shared.getConversation(conversationId: conversationId)
-            else {
+        let id = groupsInCommon[indexPath.row].conversationId
+        Task { [weak self, session] in
+            guard let conversation = try? await session.client.conversations.fetchItem(id: id) else {
                 return
             }
-            DispatchQueue.main.async {
-                let vc = ConversationViewController.instance(conversation: conversation)
-                self?.navigationController?.pushViewController(vc, animated: true)
-            }
+            let vc = ConversationViewController.instance(session: session, conversation: conversation)
+            self?.navigationController?.pushViewController(vc, animated: true)
         }
     }
     

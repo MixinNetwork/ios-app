@@ -1,8 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class Window: UIWindow {
     
+    private weak var client: MixinClient?
     private var dismissMenuResponder: UIButton?
     
     private var notificationCenter: NotificationCenter {
@@ -12,19 +13,19 @@ class Window: UIWindow {
     override init(frame: CGRect) {
         super.init(frame: frame)
         observeUserInterfaceStyleChangeNotification()
-        updateUserInterfaceStyle()
+        refreshUserInterfaceStyle()
     }
     
     override init(windowScene: UIWindowScene) {
         super.init(windowScene: windowScene)
         observeUserInterfaceStyleChangeNotification()
-        updateUserInterfaceStyle()
+        refreshUserInterfaceStyle()
     }
     
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         observeUserInterfaceStyleChangeNotification()
-        updateUserInterfaceStyle()
+        refreshUserInterfaceStyle()
     }
     
     deinit {
@@ -60,19 +61,22 @@ class Window: UIWindow {
                                           object: nil)
     }
     
-    @objc private func updateUserInterfaceStyle() {
-        overrideUserInterfaceStyle = AppGroupUserDefaults.User.userInterfaceStyle
+    func updateUserInterfaceStyle(client: MixinClient?) {
+        self.client = client
+        refreshUserInterfaceStyle()
+    }
+    
+    @objc private func refreshUserInterfaceStyle() {
+        overrideUserInterfaceStyle = client?.userDefaults.user.userInterfaceStyle ?? .unspecified
     }
     
     private func observeUserInterfaceStyleChangeNotification() {
         let notifications = [
             AppGroupUserDefaults.User.didChangeUserInterfaceStyleNotification,
-            LoginManager.accountDidChangeNotification,
-            LoginManager.didLogoutNotification
         ]
         for notification in notifications {
             notificationCenter.addObserver(self,
-                                           selector: #selector(updateUserInterfaceStyle),
+                                           selector: #selector(refreshUserInterfaceStyle),
                                            name: notification,
                                            object: nil)
         }

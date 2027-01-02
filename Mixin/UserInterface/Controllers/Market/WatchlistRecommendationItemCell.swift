@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class WatchlistRecommendationItemCell: UICollectionViewCell {
     
@@ -29,11 +29,11 @@ final class WatchlistRecommendationItemCell: UICollectionViewCell {
         )
     }
     
-    func loadCrypto(market: Market) {
+    func loadCrypto(market: Market, currency: FiatCurrency) {
         iconView.setIcon(market: market)
         symbolLabel.text = market.symbol
         leverageLabel.isHidden = true
-        infoLabel.text = market.localizedMarketCap
+        infoLabel.text = market.localizedMarketCap(currency: currency)
         infoLabel.textColor = R.color.text_tertiary()
     }
     

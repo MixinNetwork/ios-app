@@ -2,58 +2,65 @@ import Foundation
 import Combine
 import OrderedCollections
 import WalletConnectSign
-import MixinServices
+import MixinClient
+import MixinFoundation
 
-fileprivate var logger: MixinServices.Logger {
-    .web3
-}
-
+@MainActor
 final class WalletConnectService {
     
-    static let shared = WalletConnectService()
+    private static let walletDescription = "An open source cryptocurrency wallet with Signal messaging. Fully non-custodial and recoverable with phone number and TIP."
+    
+    private static var isSDKConfigured = false
     
     @Published
     private(set) var sessions: [WalletConnectSession] = []
     
-    private let walletDescription = "An open source cryptocurrency wallet with Signal messaging. Fully non-custodial and recoverable with phone number and TIP."
+    private let logger: MixinLogger
     
+    private weak var signedInSession: SignedInSession?
     private weak var connectionHud: Hud?
     
     private var subscribes = Set<AnyCancellable>()
     
-    private init() {
-        Networking.configure(
-            groupIdentifier: appGroupIdentifier,
-            projectId: MixinKeys.walletConnect,
-            socketFactory: StarscreamFactory()
-        )
-        let metadata = AppMetadata(
-            name: .mixin,
-            description: walletDescription,
-            url: URL.mixinMessenger.absoluteString,
-            icons: [],
-            redirect: try! .init(native: "mixin://", universal: nil)
-        )
-        Pair.configure(metadata: metadata)
-        Sign.configure(crypto: Web3CryptoProvider())
+    init(logger: MixinLogger) {
+        self.logger = logger
+    }
+    
+    func start(session: SignedInSession) {
+        Self.configureSDKIfNeeded()
+        signedInSession = session
+        subscribes.removeAll()
         Sign.instance.sessionsPublisher
             .receive(on: DispatchQueue.main)
             .sink { [weak self] sessions in
-                self?.reloadSessions(sessions: sessions)
+                MainActor.assumeIsolated {
+                    self?.reloadSessions(sessions: sessions)
+                }
             }
             .store(in: &subscribes)
         Sign.instance.sessionProposalPublisher
             .sink { [weak self] (proposal, context) in
-                DispatchQueue.main.async {
+                Task { @MainActor in
                     self?.show(proposal: proposal)
                 }
             }
             .store(in: &subscribes)
         Sign.instance.sessionRequestPublisher
             .sink { [weak self] (request, context) in
-                self?.handle(request: request)
+                Task { @MainActor in
+                    self?.handle(request: request)
+                }
             }
             .store(in: &subscribes)
+        reloadSessions()
+    }
+    
+    func invalidate() {
+        subscribes.removeAll()
+        connectionHud?.hide()
+        connectionHud = nil
+        sessions = []
+        signedInSession = nil
     }
     
     func reloadSessions() {
@@ -62,9 +69,15 @@ final class WalletConnectService {
     }
     
     func updateSessions(with wallet: Web3Wallet) {
+        guard let signedInSession else {
+            return
+        }
+        let logger = logger
         Task.detached { [sessions] in
+            guard let addresses = try? await signedInSession.web3Store.addresses.addresses(walletID: wallet.walletID) else {
+                return
+            }
             for session in sessions {
-                let addresses = Web3AddressDAO.shared.addresses(walletID: wallet.walletID)
                 let namespaces = try await session.updatedNamespaces(addresses: addresses)
                 do {
                     try await Sign.instance.update(topic: session.topic, namespaces: namespaces)
@@ -80,10 +93,11 @@ final class WalletConnectService {
         assert(Thread.isMainThread)
         let hud = loadHud()
         hud.show(style: .busy, text: "")
+        let logger = logger
         Task {
             do {
                 try await Pair.instance.pair(uri: uri)
-                logger.info(category: "Serivce", message: "Finished pairing to: \(uri.topic)")
+                logger.info(category: "Service", message: "Finished pairing to: \(uri.topic)")
                 try await Task.sleep(nanoseconds: 5 * NSEC_PER_SEC)
                 await MainActor.run {
                     guard let hud = self.connectionHud else {
@@ -105,16 +119,43 @@ final class WalletConnectService {
     }
     
     func disconnectAllSessions() {
-        Task { [sessions] in
-            for session in sessions {
-                try? await session.disconnect()
+        let activeSessions = Sign.instance.getSessions()
+        Task {
+            for session in activeSessions {
+                try? await Sign.instance.disconnect(topic: session.topic)
             }
         }
     }
     
+    private static func configureSDKIfNeeded() {
+        guard !isSDKConfigured else {
+            return
+        }
+        isSDKConfigured = true
+        Networking.configure(
+            groupIdentifier: MixinClientConfiguration.appGroupIdentifier,
+            projectId: MixinKeys.walletConnect,
+            socketFactory: StarscreamFactory()
+        )
+        let metadata = AppMetadata(
+            name: .mixin,
+            description: walletDescription,
+            url: URL.mixinMessenger.absoluteString,
+            icons: [],
+            redirect: try! .init(native: "mixin://", universal: nil)
+        )
+        Pair.configure(metadata: metadata)
+        Sign.configure(crypto: Web3CryptoProvider())
+    }
+    
     private func reloadSessions(sessions: [WalletConnectSign.Session]) {
+        guard let signedInSession else {
+            self.sessions = []
+            return
+        }
         self.sessions = sessions.map(WalletConnectSession.init(session:))
         let topics = self.sessions.map(\.topic)
+        let logger = logger
         Task {
             do {
                 try await Relay.instance.batchSubscribe(topics: topics)
@@ -143,17 +184,23 @@ extension WalletConnectService {
     private func show(proposal: WalletConnectSign.Session.Proposal) {
         connectionHud?.hide()
         connectionHud = nil
-        DispatchQueue.global().async {
-            guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
-                Task {
-                    try await Sign.instance.rejectSession(
-                        proposalId: proposal.id,
-                        reason: .unsupportedAccounts
-                    )
-                }
+        Task { @MainActor in
+            guard let session = self.signedInSession else {
+                try? await Sign.instance.rejectSession(
+                    proposalId: proposal.id,
+                    reason: .unsupportedAccounts
+                )
                 return
             }
-            let walletAddresses = Web3AddressDAO.shared.addresses(walletID: wallet.walletID)
+            let selectedWalletID = session.client.userDefaults.wallet[.dappConnectionWalletID]
+            guard let wallet = try? await session.web3Store.wallets.selectedWallet(walletID: selectedWalletID) else {
+                try? await Sign.instance.rejectSession(
+                    proposalId: proposal.id,
+                    reason: .unsupportedAccounts
+                )
+                return
+            }
+            let walletAddresses = (try? await session.web3Store.addresses.addresses(walletID: wallet.walletID)) ?? []
             let addresses: [Web3Chain: Web3Address] = walletAddresses
                 .reduce(into: [:]) { result, address in
                     guard let chain = Web3Chain.chain(chainID: address.chainID) else {
@@ -175,7 +222,7 @@ extension WalletConnectService {
                     }
                 }
             guard !addresses.isEmpty else {
-                logger.warn(category: "Service", message: "Requires to support \(proposal.requiredNamespaces.values.compactMap(\.chains).flatMap { $0 })")
+                logger.warning(category: "Service", message: "Requires to support \(proposal.requiredNamespaces.values.compactMap(\.chains).flatMap { $0 })")
                 let requiredChains = proposal.requiredNamespaces.values
                     .flatMap { namespace in
                         namespace.chains ?? []
@@ -187,65 +234,56 @@ extension WalletConnectService {
                 } else {
                     requiredNamespaces = requiredChains.joined(separator: ", ")
                 }
-                DispatchQueue.main.async {
-                    let title = "Chain not supported"
-                    let message = "\(proposal.proposer.name) requires to support \(requiredNamespaces)"
-                    Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
-                }
-                Task {
-                    try await Sign.instance.rejectSession(
-                        proposalId: proposal.id,
-                        reason: .unsupportedChains
-                    )
-                }
+                let title = "Chain not supported"
+                let message = "\(proposal.proposer.name) requires to support \(requiredNamespaces)"
+                Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
+                try? await Sign.instance.rejectSession(
+                    proposalId: proposal.id,
+                    reason: .unsupportedChains
+                )
                 return
             }
             
             let events: Set<String> = ["connect", "disconnect", "chainChanged", "accountsChanged", "message"]
             let proposalEvents = proposal.requiredNamespaces.values.map(\.events).flatMap({ $0 })
             guard events.isSuperset(of: proposalEvents) else {
-                logger.warn(category: "Service", message: "Requires to support \(proposalEvents)")
+                logger.warning(category: "Service", message: "Requires to support \(proposalEvents)")
                 let events = proposalEvents.joined(separator: ", ")
-                DispatchQueue.main.async {
-                    let title = "Chain not supported"
-                    let message = "\(proposal.proposer.name) requires to support \(events)"
-                    Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
-                }
-                Task {
-                    try await Sign.instance.rejectSession(
-                        proposalId: proposal.id,
-                        reason: .unsupportedEvents
-                    )
-                }
+                let title = "Chain not supported"
+                let message = "\(proposal.proposer.name) requires to support \(events)"
+                Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
+                try? await Sign.instance.rejectSession(
+                    proposalId: proposal.id,
+                    reason: .unsupportedEvents
+                )
                 return
             }
-            DispatchQueue.main.async {
-                let connectWallet = ConnectWalletViewController(
-                    wallet: wallet,
-                    addresses: addresses,
-                    proposal: proposal,
-                    events: Array(events)
-                )
-                Web3PopupCoordinator.enqueue(popup: .request(connectWallet))
-            }
+            let connectWallet = ConnectWalletViewController(
+                session: session,
+                wallet: wallet,
+                addresses: addresses,
+                proposal: proposal,
+                events: Array(events)
+            )
+            Web3PopupCoordinator.enqueue(popup: .request(connectWallet))
         }
     }
     
     private func handle(request: WalletConnectSign.Request) {
-        DispatchQueue.main.async {
-            let topic = request.topic
-            if let session = self.sessions.first(where: { $0.topic == topic }) {
-                session.handle(request: request)
-            } else {
-                logger.warn(category: "Service", message: "Missing session for topic: \(topic)")
-                Task {
-                    let error = JSONRPCError(code: -1, message: "Missing session")
-                    try await Sign.instance.respond(topic: topic, requestId: request.id, response: .error(error))
-                }
-                let title = R.string.localizable.request_rejected()
-                let message = R.string.localizable.session_not_found()
-                Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
+        let topic = request.topic
+        if let session = self.sessions.first(where: { $0.topic == topic }),
+           let signedInSession = self.signedInSession
+        {
+            session.handle(request: request, in: signedInSession)
+        } else {
+            self.logger.warning(category: "Service", message: "Missing session for topic: \(topic)")
+            Task {
+                let error = JSONRPCError(code: -1, message: "Missing session")
+                try await Sign.instance.respond(topic: topic, requestId: request.id, response: .error(error))
             }
+            let title = R.string.localizable.request_rejected()
+            let message = R.string.localizable.session_not_found()
+            Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
         }
     }
     

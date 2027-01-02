@@ -1,4 +1,5 @@
 import UIKit
+import MixinFoundation
 
 final class ExportImportedMnemonicsViewController: TitledMnemonicsViewController {
     

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol SnapshotCellDelegate: AnyObject {
     func walletSnapshotCellDidSelectIcon(_ cell: SnapshotCell)
@@ -41,7 +41,8 @@ final class SnapshotCell: ModernSelectedBackgroundCell {
         delegate?.walletSnapshotCellDidSelectIcon(self)
     }
     
-    func render(snapshot: SafeSnapshotItem) {
+    func render(snapshot item: SafeSnapshotItem) {
+        let snapshot = item.snapshot
         // Disable alpha animation for `progressLayer`
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -53,7 +54,7 @@ final class SnapshotCell: ModernSelectedBackgroundCell {
         case .pending:
             iconImageView.imageView.contentMode = .center
             iconImageView.image = R.image.wallet.snapshot_deposit()
-            if var finished = snapshot.confirmations, let total = snapshot.tokenConfirmations {
+            if var finished = snapshot.confirmations, let total = item.tokenConfirmations {
                 finished = min(total, finished)
                 progress = CGFloat(finished) / CGFloat(total)
                 let progressLayer: CAGradientLayer
@@ -89,10 +90,10 @@ final class SnapshotCell: ModernSelectedBackgroundCell {
                 iconImageView.imageView.contentMode = .center
                 iconImageView.image = R.image.wallet.snapshot_withdrawal()
                 setTitle(withdrawal.compactReceiver)
-            } else if let userID = snapshot.opponentUserID, let name = snapshot.opponentFullname, let url = snapshot.opponentAvatarURL {
+            } else if let userID = item.opponentUserID, let name = item.opponentFullname, let url = item.opponentAvatarURL {
                 iconImageView.imageView.contentMode = .scaleAspectFill
                 iconImageView.setImage(with: url, userId: userID, name: name)
-                setTitle(snapshot.opponentFullname)
+                setTitle(item.opponentFullname)
             } else {
                 iconImageView.imageView.contentMode = .center
                 iconImageView.image = R.image.wallet.snapshot_anonymous()
@@ -117,11 +118,11 @@ final class SnapshotCell: ModernSelectedBackgroundCell {
                 }
                 self.inscriptionIconView = inscriptionIconView
             }
-            inscriptionIconView.content = snapshot.inscriptionContent
+            inscriptionIconView.content = item.inscriptionContent
         } else {
             amountLabel.text = CurrencyFormatter.localizedString(from: snapshot.decimalAmount, format: .precision, sign: .always)
             symbolLabel.isHidden = false
-            symbolLabel.text = snapshot.tokenSymbol
+            symbolLabel.text = item.tokenSymbol
             inscriptionIconView?.isHidden = true
         }
     }

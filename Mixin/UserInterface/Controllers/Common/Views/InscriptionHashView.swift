@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinFoundation
 
 final class InscriptionHashView: UIView {
     
@@ -17,7 +17,7 @@ final class InscriptionHashView: UIView {
             guard
                 let hash = content,
                 let hashData = Data(hexEncodedString: hash.prefix(64)),
-                let suffix = SHA3_256.hash(data: hashData)?.prefix(4)
+                let suffix = try? SHA3.sha3_256(hashData).prefix(4)
             else {
                 layer.opacity = 0
                 return

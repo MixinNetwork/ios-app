@@ -1,5 +1,5 @@
+import MixinClient
 import UIKit
-import MixinServices
 
 class SharedMediaDataTableViewController: SharedMediaTableViewController {
     
@@ -11,10 +11,20 @@ class SharedMediaDataTableViewController: SharedMediaTableViewController {
         }
     }
     
-    private let dataSource = SharedMediaDataSource<ItemType, SharedMediaCategorizer<ItemType>>()
+    private let messageFonts: MessageFontSet
+    private lazy var dataSource = SharedMediaDataSource<ItemType, SharedMediaCategorizer<ItemType>>(client: client)
     
     private var previewDocumentController: UIDocumentInteractionController?
     private var previewDocumentMessageId: String?
+    
+    init(client: MixinClient, messageFonts: MessageFontSet) {
+        self.messageFonts = messageFonts
+        super.init(client: client)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -29,7 +39,9 @@ class SharedMediaDataTableViewController: SharedMediaTableViewController {
         guard let mediaUrl = viewModel.message.mediaUrl else {
             return
         }
-        let url = AttachmentContainer.url(for: .files, filename: mediaUrl)
+        guard let url = dataSource.client.attachments.fileURL(for: .files, filename: mediaUrl) else {
+            return
+        }
         guard FileManager.default.fileExists(atPath: url.path) else {
             return
         }
@@ -45,19 +57,33 @@ class SharedMediaDataTableViewController: SharedMediaTableViewController {
 
 extension SharedMediaDataTableViewController: SharedMediaDataSourceDelegate {
     
-    func sharedMediaDataSource(_ dataSource: AnyObject, itemsForConversationId conversationId: String, location: ItemType?, count: Int) -> [ItemType] {
-        let messages = MessageDAO.shared.getMessages(conversationId: conversationId,
-                                                     categoryIn: [.SIGNAL_DATA, .PLAIN_DATA, .ENCRYPTED_DATA],
-                                                     earlierThan: location?.message,
-                                                     count: count)
-        return messages.map { DataMessageViewModel(message: $0) }
+    func sharedMediaDataSource(_ dataSource: AnyObject, itemsForConversationId conversationId: String, location: ItemType?, count: Int) async -> [ItemType] {
+        let client = self.dataSource.client
+        let anchorID = location?.messageId
+        let messages = (try? await client.messages.fetchItems(
+            conversationID: conversationId,
+            anchorID: anchorID,
+            older: true,
+            limit: count,
+            categories: ["SIGNAL_DATA", "PLAIN_DATA", "ENCRYPTED_DATA"],
+        ))?.reversed() ?? []
+        return messages.map { message in
+            let model = DataMessageViewModel(message: message, fonts: messageFonts.current)
+            model.client = client
+            model.updateOperationButtonStyle()
+            return model
+        }
     }
     
-    func sharedMediaDataSource(_ dataSource: AnyObject, itemForMessageId messageId: String) -> ItemType? {
-        guard let msg = MessageDAO.shared.getFullMessage(messageId: messageId) else {
+    func sharedMediaDataSource(_ dataSource: AnyObject, itemForMessageId messageId: String) async -> ItemType? {
+        let client = self.dataSource.client
+        guard let msg = try? await client.messages.fetchItem(id: messageId) else {
             return nil
         }
-        return DataMessageViewModel(message: msg)
+        let model = DataMessageViewModel(message: msg, fonts: messageFonts.current)
+        model.client = client
+        model.updateOperationButtonStyle()
+        return model
     }
     
     func sharedMediaDataSourceDidReload(_ dataSource: AnyObject) {
@@ -101,7 +127,6 @@ extension SharedMediaDataTableViewController: UITableViewDataSource {
         let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.shared_media_data, for: indexPath)!
         if let item = dataSource.item(at: indexPath) {
             cell.render(viewModel: item)
-            cell.attachmentLoadingDelegate = self
         }
         return cell
     }
@@ -112,18 +137,11 @@ extension SharedMediaDataTableViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         dataSource.loadMoreEarlierItemsIfNeeded(location: indexPath)
-        guard let viewModel = dataSource.item(at: indexPath), viewModel.automaticallyLoadsAttachment else {
-            return
-        }
-        viewModel.beginAttachmentLoading(isTriggeredByUser: false)
-        (cell as? AttachmentLoadingMessageCell)?.updateOperationButtonStyle()
+        (cell as? AttachmentLoadingMessageCell)?.observeAttachment()
     }
     
     func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        guard let viewModel = dataSource.item(at: indexPath) else {
-            return
-        }
-        viewModel.cancelAttachmentLoading(isTriggeredByUser: false)
+        (cell as? AttachmentLoadingMessageCell)?.transferObservation = nil
     }
     
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
@@ -140,25 +158,6 @@ extension SharedMediaDataTableViewController: UITableViewDelegate {
             }
             preview(viewModel: viewModel)
         }
-    }
-    
-}
-
-extension SharedMediaDataTableViewController: AttachmentLoadingMessageCellDelegate {
-    
-    func attachmentLoadingCellDidSelectNetworkOperation(_ cell: UITableViewCell & AttachmentLoadingMessageCell) {
-        guard let indexPath = tableView.indexPath(for: cell), let viewModel = dataSource.item(at: indexPath) else {
-            return
-        }
-        switch viewModel.operationButtonStyle {
-        case .download, .upload:
-            viewModel.beginAttachmentLoading(isTriggeredByUser: true)
-        case .busy:
-            viewModel.cancelAttachmentLoading(isTriggeredByUser: true)
-        case .expired, .finished:
-            break
-        }
-        cell.updateOperationButtonStyle()
     }
     
 }

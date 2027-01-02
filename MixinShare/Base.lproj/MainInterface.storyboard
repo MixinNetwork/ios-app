@@ -79,14 +79,14 @@
                                             <rect key="frame" x="0.0" y="0.0" width="414" height="70"/>
                                             <autoresizingMask key="autoresizingMask"/>
                                             <subviews>
-                                                <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="mh5-CP-2IM" customClass="AvatarImageView" customModule="MixinShare" customModuleProvider="target">
+                                                <imageView clipsSubviews="YES" contentMode="scaleAspectFill" translatesAutoresizingMaskIntoConstraints="NO" id="mh5-CP-2IM">
                                                     <rect key="frame" x="20" y="10" width="50" height="50"/>
                                                     <color key="backgroundColor" white="0.0" alpha="0.0" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
                                                     <constraints>
                                                         <constraint firstAttribute="width" constant="50" id="0Eq-JV-Sj2"/>
                                                         <constraint firstAttribute="height" constant="50" id="ENM-wv-uQi"/>
                                                     </constraints>
-                                                </view>
+                                                </imageView>
                                                 <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalCompressionResistancePriority="250" text="Mixin English" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontForContentSizeCategory="YES" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="jhc-vu-BVe">
                                                     <rect key="frame" x="86" y="25.5" width="94.5" height="19.5"/>
                                                     <fontDescription key="fontDescription" style="UICTFontTextStyleCallout"/>
@@ -122,21 +122,24 @@
                                     <rect key="frame" x="0.0" y="0.0" width="414" height="896"/>
                                     <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                                     <subviews>
-                                        <activityIndicatorView opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" hidesWhenStopped="YES" animating="YES" style="large" translatesAutoresizingMaskIntoConstraints="NO" id="a62-GQ-p1U">
-                                            <rect key="frame" x="188.5" y="409.5" width="37" height="37"/>
-                                        </activityIndicatorView>
-                                        <label hidden="YES" opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="0%" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="3SI-9v-cVl">
-                                            <rect key="frame" x="195.5" y="454.5" width="23" height="18"/>
-                                            <fontDescription key="fontDescription" style="UICTFontTextStyleSubhead"/>
-                                            <color key="textColor" name="text"/>
-                                            <nil key="highlightedColor"/>
-                                        </label>
+                                        <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" alignment="center" spacing="20" translatesAutoresizingMaskIntoConstraints="NO" id="dPI-Pa-52W">
+                                            <rect key="frame" x="176" y="409.5" width="62.5" height="77.5"/>
+                                            <subviews>
+                                                <activityIndicatorView opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" hidesWhenStopped="YES" animating="YES" style="large" translatesAutoresizingMaskIntoConstraints="NO" id="a62-GQ-p1U">
+                                                    <rect key="frame" x="12.5" y="0.0" width="37" height="37"/>
+                                                </activityIndicatorView>
+                                                <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Sending" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontForContentSizeCategory="YES" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="zgt-Eo-rKa">
+                                                    <rect key="frame" x="0.0" y="57" width="62.5" height="20.5"/>
+                                                    <fontDescription key="fontDescription" style="UICTFontTextStyleBody"/>
+                                                    <color key="textColor" name="text"/>
+                                                    <nil key="highlightedColor"/>
+                                                </label>
+                                            </subviews>
+                                        </stackView>
                                     </subviews>
                                     <constraints>
-                                        <constraint firstItem="3SI-9v-cVl" firstAttribute="top" secondItem="a62-GQ-p1U" secondAttribute="bottom" constant="8" id="2iM-cW-Pjj"/>
-                                        <constraint firstItem="3SI-9v-cVl" firstAttribute="centerX" secondItem="KBY-dG-OwJ" secondAttribute="centerX" id="7bh-bi-7nR"/>
-                                        <constraint firstItem="a62-GQ-p1U" firstAttribute="centerX" secondItem="KBY-dG-OwJ" secondAttribute="centerX" id="OvG-of-l5c"/>
-                                        <constraint firstItem="a62-GQ-p1U" firstAttribute="centerY" secondItem="KBY-dG-OwJ" secondAttribute="centerY" constant="-20" id="SBo-Qg-o45"/>
+                                        <constraint firstItem="dPI-Pa-52W" firstAttribute="centerX" secondItem="KBY-dG-OwJ" secondAttribute="centerX" id="BAv-cJ-DY6"/>
+                                        <constraint firstItem="dPI-Pa-52W" firstAttribute="centerY" secondItem="KBY-dG-OwJ" secondAttribute="centerY" id="lUr-uy-SKj"/>
                                     </constraints>
                                 </view>
                                 <blurEffect style="regular"/>
@@ -161,9 +164,9 @@
                     <connections>
                         <outlet property="cancelButton" destination="rIb-eD-fqO" id="cgY-P3-xsv"/>
                         <outlet property="loadingView" destination="HA7-xa-bEL" id="cki-xu-Fav"/>
-                        <outlet property="progressLabel" destination="3SI-9v-cVl" id="jQ8-RY-CaF"/>
                         <outlet property="searchTextField" destination="BaI-l9-VZZ" id="ZBD-VD-WCN"/>
                         <outlet property="searchView" destination="Rq4-GG-Kfb" id="rhp-ts-SBr"/>
+                        <outlet property="sendingLabel" destination="zgt-Eo-rKa" id="Rcr-bs-AjF"/>
                         <outlet property="tableView" destination="ZfZ-Lr-drD" id="koT-pc-8kq"/>
                     </connections>
                 </viewController>

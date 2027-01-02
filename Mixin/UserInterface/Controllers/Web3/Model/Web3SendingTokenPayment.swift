@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 class Web3SendingTokenPayment {
     
@@ -79,13 +79,15 @@ final class Web3SendingTokenToAddressPayment: Web3SendingTokenPayment {
         )
     }
     
-    func markAddressUsed() {
-        AddressDAO.shared.markAddressUsed(
-            chainID: chain.chainID,
-            destination: toAddress,
-            tag: "",
-            usedAt: Date(),
-        )
+    func markAddressUsed(client: MixinClient) async {
+        try? await client.userStore { store in
+            try await store.markAddressUsed(
+                chainID: chain.chainID,
+                destination: toAddress,
+                tag: "",
+                usedAt: Date(),
+            )
+        }
     }
     
 }

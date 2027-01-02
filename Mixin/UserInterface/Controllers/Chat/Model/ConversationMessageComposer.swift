@@ -1,90 +1,125 @@
-import Foundation
+import MixinClient
+import UIKit
+import MixinStorage
 import AVFoundation
-import MixinServices
+import MixinFoundation
+import MessagingEngine
 
 final class ConversationMessageComposer {
     
+    let client: MixinClient
     let queue: DispatchQueue
     let conversationId: String
     let isGroup: Bool
-    let ownerUser: UserItem?
+    var ownerUser: UserItem?
     var expireIn: Int64
     
     private(set) var opponentApp: App?
     
-    init(queue: DispatchQueue, conversationId: String, isGroup: Bool, ownerUser: UserItem?, expireIn: Int64) {
-        self.queue = queue
-        self.conversationId = conversationId
-        self.isGroup = isGroup
-        self.ownerUser = ownerUser
-        self.expireIn = expireIn
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(updateExpireIn(_:)),
-                                               name: MixinServices.conversationDidChangeNotification,
-                                               object: nil)
-    }
+    private var lastSend: Task<Void, Never>?
     
-    convenience init(dataSource: ConversationDataSource, ownerUser: UserItem?) {
-        self.init(queue: dataSource.queue,
-                  conversationId: dataSource.conversationId,
-                  isGroup: dataSource.category == .group,
-                  ownerUser: ownerUser,
-                  expireIn: dataSource.conversation.expireIn)
+    init(dataSource: ConversationDataSource, ownerUser: UserItem?) {
+        client = dataSource.client
+        queue = dataSource.queue
+        conversationId = dataSource.conversationId
+        isGroup = dataSource.category == .group
+        self.ownerUser = ownerUser
+        expireIn = dataSource.conversation.expireIn
     }
     
     func loadOpponentApp(userId: String, completion: ((App?) -> Void)?) {
-        queue.async { [weak self] in
-            let app = AppDAO.shared.getApp(ofUserId: userId)
-            DispatchQueue.main.async {
-                if let app = app {
-                    self?.opponentApp = app
+        Task { @MainActor [weak self, client] in
+            let app = try? await client.apps.fetch(userID: userId)
+            self?.opponentApp = app
+            completion?(app)
+        }
+    }
+    
+    // Messages are always sent from the main thread. Acquire before dispatching to the queue.
+    private func acquireKeepAlive() -> ProcessKeepAliveToken {
+        MainActor.assumeIsolated {
+            client.acquireMessageCompositionKeepAlive()
+        }
+    }
+    
+    // Called on the serial preparation queue. Keep enqueue order even when
+    // preparing an attachment or fetching a bot's capabilities suspends.
+    // `keepAlive` is acquired when the user sends, otherwise the message is lost if the app
+    // enters background before it's enqueued. An early return releases it by deallocation.
+    private func submit(
+        _ message: Message,
+        owner: UserItem?,
+        silent: Bool,
+        expireIn: Int64,
+        keepAlive: ProcessKeepAliveToken,
+    ) {
+        lastSend = Task { [lastSend, client, isGroup] in
+            defer {
+                keepAlive.release()
+            }
+            await lastSend?.value
+            do {
+                try await client.enqueueMessage(
+                    message,
+                    children: nil,
+                    owner: owner,
+                    isGroup: isGroup,
+                    silent: silent,
+                    expireIn: expireIn,
+                )
+            } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    return
                 }
-                completion?(app)
+                client.logs.general.error(category: "Send", message: "\(error)")
+                await MainActor.run {
+                    showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
+                }
             }
         }
     }
     
-    func sendMessage(type: MessageCategory, messageId: String? = nil, quote: MessageItem? = nil, value: Any, silentNotification: Bool = false) {
-        let isGroupMessage = self.isGroup
+    func sendMessage(
+        type: MessageCategory,
+        quote: MessageItem?,
+        value: Any,
+        silentNotification: Bool,
+    ) {
+        let keepAlive = acquireKeepAlive()
         let ownerUser = self.ownerUser
-        let app = self.opponentApp
         let expireIn = self.expireIn
         let createdAt: Date = {
             var date = Date()
-            if let quote = quote {
-                let quoteDate = quote.createdAt.toUTCDate()
-                if quoteDate > date {
-                    date = quoteDate.addingTimeInterval(0.001)
-                }
+            if let quote, let quoteDate = Date(rfc3339: quote.createdAt), quoteDate > date {
+                date = quoteDate.addingTimeInterval(0.001)
             }
             return date
         }()
-        var message = Message.createMessage(category: type.rawValue,
-                                            conversationId: conversationId,
-                                            createdAt: createdAt.toUTCString(),
-                                            userId: myUserId)
-        message.quoteMessageId = quote?.messageId
-        if let messageId = messageId {
-            message.messageId = messageId
-        }
-        if type == .SIGNAL_TEXT || type == .SIGNAL_POST, let text = value as? String {
+        var message = Message(
+            messageID: UUID().uuidString.lowercased(),
+            conversationID: conversationId,
+            userID: client.userID,
+            category: type.rawValue,
+            content: nil,
+            createdAt: createdAt.rfc3339String(),
+        )
+        message.quoteMessageID = quote?.messageId
+        if type == .signalText || type == .signalPost, let text = value as? String {
             message.content = text
-            queue.async {
-                SendMessageService.shared.sendMessage(message: message,
-                                                      ownerUser: ownerUser,
-                                                      opponentApp: app,
-                                                      isGroupMessage: isGroupMessage,
-                                                      silentNotification: silentNotification,
-                                                      expireIn: expireIn)
+            queue.async { [self] in
+                submit(message, owner: ownerUser, silent: silentNotification, expireIn: expireIn, keepAlive: keepAlive)
             }
-        } else if type == .SIGNAL_DATA, let url = value as? URL {
-            queue.async {
+        } else if type == .signalData, let url = value as? URL {
+            queue.async { [self] in
                 guard FileManager.default.fileSize(url.path) > 0 else {
                     showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
                     return
                 }
                 let fileExtension = url.pathExtension.lowercased()
-                let targetUrl = AttachmentContainer.url(for: .files, filename: "\(message.messageId).\(fileExtension)")
+                try? FileManager.default.createDirectory(at: client.attachments.directoryURL(for: .files), withIntermediateDirectories: true)
+                guard let targetUrl = client.attachments.fileURL(for: .files, filename: "\(message.messageID).\(fileExtension)") else {
+                    return
+                }
                 do {
                     try FileManager.default.moveItem(at: url, to: targetUrl)
                 } catch {
@@ -94,23 +129,21 @@ final class ConversationMessageComposer {
                 message.name = url.lastPathComponent
                 message.mediaSize = FileManager.default.fileSize(targetUrl.path)
                 message.mediaMimeType = FileManager.default.mimeType(ext: fileExtension)
-                message.mediaUrl = targetUrl.lastPathComponent
-                message.mediaStatus = MediaStatus.PENDING.rawValue
-                SendMessageService.shared.sendMessage(message: message,
-                                                      ownerUser: ownerUser,
-                                                      opponentApp: app,
-                                                      isGroupMessage: isGroupMessage,
-                                                      expireIn: expireIn)
+                message.mediaURL = targetUrl.lastPathComponent
+                message.mediaStatus = MediaStatus.pending.rawValue
+                submit(message, owner: ownerUser, silent: false, expireIn: expireIn, keepAlive: keepAlive)
             }
-        } else if type == .SIGNAL_VIDEO, let url = value as? URL {
-            queue.async {
+        } else if type == .signalVideo, let url = value as? URL {
+            queue.async { [self] in
                 let asset = AVAsset(url: url)
                 guard asset.duration.isValid, let videoTrack = asset.tracks(withMediaType: .video).first else {
                     showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
                     return
                 }
                 if let thumbnail = UIImage(withFirstFrameOfVideoAtURL: url) {
-                    let thumbnailURL = AttachmentContainer.videoThumbnailURL(videoFilename: url.lastPathComponent)
+                    guard let thumbnailURL = client.attachments.videoThumbnailURL(videoFilename: url.lastPathComponent) else {
+                        return
+                    }
                     thumbnail.saveToFile(path: thumbnailURL)
                     message.thumbImage = thumbnail.blurHash()
                 } else {
@@ -123,113 +156,159 @@ final class ConversationMessageComposer {
                 message.mediaHeight = Int(abs(size.height))
                 message.mediaSize = FileManager.default.fileSize(url.path)
                 message.mediaMimeType = FileManager.default.mimeType(ext: url.pathExtension)
-                message.mediaUrl = url.lastPathComponent
-                message.mediaStatus = MediaStatus.PENDING.rawValue
-                SendMessageService.shared.sendMessage(message: message,
-                                                      ownerUser: ownerUser,
-                                                      opponentApp: app,
-                                                      isGroupMessage: isGroupMessage,
-                                                      expireIn: expireIn)
+                message.mediaURL = url.lastPathComponent
+                message.mediaStatus = MediaStatus.pending.rawValue
+                submit(message, owner: ownerUser, silent: false, expireIn: expireIn, keepAlive: keepAlive)
             }
-        } else if type == .SIGNAL_AUDIO, let value = value as? (tempUrl: URL, metadata: AudioMetadata) {
-            queue.async {
+        } else if type == .signalAudio, let value = value as? (tempUrl: URL, metadata: AudioMetadata) {
+            queue.async { [self] in
                 guard FileManager.default.fileSize(value.tempUrl.path) > 0 else {
                     showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
                     return
                 }
-                let url = AttachmentContainer.url(for: .audios, filename: message.messageId + ExtensionName.ogg.withDot)
+                try? FileManager.default.createDirectory(at: client.attachments.directoryURL(for: .audios), withIntermediateDirectories: true)
+                guard let url = client.attachments.fileURL(for: .audios, filename: message.messageID + ExtensionName.ogg.withDot) else {
+                    return
+                }
                 do {
                     try FileManager.default.moveItem(at: value.tempUrl, to: url)
                     message.mediaSize = FileManager.default.fileSize(url.path)
                     message.mediaMimeType = FileManager.default.mimeType(ext: url.pathExtension)
-                    message.mediaUrl = url.lastPathComponent
-                    message.mediaStatus = MediaStatus.PENDING.rawValue
+                    message.mediaURL = url.lastPathComponent
+                    message.mediaStatus = MediaStatus.pending.rawValue
                     message.mediaWaveform = value.metadata.waveform
                     message.mediaDuration = Int64(value.metadata.duration)
-                    SendMessageService.shared.sendMessage(message: message,
-                                                          ownerUser: ownerUser,
-                                                          opponentApp: app,
-                                                          isGroupMessage: isGroupMessage,
-                                                          expireIn: expireIn)
+                    submit(message, owner: ownerUser, silent: false, expireIn: expireIn, keepAlive: keepAlive)
                 } catch {
                     showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
                 }
             }
-        } else if type == .SIGNAL_STICKER, let sticker = value as? StickerItem {
-            message.mediaStatus = MediaStatus.PENDING.rawValue
-            message.mediaUrl = sticker.assetUrl
-            message.stickerId = sticker.stickerId
-            queue.async {
-                let transferData = TransferStickerData(stickerId: sticker.stickerId)
-                message.content = try! JSONEncoder().encode(transferData).base64EncodedString()
-                SendMessageService.shared.sendMessage(message: message,
-                                                      ownerUser: ownerUser,
-                                                      opponentApp: app,
-                                                      isGroupMessage: isGroupMessage,
-                                                      expireIn: expireIn)
+        } else if type == .signalSticker, let sticker = value as? StickerItem {
+            message.mediaStatus = MediaStatus.pending.rawValue
+            message.mediaURL = sticker.assetURL
+            message.stickerID = sticker.stickerID
+            queue.async { [self] in
+                submit(message, owner: ownerUser, silent: false, expireIn: expireIn, keepAlive: keepAlive)
             }
         }
     }
     
+    func sendContacts(_ ids: [String], quoteID: String?, completion: @escaping () -> Void) {
+        let contacts = ids.map { id in
+            (id: id, keepAlive: acquireKeepAlive())
+        }
+        queue.async { [self, ownerUser, expireIn] in
+            for (index, (id, keepAlive)) in contacts.enumerated() {
+                var message = Message(
+                    messageID: UUID().uuidString.lowercased(),
+                    conversationID: conversationId,
+                    userID: client.userID,
+                    category: MessageCategory.signalContact.rawValue,
+                    content: nil,
+                    createdAt: Date().rfc3339String(),
+                )
+                message.sharedUserID = id
+                message.quoteMessageID = index == 0 ? quoteID : nil
+                submit(message, owner: ownerUser, silent: false, expireIn: expireIn, keepAlive: keepAlive)
+            }
+            DispatchQueue.main.async(execute: completion)
+        }
+    }
+    
+    func sendLocation(_ content: String, quoteID: String?) {
+        let keepAlive = acquireKeepAlive()
+        queue.async { [self, ownerUser, expireIn] in
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: client.userID,
+                category: MessageCategory.signalLocation.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            message.content = content
+            message.quoteMessageID = quoteID
+            submit(message, owner: ownerUser, silent: false, expireIn: expireIn, keepAlive: keepAlive)
+        }
+    }
+    
     func send(image: GiphyImage, thumbnail: UIImage?) {
+        let keepAlive = acquireKeepAlive()
         let conversationId = self.conversationId
         let ownerUser = self.ownerUser
-        let app = self.opponentApp
-        let isGroupMessage = self.isGroup
         let expireIn = self.expireIn
-        queue.async {
-            var message = Message.createMessage(category: MessageCategory.SIGNAL_IMAGE.rawValue,
-                                                conversationId: conversationId,
-                                                userId: myUserId)
-            message.mediaStatus = MediaStatus.PENDING.rawValue
-            message.mediaUrl = image.fullsizedUrl.absoluteString
+        queue.async { [self] in
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: client.userID,
+                category: MessageCategory.signalImage.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            message.mediaStatus = MediaStatus.pending.rawValue
+            message.mediaURL = image.fullsizedUrl.absoluteString
             message.mediaWidth = image.size.width
             message.mediaHeight = image.size.height
             if let thumbnail = thumbnail {
                 message.thumbImage = thumbnail.blurHash()
             }
             message.mediaMimeType = "image/gif"
-            SendMessageService.shared.sendMessage(message: message, ownerUser: ownerUser, opponentApp: app, isGroupMessage: isGroupMessage, expireIn: expireIn)
+            submit(message, owner: ownerUser, silent: false, expireIn: expireIn, keepAlive: keepAlive)
         }
     }
     
     func send(image: UIImage, quoteMessageId: String?) {
+        let keepAlive = acquireKeepAlive()
         let conversationId = self.conversationId
         let ownerUser = self.ownerUser
-        let app = self.opponentApp
-        let isGroupMessage = self.isGroup
         let expireIn = self.expireIn
-        queue.async {
-            var message = Message.createMessage(category: MessageCategory.SIGNAL_IMAGE.rawValue,
-                                                conversationId: conversationId,
-                                                userId: myUserId)
-            let url = AttachmentContainer.url(for: .photos, filename: message.messageId + ExtensionName.jpeg.withDot)
+        queue.async { [self] in
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: client.userID,
+                category: MessageCategory.signalImage.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            try? FileManager.default.createDirectory(at: client.attachments.directoryURL(for: .photos), withIntermediateDirectories: true)
+            guard let url = client.attachments.fileURL(for: .photos, filename: message.messageID + ExtensionName.jpeg.withDot) else {
+                return
+            }
             guard image.saveToFile(path: url) else {
                 return
             }
             let thumbnail = image.imageByScaling(to: .blurHashThumbnail) ?? image
-            message.mediaStatus = MediaStatus.PENDING.rawValue
-            message.mediaUrl = url.lastPathComponent
+            message.mediaStatus = MediaStatus.pending.rawValue
+            message.mediaURL = url.lastPathComponent
             message.mediaWidth = Int(image.size.width)
             message.mediaHeight = Int(image.size.height)
-            message.quoteMessageId = quoteMessageId
+            message.quoteMessageID = quoteMessageId
             message.thumbImage = thumbnail.blurHash()
             message.mediaMimeType = "image/jpeg"
-            SendMessageService.shared.sendMessage(message: message, ownerUser: ownerUser, opponentApp: app, isGroupMessage: isGroupMessage, expireIn: expireIn)
+            submit(message, owner: ownerUser, silent: false, expireIn: expireIn, keepAlive: keepAlive)
         }
     }
     
     func moveAndSendVideo(at source: URL, quoteMessageId: String?) {
+        let keepAlive = acquireKeepAlive()
         let conversationId = self.conversationId
         let ownerUser = self.ownerUser
-        let app = self.opponentApp
-        let isGroupMessage = self.isGroup
         let expireIn = self.expireIn
-        queue.async {
-            var message = Message.createMessage(category: MessageCategory.SIGNAL_VIDEO.rawValue,
-                                                conversationId: conversationId,
-                                                userId: myUserId)
-            let url = AttachmentContainer.url(for: .videos, filename: message.messageId + "." + source.pathExtension)
+        queue.async { [self] in
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: client.userID,
+                category: MessageCategory.signalVideo.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            try? FileManager.default.createDirectory(at: client.attachments.directoryURL(for: .videos), withIntermediateDirectories: true)
+            guard let url = client.attachments.fileURL(for: .videos, filename: message.messageID + "." + source.pathExtension) else {
+                return
+            }
             do {
                 try FileManager.default.moveItem(at: source, to: url)
                 let asset = AVAsset(url: url)
@@ -238,7 +317,9 @@ final class ConversationMessageComposer {
                     return
                 }
                 if let thumbnail = UIImage(withFirstFrameOfVideoAtURL: url) {
-                    let thumbnailURL = AttachmentContainer.videoThumbnailURL(videoFilename: url.lastPathComponent)
+                    guard let thumbnailURL = client.attachments.videoThumbnailURL(videoFilename: url.lastPathComponent) else {
+                        return
+                    }
                     thumbnail.saveToFile(path: thumbnailURL)
                     let blurHashThumbnail = thumbnail.imageByScaling(to: .blurHashThumbnail) ?? thumbnail
                     message.thumbImage = blurHashThumbnail.blurHash()
@@ -252,10 +333,10 @@ final class ConversationMessageComposer {
                 message.mediaHeight = Int(abs(size.height))
                 message.mediaSize = FileManager.default.fileSize(url.path)
                 message.mediaMimeType = FileManager.default.mimeType(ext: url.pathExtension)
-                message.mediaUrl = url.lastPathComponent
-                message.mediaStatus = MediaStatus.PENDING.rawValue
-                message.quoteMessageId = quoteMessageId
-                SendMessageService.shared.sendMessage(message: message, ownerUser: ownerUser, opponentApp: app, isGroupMessage: isGroupMessage, expireIn: expireIn)
+                message.mediaURL = url.lastPathComponent
+                message.mediaStatus = MediaStatus.pending.rawValue
+                message.quoteMessageID = quoteMessageId
+                submit(message, owner: ownerUser, silent: false, expireIn: expireIn, keepAlive: keepAlive)
             } catch {
                 showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
             }
@@ -263,46 +344,37 @@ final class ConversationMessageComposer {
     }
     
     func moveAndSendGifImage(at source: URL, image: UIImage, quoteMessageId: String?) {
+        let keepAlive = acquireKeepAlive()
         let conversationId = self.conversationId
         let ownerUser = self.ownerUser
-        let app = self.opponentApp
-        let isGroupMessage = self.isGroup
         let expireIn = self.expireIn
-        queue.async {
-            var message = Message.createMessage(category: MessageCategory.SIGNAL_IMAGE.rawValue,
-                                                conversationId: conversationId,
-                                                userId: myUserId)
-            let filename = message.messageId + ".gif"
-            let url = AttachmentContainer.url(for: .photos, filename: filename)
+        queue.async { [self] in
+            var message = Message(
+                messageID: UUID().uuidString.lowercased(),
+                conversationID: conversationId,
+                userID: client.userID,
+                category: MessageCategory.signalImage.rawValue,
+                content: nil,
+                createdAt: Date().rfc3339String(),
+            )
+            let filename = message.messageID + ".gif"
+            try? FileManager.default.createDirectory(at: client.attachments.directoryURL(for: .photos), withIntermediateDirectories: true)
+            guard let url = client.attachments.fileURL(for: .photos, filename: filename) else {
+                return
+            }
             do {
                 try FileManager.default.moveItem(at: source, to: url)
                 let thumbnail = image.imageByScaling(to: .blurHashThumbnail) ?? image
-                message.mediaStatus = MediaStatus.PENDING.rawValue
-                message.mediaUrl = filename
+                message.mediaStatus = MediaStatus.pending.rawValue
+                message.mediaURL = filename
                 message.mediaWidth = Int(image.size.width * image.scale)
                 message.mediaHeight = Int(image.size.height * image.scale)
                 message.thumbImage = thumbnail.blurHash()
                 message.mediaMimeType = "image/gif"
-                SendMessageService.shared.sendMessage(message: message, ownerUser: ownerUser, opponentApp: app, isGroupMessage: isGroupMessage, expireIn: expireIn)
+                submit(message, owner: ownerUser, silent: false, expireIn: expireIn, keepAlive: keepAlive)
             } catch {
                 showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
             }
-        }
-    }
-    
-    @objc private func updateExpireIn(_ notification: Notification) {
-        guard let change = notification.object as? ConversationChange, change.conversationId == conversationId else {
-            return
-        }
-        switch change.action {
-        case .updateExpireIn(let expireIn, _):
-            self.expireIn = expireIn
-        case .update(let conversation):
-            expireIn = conversation.expireIn
-        case .updateConversation(let conversation):
-            expireIn = conversation.expireIn
-        default:
-            break
         }
     }
     

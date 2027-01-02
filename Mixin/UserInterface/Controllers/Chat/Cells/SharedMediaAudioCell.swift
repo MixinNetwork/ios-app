@@ -1,5 +1,7 @@
+import MixinClient
+import MixinFoundation
 import UIKit
-import MixinServices
+import MessagingEngine
 
 class SharedMediaAudioCell: UITableViewCell, AudioCell {
     
@@ -9,6 +11,8 @@ class SharedMediaAudioCell: UITableViewCell, AudioCell {
     @IBOutlet weak var waveformView: WaveformView!
     @IBOutlet weak var highlightedWaveformView: WaveformView!
     @IBOutlet weak var lengthLabel: UILabel!
+    
+    var transferObservation: AttachmentTransferObservation?
     
     weak var playingManager: SharedMediaAudioMessagePlayingManager?
     
@@ -40,10 +44,6 @@ class SharedMediaAudioCell: UITableViewCell, AudioCell {
         }
     }
     
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-    
     override func awakeFromNib() {
         super.awakeFromNib()
         waveformMaskView.backgroundColor = .black
@@ -57,7 +57,6 @@ class SharedMediaAudioCell: UITableViewCell, AudioCell {
         waveformMaskView.frame = .zero
         timer?.invalidate()
         timer = nil
-        NotificationCenter.default.removeObserver(self)
     }
     
     func render(audio: SharedMediaAudio) {
@@ -72,20 +71,19 @@ class SharedMediaAudioCell: UITableViewCell, AudioCell {
         highlightedWaveformView.waveform = audio.mediaWaveform
         update(with: audio.mediaStatus)
         updateUnreadStyle()
-        NotificationCenter.default.addObserver(self, selector: #selector(updateDownloadProgress(_:)), name: AttachmentLoadingJob.progressNotification, object: nil)
     }
     
     func update(with mediaStatus: MediaStatus) {
         switch mediaStatus {
-        case .PENDING, .CANCELED:
+        case .pending, .canceled:
             networkOperationButton.style = .busy(progress: audio?.progress ?? 0)
             networkOperationButton.isHidden = false
             playButton.isHidden = true
-        case .DONE, .READ:
+        case .done, .read:
             networkOperationButton.style = .finished(showPlayIcon: false)
             networkOperationButton.isHidden = true
             playButton.isHidden = false
-        case .EXPIRED:
+        case .expired:
             networkOperationButton.style = .expired
             networkOperationButton.isHidden = false
             playButton.isHidden = true
@@ -96,7 +94,7 @@ class SharedMediaAudioCell: UITableViewCell, AudioCell {
         guard let audio = audio else {
             return
         }
-        if audio.mediaStatus == .DONE && !audio.isSentByMe {
+        if audio.mediaStatus == .done && !audio.isSentByMe {
             waveformView.tintColor = .highlightedText
             lengthLabel.textColor = .highlightedText
         } else {
@@ -105,13 +103,10 @@ class SharedMediaAudioCell: UITableViewCell, AudioCell {
         }
     }
     
-    @objc func updateDownloadProgress(_ notification: Notification) {
+    func updateDownloadProgress(messageID: String, progress: Double) {
         guard
-            let userInfo = notification.userInfo,
-            let messageId = userInfo[AttachmentLoadingJob.UserInfoKey.messageId] as? String,
-            let progress = userInfo[AttachmentLoadingJob.UserInfoKey.progress] as? Double,
             let audio = audio,
-            audio.messageId == messageId
+            audio.messageId == messageID
         else {
             return
         }

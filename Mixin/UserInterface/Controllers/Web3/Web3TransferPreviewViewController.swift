@@ -1,6 +1,6 @@
 import UIKit
 import Combine
-import MixinServices
+import MixinClient
 
 final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPreviewViewController {
     
@@ -24,6 +24,7 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
         }
     }
     
+    
     var manipulateNavigationStackOnFinished = false
     
     private let operation: Web3TransferOperation
@@ -31,10 +32,10 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
     
     private var stateObserver: AnyCancellable?
     
-    init(operation: Web3TransferOperation, proposer: Proposer?) {
+    init(session: SignedInSession, operation: Web3TransferOperation, proposer: Proposer?) {
         self.operation = operation
         self.proposer = proposer
-        super.init(wallet: .common(operation.wallet), warnings: [])
+        super.init(session: session, wallet: .common(operation.wallet), warnings: [])
     }
     
     required init?(coder: NSCoder) {
@@ -42,7 +43,7 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
     }
     
     deinit {
-        Logger.web3.info(category: "Web3TransferView", message: "\(self) deinited")
+        session.client.logs.web3.info(category: "Web3TransferView", message: "\(self) deinited")
     }
     
     override func viewDidLoad() {
@@ -111,11 +112,7 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
             feeIndex = nil
         } else {
             switch operation.simulationDisplay {
-            case .byLocal(let simulation):
-                rows = makeRows(simulation: simulation)
-                balanceChangeIndex = nil
-                feeIndex = rows.count
-            case .byRemote:
+            case .byLocal, .byRemote:
                 rows.append(
                     .web3Message(
                         caption: R.string.localizable.estimated_balance_change(),
@@ -186,18 +183,24 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
         reloadData(state: operation.state)
         
         Task {
+            var feeIndex = feeIndex
+            if case let .byLocal(simulation) = operation.simulationDisplay, let index = balanceChangeIndex {
+                // The fee row moves down if there's more than one row of balance change
+                let count = await self.showBalanceChange(simulation: simulation, replacingRowAt: index)
+                feeIndex = index + count
+            }
             if let index = feeIndex {
                 do {
                     try await self.loadFee(replacingRowAt: index)
                 } catch {
-                    Logger.web3.error(category: "Web3TransferView", message: "Load fee: \(error)")
+                    session.client.logs.web3.error(category: "Web3TransferView", message: "Load fee: \(error)")
                 }
             }
             if case .byRemote = operation.simulationDisplay, let index = balanceChangeIndex {
                 await self.loadBalanceChange(replacingRowAt: index)
             }
         }
-        reporter.report(event: .sendPreview)
+        EventReporting.report(event: .sendPreview)
     }
     
     override func performAction(with pin: String) {
@@ -222,7 +225,7 @@ final class Web3TransferPreviewViewController: WalletIdentifyingAuthenticationPr
             guard presentedViewController == nil, transitionCoordinator == nil else {
                 return
             }
-            let preview = TextPreviewViewController(text: .plain(message))
+            let preview = TextPreviewViewController(client: session.client, text: .plain(message))
             present(preview, animated: true)
         case .waivedFee:
             let description = CrossWalletTransactionFreeIntroductionViewController()
@@ -286,10 +289,8 @@ extension Web3TransferPreviewViewController {
         case .signingFailed(let error):
             Task {
                 let errorDescription: String
-                if let error = error as? MixinAPIError,
-                   PINVerificationFailureHandler.canHandle(error: error)
-                {
-                    errorDescription = await PINVerificationFailureHandler.handle(error: error)
+                if PINVerificationFailureHandler.canHandle(error: error) {
+                    errorDescription = await PINVerificationFailureHandler.handle(error: error, client: session.client)
                 } else {
                     errorDescription = error.localizedDescription
                 }
@@ -323,13 +324,18 @@ extension Web3TransferPreviewViewController {
                 style: .destructive,
             )
             tableView.setContentOffset(.zero, animated: true)
-            loadDoubleButtonTrayView(leftTitle: R.string.localizable.cancel(),
-                                     leftAction: #selector(close(_:)),
-                                     rightTitle: R.string.localizable.retry(),
-                                     rightAction: #selector(resendTransaction(_:)),
-                                     animation: .vertical)
+            if operation.isResendingTransactionAvailable {
+                loadDoubleButtonTrayView(leftTitle: R.string.localizable.cancel(),
+                                         leftAction: #selector(close(_:)),
+                                         rightTitle: R.string.localizable.retry(),
+                                         rightAction: #selector(resendTransaction(_:)),
+                                         animation: .vertical)
+            } else {
+                loadSingleButtonTrayView(title: R.string.localizable.got_it(),
+                                         action: #selector(close(_:)))
+            }
         case .success:
-            reporter.report(
+            EventReporting.report(
                 event: .sendEnd,
                 tags: [
                     "wallet": "web3",
@@ -383,21 +389,7 @@ extension Web3TransferPreviewViewController {
             )
             feeValue.append(" (\(feePerGas))")
         }
-        let feeCost = if fee.fiatMoneyAmount >= 0.01 {
-            CurrencyFormatter.localizedString(
-                from: fee.fiatMoneyAmount,
-                format: .fiatMoneyPrecision,
-                sign: .never,
-                symbol: .currencySymbol
-            )
-        } else {
-            "<" + CurrencyFormatter.localizedString(
-                from: 0.01,
-                format: .fiatMoneyPrecision,
-                sign: .never,
-                symbol: .currencySymbol
-            )
-        }
+        let feeCost = fee.localizedFiatMoneyAmount(currency: session.client.fiatCurrency)
         let isFeeWaived: Bool = switch proposer {
         case .user(let label):
             label?.isFeeWaived() ?? false
@@ -425,30 +417,37 @@ extension Web3TransferPreviewViewController {
     }
     
     private func loadBalanceChange(replacingRowAt index: Int) async {
-        let simulationRows: [Row]
+        let simulation: TransactionSimulation
         do {
-            let simulation = try await operation.simulateTransaction()
-            simulationRows = makeRows(simulation: simulation)
+            simulation = try await operation.simulateTransaction()
         } catch {
-            simulationRows = makeRows(simulation: .empty)
+            simulation = .empty
         }
-        await MainActor.run {
-            if let row = simulationRows.first {
-                self.replaceRow(at: index, with: row)
-            }
-            if simulationRows.count > 1 {
-                for i in 1..<simulationRows.count {
-                    self.insertRow(simulationRows[i], at: index + i)
-                }
-            }
-        }
+        await showBalanceChange(simulation: simulation, replacingRowAt: index)
     }
     
-    private func makeRows(simulation: TransactionSimulation) -> [Row] {
+    /// Returns the number of rows showing the balance change
+    @discardableResult
+    private func showBalanceChange(
+        simulation: TransactionSimulation,
+        replacingRowAt index: Int,
+    ) async -> Int {
+        let simulationRows = await makeRows(simulation: simulation)
+        if let row = simulationRows.first {
+            replaceRow(at: index, with: row)
+        }
+        for (offset, row) in simulationRows.enumerated().dropFirst() {
+            insertRow(row, at: index + offset)
+        }
+        return simulationRows.count
+    }
+    
+    private func makeRows(simulation: TransactionSimulation) async -> [Row] {
+        let currency = session.client.fiatCurrency
         var rows: [Row] = []
         
         for approve in simulation.approves ?? [] {
-            let token = Web3TokenDAO.shared.token(
+            let token = try? await session.web3Store.tokens.token(
                 walletID: operation.wallet.walletID,
                 assetID: approve.assetID
             )
@@ -470,10 +469,10 @@ extension Web3TransferPreviewViewController {
                 )
                 let fiatMoneyAmount: String? = if let token {
                     CurrencyFormatter.localizedString(
-                        from: value * token.decimalUSDPrice * Currency.current.decimalRate,
+                        from: value * token.decimalUSDPrice * currency.decimalRate,
                         format: .fiatMoneyPrecision,
                         sign: .never,
-                        symbol: .currencySymbol
+                        symbol: .currencySymbol(currency)
                     )
                 } else {
                     nil
@@ -492,7 +491,7 @@ extension Web3TransferPreviewViewController {
         let changes = simulation.balanceChanges ?? []
         if changes.count == 1, let change = changes.first {
             let decimalAmount = Decimal(string: change.amount, locale: .enUSPOSIX)
-            let token = Web3TokenDAO.shared.token(
+            let token = try? await session.web3Store.tokens.token(
                 walletID: operation.wallet.walletID,
                 assetID: change.assetID
             )
@@ -520,10 +519,10 @@ extension Web3TransferPreviewViewController {
             }
             let fiatMoneyAmount: String? = if let token, let decimalAmount {
                 CurrencyFormatter.localizedString(
-                    from: abs(decimalAmount) * token.decimalUSDPrice * Currency.current.decimalRate,
+                    from: abs(decimalAmount) * token.decimalUSDPrice * currency.decimalRate,
                     format: .fiatMoneyPrecision,
                     sign: .never,
-                    symbol: .currencySymbol
+                    symbol: .currencySymbol(currency)
                 )
             } else {
                 nil

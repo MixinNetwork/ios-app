@@ -1,12 +1,13 @@
-# Xcode
-#
-# gitignore contributors: remember to update Global/Xcode.gitignore, Objective-C.gitignore & Swift.gitignore
-
 ## Build generated
 build/
 DerivedData/
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+R.generated.swift
 
-## Various settings
+## Xcode
 *.pbxuser
 !default.pbxuser
 *.mode1v3
@@ -16,32 +17,21 @@ DerivedData/
 *.perspectivev3
 !default.perspectivev3
 xcuserdata/
-
-## Other
 *.moved-aside
 *.xccheckout
 *.xcscmblueprint
-
-## Obj-C/Swift specific
-*.hmap
-*.ipa
-*.dSYM.zip
-*.dSYM
-
-## Playgrounds
-timeline.xctimeline
-playground.xcworkspace
 
 # Swift Package Manager
 .build/
 .swiftpm/
 
+# Keys
 GoogleService-Info.plist
 Mixin-Keys.plist
-R.generated.swift
-ApiKeys.plist
 
+# Not-related
+.DS_Store
 .agents/
 .codegraph/
 .gemini/
-AGENTS.md
+/AGENTS.md

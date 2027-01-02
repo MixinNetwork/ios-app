@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MessagingEngine
+import MixinClient
 
 class ConversationTableView: UITableView {
     
@@ -60,9 +61,9 @@ class ConversationTableView: UITableView {
     }
     
     func dequeueReusableCell(withMessage message: MessageItem, for indexPath: IndexPath) -> UITableViewCell {
-        if message.status == MessageStatus.FAILED.rawValue {
+        if message.status == MessageStatus.failed.rawValue {
             return dequeueReusableCell(withReuseId: .text, for: indexPath)
-        } else if message.status == MessageStatus.UNKNOWN.rawValue {
+        } else if message.status == MessageStatus.unknown.rawValue {
             return dequeueReusableCell(withReuseId: .unknown, for: indexPath)
         } else {
             return dequeueReusableCell(withReuseId: ReuseId(message: message), for: indexPath)
@@ -179,13 +180,13 @@ extension ConversationTableView {
         
         static let systemMessageRepresentableMessageCategories: Set<String> = {
             let categories: [MessageCategory] = [
-                .EXT_ENCRYPTION,
-                .SYSTEM_CONVERSATION,
-                .KRAKEN_PUBLISH,
-                .KRAKEN_INVITE,
-                .KRAKEN_CANCEL,
-                .KRAKEN_DECLINE,
-                .KRAKEN_END
+                .extEncryption,
+                .systemConversation,
+                .krakenPublish,
+                .krakenInvite,
+                .krakenCancel,
+                .krakenDecline,
+                .krakenEnd
             ]
             return Set(categories.map(\.rawValue))
         }()
@@ -238,28 +239,28 @@ extension ConversationTableView {
                 self = .location
             } else if category.hasSuffix("_TRANSCRIPT") {
                 self = .transcript
-            } else if category.hasPrefix("WEBRTC_") || category == MessageCategory.MESSAGE_RECALL.rawValue {
+            } else if category.hasPrefix("WEBRTC_") || category == MessageCategory.messageRecall.rawValue {
                 self = .iconPrefixedText
-            } else if category == MessageCategory.SYSTEM_ACCOUNT_SNAPSHOT.rawValue {
+            } else if category == MessageCategory.systemAccountSnapshot.rawValue {
                 self = .transfer
-            } else if category == MessageCategory.SYSTEM_SAFE_SNAPSHOT.rawValue {
+            } else if category == MessageCategory.systemSafeSnapshot.rawValue {
                 self = .snapshot
-            } else if category == MessageCategory.SYSTEM_SAFE_INSCRIPTION.rawValue {
+            } else if category == MessageCategory.systemSafeInscription.rawValue {
                 self = .inscription
-            } else if category == MessageCategory.EXT_UNREAD.rawValue {
+            } else if category == MessageCategory.extUnread.rawValue {
                 self = .unreadHint
             } else if Self.systemMessageRepresentableMessageCategories.contains(category) {
                 self = .system
-            } else if category == MessageCategory.APP_BUTTON_GROUP.rawValue {
+            } else if category == MessageCategory.appButtonGroup.rawValue {
                 self = .appButtonGroup
-            } else if category == MessageCategory.APP_CARD.rawValue {
+            } else if category == MessageCategory.appCard.rawValue {
                 switch message.appCard {
                 case .v1:
                     self = .appCardV1
                 case .v0, .none:
                     self = .appCardV0
                 }
-            } else if category == MessageCategory.MESSAGE_PIN.rawValue {
+            } else if category == MessageCategory.messagePin.rawValue {
                 self = .pin
             } else {
                 self = .unknown

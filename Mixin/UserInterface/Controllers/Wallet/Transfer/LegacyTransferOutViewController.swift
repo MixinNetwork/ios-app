@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
     
@@ -28,6 +28,7 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
     private let amountFont = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 17, weight: .semibold))
     private let maxMemoDataCount = 200
     
+    private var session: SignedInSession!
     private var availableAssets = [AssetItem]()
     private var opponent: Opponent!
     private var asset: AssetItem?
@@ -41,6 +42,10 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
     
     private weak var payWindowIfLoaded: PayWindow?
     
+    private var fiatCurrency: FiatCurrency {
+        session.client.fiatCurrency
+    }
+    
     private lazy var traceId = UUID().uuidString.lowercased()
     private lazy var balanceInputAccessoryView: BalanceInputAccessoryView = {
         let view = R.nib.balanceInputAccessoryView(withOwner: nil)!
@@ -51,7 +56,7 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         assetSelectorView.button.addTarget(self, action: #selector(switchAssetAction(_:)), for: .touchUpInside)
-        amountExchangeLabel.text = "0" + currentDecimalSeparator + "00 " + Currency.current.code
+        amountExchangeLabel.text = "0" + currentDecimalSeparator + "00 " + fiatCurrency.code
         switch opponent! {
         case .contact(let user):
             targetUser = user
@@ -67,13 +72,14 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
         } else {
             NotificationCenter.default.addObserver(self,
                                                    selector: #selector(fetchAvailableAssets),
-                                                   name: AssetDAO.assetsDidChangeNotification,
+                                                   name: UserStore.Chains.didChangeNotification,
                                                    object: nil)
-            NotificationCenter.default.addObserver(self,
-                                                   selector: #selector(fetchAvailableAssets),
-                                                   name: ChainDAO.chainsDidChangeNotification,
-                                                   object: nil)
-            ConcurrentJobQueue.shared.addJob(job: RefreshAssetsJob(request: .allAssets))
+            Task { @MainActor [weak self, client = session.client] in
+                if let assets: [Asset] = try? await client.http.legacyAssets() {
+                    try? await client.saveLegacyAssets(assets)
+                    self?.fetchAvailableAssets()
+                }
+            }
             fetchAvailableAssets()
         }
         
@@ -120,7 +126,7 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
         amountTextField.font = amountText.isEmpty ? placeHolderFont : amountFont
         guard amountText.isNumeric else {
             if isInputAssetAmount {
-                amountExchangeLabel.text = "0" + currentDecimalSeparator + "00 " + Currency.current.code
+                amountExchangeLabel.text = "0" + currentDecimalSeparator + "00 " + fiatCurrency.code
             } else {
                 amountExchangeLabel.text = "0 " + asset.symbol
             }
@@ -129,10 +135,16 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
             return
         }
         
-        let fiatMoneyPrice = asset.priceUsd.doubleValue * Currency.current.rate
+        let currency = fiatCurrency
+        let fiatMoneyPrice = asset.priceUsd.doubleValue * currency.rate
         if isInputAssetAmount {
             let fiatMoneyAmount = amountText.doubleValue * fiatMoneyPrice
-            amountExchangeLabel.text = CurrencyFormatter.localizedString(from: fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never, symbol: .currencyCode)
+            amountExchangeLabel.text = CurrencyFormatter.localizedString(
+                from: fiatMoneyAmount,
+                format: .fiatMoneyPrecision,
+                sign: .never,
+                symbol: .currencyCode(currency),
+            )
         } else {
             let assetAmount = amountText.doubleValue / fiatMoneyPrice
             amountExchangeLabel.text = CurrencyFormatter.localizedString(from: assetAmount, format: .significantDigits, sign: .whenNegative, symbol: .custom(asset.symbol))
@@ -178,7 +190,7 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
             formatter.usesGroupingSeparator = false
             formatter.maximumFractionDigits = 8
             formatter.roundingMode = .down
-            let fiatMoneyPrice = asset.priceUsd.doubleValue * Currency.current.rate
+            let fiatMoneyPrice = asset.priceUsd.doubleValue * fiatCurrency.rate
             let number = NSNumber(value: amount.doubleValue / fiatMoneyPrice)
             amount = formatter.string(from: number) ?? ""
         }
@@ -186,7 +198,8 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
         adjustBottomConstraintWhenKeyboardFrameChanges = false
 
         let traceId = self.traceId
-        let payWindow = PayWindow.instance()
+        let session = self.session!
+        let payWindow = PayWindow.instance(session: session)
         payWindow.onDismiss = { [weak self] in
             self?.adjustBottomConstraintWhenKeyboardFrameChanges = true
         }
@@ -196,7 +209,7 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
         case .contact(let user):
             DispatchQueue.global().async { [weak self] in
                 let action: PayWindow.PinAction = .transfer(trackId: traceId, user: user, fromWeb: false, returnTo: nil)
-                PayWindow.checkPay(traceId: traceId, asset: asset, action: action, opponentId: user.userId, amount: amount, fiatMoneyAmount: fiatMoneyAmount, memo: memo, fromWeb: false) { (canPay, errorMsg) in
+                PayWindow.checkPay(session: session, traceId: traceId, asset: asset, action: action, opponentId: user.userId, amount: amount, fiatMoneyAmount: fiatMoneyAmount, memo: memo, fromWeb: false) { (canPay, errorMsg) in
                     DispatchQueue.main.async {
                         guard let weakSelf = self else {
                             return
@@ -221,7 +234,7 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
             return
         }
         isInputAssetAmount = !isInputAssetAmount
-        amountSymbolLabel.text = isInputAssetAmount ? asset.symbol : Currency.current.code
+        amountSymbolLabel.text = isInputAssetAmount ? asset.symbol : fiatCurrency.code
         if let amountTextField = amountTextField {
             amountEditingChanged(amountTextField)
         }
@@ -248,33 +261,36 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
     
     @objc private func fetchAvailableAssets() {
         assetSelectorView.button.isUserInteractionEnabled = false
-        DispatchQueue.global().async { [weak self] in
-            if let assetId = self?.asset?.assetId, let asset = AssetDAO.shared.getAsset(assetId: assetId) {
-                self?.asset = asset
-                DispatchQueue.main.async {
-                    self?.updateAssetUI()
-                }
+        Task { @MainActor [weak self, client = session.client] in
+            let currentAssetID = self?.asset?.assetId
+            let fetchedAsset: AssetItem?
+            if let currentAssetID {
+                fetchedAsset = try? await client.legacyAssetItem(id: currentAssetID)
             } else {
-                if let defaultAsset = AssetDAO.shared.getDefaultTransferAsset() {
-                    self?.asset = defaultAsset
-                } else {
-                    self?.asset = .xin
-                }
-                DispatchQueue.main.async {
-                    self?.updateAssetUI()
-                }
+                fetchedAsset = nil
             }
+            if let fetchedAsset {
+                self?.asset = fetchedAsset
+            } else {
+                let defaultAssetID = client.userDefaults.wallet[.defaultTransferAssetID]
+                let defaultAsset: AssetItem?
+                if let defaultAssetID {
+                    defaultAsset = try? await client.legacyAssetItem(id: defaultAssetID)
+                } else {
+                    defaultAsset = nil
+                }
+                self?.asset = defaultAsset ?? .xin
+            }
+            self?.updateAssetUI()
             
-            let assets = AssetDAO.shared.getAvailableAssets()
-            DispatchQueue.main.async {
-                guard let weakSelf = self else {
-                    return
-                }
-                weakSelf.availableAssets = assets
-                if assets.count > 1 {
-                    weakSelf.assetSelectorView.accessoryImageView.isHidden = false
-                    weakSelf.assetSelectorView.button.isUserInteractionEnabled = true
-                }
+            let assets = ((try? await client.legacyAssetItems()) ?? []).filter { $0.balance.doubleValue > 0 }
+            guard let self else {
+                return
+            }
+            self.availableAssets = assets
+            if assets.count > 1 {
+                self.assetSelectorView.accessoryImageView.isHidden = false
+                self.assetSelectorView.button.isUserInteractionEnabled = true
             }
         }
     }
@@ -292,7 +308,7 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
         }
         switchAmountButton.isHidden = asset.priceBtc.doubleValue <= 0
         assetSelectorView.load(asset: asset)
-        amountSymbolLabel.text = isInputAssetAmount ? asset.symbol : Currency.current.code
+        amountSymbolLabel.text = isInputAssetAmount ? asset.symbol : fiatCurrency.code
     }
     
     private func showInputAccessoryView() {
@@ -317,8 +333,13 @@ class LegacyTransferOutViewController: KeyboardBasedLayoutViewController {
         amountTextField.reloadInputViews()
     }
     
-    class func instance(asset: AssetItem?, type: Opponent) -> UIViewController {
+    class func instance(
+        session: SignedInSession,
+        asset: AssetItem?,
+        type: Opponent,
+    ) -> UIViewController {
         let vc = R.storyboard.wallet.send()!
+        vc.session = session
         vc.opponent = type
         vc.asset = asset
         return vc

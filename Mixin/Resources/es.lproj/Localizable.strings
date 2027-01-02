@@ -1549,6 +1549,9 @@
 "rename_wallet" = "Cambiar nombre de billetera";
 "renew_plan" = "Renovar plan";
 "reply" = "Responder";
+"reply_failed" = "No se ha podido enviar tu respuesta. Abre Mixin e inténtalo de nuevo.";
+"reply_not_sent" = "Tu respuesta aún no se ha enviado. Abre Mixin para enviarla.";
+"reply_unconfirmed" = "Es posible que tu respuesta no se haya enviado. Abre Mixin para comprobarlo.";
 "report" = "Informe";
 "report_and_block" = "¿Denunciar y bloquear?";
 "report_title" = "¿Enviar el registro de conversación a los desarrolladores?";

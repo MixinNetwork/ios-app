@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 struct AppBanner: Codable {
     
@@ -78,38 +79,23 @@ extension AppBanner: Hashable {
 
 extension AppBanner {
     
-    static func saveToCache(remoteBanners: [AppBanner]) {
-        PropertiesDAO.shared.set(jsonObject: remoteBanners, forKey: .walletBanners)
-    }
-    
     // nil for all chains
     static func loadFromCache(
+        client: MixinClient,
         placement: Placement,
         chainIDs: Set<String>?,
-    ) -> [AppBanner] {
-        let closedBannerIDs = Set(AppGroupUserDefaults.Wallet.closedBannerIDs)
-        return PropertiesDAO.shared.jsonObject(
-            forKey: .walletBanners,
-            type: [AppBanner].self
-        )?.filter { banner in
-            guard banner.placement.knownCase == placement else {
+    ) async throws -> [AppBanner] {
+        let closedBannerIDs = Set(client.userDefaults.wallet[.closedBannerIDs])
+        let banners: [AppBanner] = try await client.properties.jsonObject(forKey: .walletBanners) ?? []
+        return banners.filter { banner in
+            guard banner.placement.knownCase == placement,
+                  !closedBannerIDs.contains(banner.bannerID),
+                  let endAt = Date(rfc3339: banner.endAt),
+                  endAt.timeIntervalSinceNow >= 0 else {
                 return false
             }
-            if closedBannerIDs.contains(banner.bannerID) {
-                return false
-            }
-            guard let endAt = DateFormatter.iso8601Full.date(from: banner.endAt) else {
-                return false
-            }
-            if endAt.timeIntervalSinceNow < 0 {
-                return false
-            }
-            if let chainIDs {
-                return banner.available(to: chainIDs)
-            } else {
-                return true
-            }
-        } ?? []
+            return chainIDs.map { banner.available(to: $0) } ?? true
+        }
     }
     
 }

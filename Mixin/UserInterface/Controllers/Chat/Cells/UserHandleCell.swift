@@ -1,6 +1,6 @@
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 class UserHandleCell: ModernSelectedBackgroundCell {
     

@@ -1,8 +1,12 @@
 import UIKit
 import WebKit
-import MixinServices
+import MixinAuth
+import MixinFoundation
+import MixinTransport
 
 final class AppInfoViewController: UIViewController {
+    
+    private let session: SignedInSession
     
     private weak var collectionView: UICollectionView!
     
@@ -10,7 +14,8 @@ final class AppInfoViewController: UIViewController {
     private var sections: [[Item]] = []
     private var userAgentWebView: WKWebView?
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
         super.init(nibName: nil, bundle: nil)
         transitioningDelegate = BackgroundDismissablePopupPresentationManager.shared
         modalPresentationStyle = .custom
@@ -105,6 +110,7 @@ final class AppInfoViewController: UIViewController {
         ])
         
         sections = makeSections()
+        loadWeb3Addresses()
         loadWebViewUserAgent()
     }
     
@@ -158,39 +164,46 @@ final class AppInfoViewController: UIViewController {
             Item(title: "OS Version", value: ProcessInfo.processInfo.operatingSystemVersionString),
             Item(title: "App Version", value: Bundle.main.fullVersion),
             Item(title: "App ID", value: Bundle.main.bundleIdentifier ?? ""),
-            Item(title: "Device ID", value: Device.current.id),
+            Item(title: "Device ID", value: session.client.deviceID),
             Item(title: "Push Notification", value: pushDescription),
-            Item(title: "User-Agent", value: MixinAPI.userAgent),
+            Item(title: "User-Agent", value: ClientHeaders.defaultUserAgent()),
         ]
         var result = [deviceItems]
         
-        if let account = LoginManager.shared.account {
-            let hasPhone = !(account.phone ?? "").isEmpty
-            let accountItems = [
-                Item(title: "User ID", value: account.userID),
-                Item(title: "Is Anonymous", value: String(account.isAnonymous)),
-                Item(title: "Has Phone", value: String(hasPhone)),
-                Item(title: "Phone Verified At", value: account.phoneVerifiedAt ?? ""),
-                Item(title: "Salt Exported", value: String(account.hasSaltExported)),
-                Item(title: "Has Safe", value: String(account.hasSafe)),
-            ]
-            result.append(accountItems)
-            
-            let solanaAddress = Web3AddressDAO.shared
-                .currentSelectedWalletAddress(chainID: ChainID.solana)?.destination ?? ""
-            let evmAddress = Web3AddressDAO.shared
-                .currentSelectedWalletAddress(chainID: ChainID.ethereum)?.destination ?? ""
-            let btcAddress = Web3AddressDAO.shared
-                .currentSelectedWalletAddress(chainID: ChainID.bitcoin)?.destination ?? ""
+        let account = session.client.account
+        let hasPhone = !(account.phone ?? "").isEmpty
+        let accountItems = [
+            Item(title: "User ID", value: account.userID),
+            Item(title: "Is Anonymous", value: String(account.isAnonymous)),
+            Item(title: "Has Phone", value: String(hasPhone)),
+            Item(title: "Phone Verified At", value: account.phoneVerifiedAt ?? ""),
+            Item(title: "Salt Exported", value: String(account.hasSaltExported)),
+            Item(title: "Has Safe", value: String(account.hasSafe)),
+        ]
+        result.append(accountItems)
+        
+        return result
+    }
+    
+    private func loadWeb3Addresses() {
+        let session = self.session
+        Task { [weak self] in
+            let walletID = session.client.userDefaults.wallet[.dappConnectionWalletID]
+            let addresses = session.web3Store.addresses
+            let solanaAddress = (try? await addresses.selectedWalletAddress(walletID: walletID, chainID: ChainID.solana))?.destination ?? ""
+            let evmAddress = (try? await addresses.selectedWalletAddress(walletID: walletID, chainID: ChainID.ethereum))?.destination ?? ""
+            let btcAddress = (try? await addresses.selectedWalletAddress(walletID: walletID, chainID: ChainID.bitcoin))?.destination ?? ""
+            guard let self else {
+                return
+            }
             let web3Items = [
                 Item(title: "Solana Address", value: solanaAddress),
                 Item(title: "EVM Address", value: evmAddress),
                 Item(title: "BTC Address", value: btcAddress),
             ]
-            result.append(web3Items)
+            self.sections.append(web3Items)
+            self.collectionView.insertSections(IndexSet(integer: self.sections.count - 1))
         }
-        
-        return result
     }
     
     private func loadWebViewUserAgent() {

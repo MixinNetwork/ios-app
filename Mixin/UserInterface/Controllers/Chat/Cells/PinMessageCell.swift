@@ -1,6 +1,5 @@
 import UIKit
 import SnapKit
-import MixinServices
 
 class PinMessageCell: MessageCell {
     
@@ -12,7 +11,6 @@ class PinMessageCell: MessageCell {
     override func prepare() {
         super.prepare()
         [contentLabel, closingQuoteLabel].forEach { label in
-            label.font = MessageFontSet.systemMessage.scaled
             label.textColor = .black
             label.backgroundColor = .clear
             label.numberOfLines = 1
@@ -42,6 +40,8 @@ class PinMessageCell: MessageCell {
     
     override func render(viewModel: MessageViewModel) {
         super.render(viewModel: viewModel)
+        contentLabel.font = viewModel.fonts.systemMessage
+        closingQuoteLabel.font = viewModel.fonts.systemMessage
         backgroundImageView.image = viewModel.backgroundImage
         backgroundImageViewBottomConstraint.update(offset: -viewModel.bottomSeparatorHeight)
         if let viewModel = viewModel as? PinMessageViewModel {

@@ -1,15 +1,17 @@
 import UIKit
+import MixinFoundation
+import MixinReporting
 import WebKit
-import MixinServices
 
 final class Captcha: NSObject {
     
     protocol Reporting {
-        var reportingContent: (event: Reporter.Event, type: String?) { get }
+        var reportingContent: (event: EventReporting.Event, type: String?) { get }
     }
     
     private let messageHandlerName = "mixin_messenger_captcha"
     private let baseURL = URL(string: "https://api.mixin.one/")!
+    private let logger: MixinLogger
     
     private weak var viewController: UIViewController?
     
@@ -19,19 +21,16 @@ final class Captcha: NSObject {
     private var completion: CompletionCallback?
     private var initGTCaptchaAfterNavigationFinished = false
     
-    private var opaquePointer: UnsafeMutableRawPointer {
-        Unmanaged<Captcha>.passUnretained(self).toOpaque()
-    }
-    
-    init(viewController: UIViewController) {
+    init(viewController: UIViewController, logger: MixinLogger) {
         self.viewController = viewController
+        self.logger = logger
         super.init()
-        Logger.login.debug(category: "Captcha", message: "Init \(opaquePointer)")
+        MixinLogger.debug(category: "Captcha", message: "Init \(ObjectIdentifier(self))")
     }
     
     deinit {
         clean()
-        Logger.login.debug(category: "Captcha", message: "Deinit \(opaquePointer)")
+        MixinLogger.debug(category: "Captcha", message: "Deinit \(ObjectIdentifier(self))")
     }
     
     func validate(
@@ -47,7 +46,7 @@ final class Captcha: NSObject {
             } else {
                 nil
             }
-            reporter.report(event: content.event, tags: tags)
+            EventReporting.report(event: content.event, tags: tags)
         }
         self.completion = completion
         if webView == nil {
@@ -113,7 +112,7 @@ extension Captcha: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let message = Message(messageBody: message.body) else {
             let body = String(describing: message.body)
-            reporter.report(error: MixinError.unrecognizedCaptchaMessage(body))
+            ErrorReporting.report(error: MixinError.unrecognizedCaptchaMessage(body))
             return
         }
         switch message {
@@ -133,7 +132,7 @@ extension Captcha: WKScriptMessageHandler {
             captchaViewController.presentationController?.delegate = self
             viewController.present(captchaViewController, animated: true, completion: nil)
         case .hCaptchaFailed:
-            Logger.login.error(category: "Captcha", message: "hCaptcha validation timeout")
+            logger.error(category: "Captcha", message: "hCaptcha validation timeout")
             viewController?.dismiss(animated: true, completion: nil)
             showAutoHiddenHud(style: .error, text: R.string.localizable.validation_timed_out())
             completion?(.timedOut)
@@ -228,16 +227,12 @@ extension Captcha {
         
     }
     
-    private func loadPage(key: String?, scriptTag: String) {
+    private func loadPage(key: String, scriptTag: String) {
         guard let webView = webView else {
             return
         }
         let htmlFileURL = R.file.captchaHtml.url()!
         let htmlString = try! String(contentsOf: htmlFileURL)
-        guard let key else {
-            assertionFailure("Failed to load captcha.html. Probably due to missing of Mixin-Keys.plist")
-            return
-        }
         let keyReplacedHTMLString = htmlString
             .replacingOccurrences(of: Replacement.apiKey, with: key)
             .replacingOccurrences(of: Replacement.scriptTag, with: scriptTag)

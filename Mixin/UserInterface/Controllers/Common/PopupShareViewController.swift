@@ -1,11 +1,13 @@
+import MixinStorage
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 protocol ModernShareContentViewController: UIViewController {
     func shareAsActivity()
     func copyLink()
     func savePhoto()
-    func shareToMixinContact() async throws
+    func shareToMixinContact(session: SignedInSession) async throws
 }
 
 final class PopupShareViewController: UIViewController {
@@ -22,6 +24,7 @@ final class PopupShareViewController: UIViewController {
     @IBOutlet weak var actionHeightConstraint: NSLayoutConstraint!
     @IBOutlet weak var actionBottomConstraint: NSLayoutConstraint!
     
+    private let session: SignedInSession
     private let contentViewController: any ModernShareContentViewController
     private let rebating: String?
     
@@ -29,9 +32,11 @@ final class PopupShareViewController: UIViewController {
     private var sharingHUD: Hud?
     
     init<ContentViewController: ModernShareContentViewController>(
+        session: SignedInSession,
         contentViewController: ContentViewController,
         rebatingCode: Referral.RebatingCode?,
     ) {
+        self.session = session
         self.contentViewController = contentViewController
         self.rebating = if let rebate = rebatingCode?.rebate {
             PercentageFormatter.string(from: rebate, format: .precision, sign: .never)
@@ -143,7 +148,7 @@ final class PopupShareViewController: UIViewController {
                 view.isUserInteractionEnabled = true
             }
             do {
-                try await contentViewController.shareToMixinContact()
+                try await contentViewController.shareToMixinContact(session: session)
             } catch {
                 guard !Task.isCancelled else {
                     return
@@ -231,18 +236,19 @@ final class PopupShareViewController: UIViewController {
 
 extension ModernShareContentViewController {
     
-    func presentShareConfirmation(content: AppCardData.V1Content) throws {
+    @MainActor
+    func presentShareConfirmation(session: SignedInSession, content: AppCardData.V1Content) throws {
         let cardData: AppCardData = .v1(content)
-        var message = Message.createMessage(
-            messageId: UUID().uuidString.lowercased(),
-            conversationId: "",
-            userId: myUserId,
-            category: MessageCategory.APP_CARD.rawValue,
-            status: MessageStatus.SENDING.rawValue,
-            createdAt: Date().toUTCString()
+        let message = Message(
+            messageID: UUID().uuidString.lowercased(),
+            conversationID: "",
+            userID: session.client.userID,
+            category: MessageCategory.appCard.rawValue,
+            content: try JSONEncoder.default.encode(cardData).base64EncodedString(),
+            createdAt: Date().rfc3339String(),
         )
-        message.content = try JSONEncoder.default.encode(cardData).base64EncodedString()
         let confirmation = ExternalSharingConfirmationViewController(
+            session: session,
             sharingContext: ExternalSharingContext(content: .appCard(cardData)),
             message: message,
             webContext: nil,

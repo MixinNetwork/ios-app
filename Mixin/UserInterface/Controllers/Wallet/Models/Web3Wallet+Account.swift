@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 extension Web3Wallet {
     
@@ -10,7 +10,8 @@ extension Web3Wallet {
         case missingPrivateKey
     }
     
-    func bitcoinPrivateKey(pin: String, address: Web3Address) async throws -> Data {
+    func bitcoinPrivateKey(session: SignedInSession, pin: String, address: Web3Address) async throws -> Data {
+        let tip = session.tip
         switch category.knownCase {
         case .classic:
             let path = if let string = address.path {
@@ -18,25 +19,29 @@ extension Web3Wallet {
             } else {
                 try DerivationPath.bitcoin(index: 0)
             }
-            return try await TIP.deriveBitcoinPrivateKey(pin: pin, path: path)
+            return try await tip.deriveBitcoinPrivateKey(pin: pin, path: path)
         case .importedMnemonic:
             guard let pathString = address.path else {
                 throw DerivationError.missingDerivationPath
             }
             let path = try DerivationPath(string: pathString)
-            let encryptedMnemonics = AppGroupKeychain.importedMnemonics(walletID: walletID)
+            let encryptedMnemonics = try await session.client.secrets { [walletID] store in
+                try store.importedMnemonics(walletID: walletID)
+            }
             guard let encryptedMnemonics else {
                 throw DerivationError.missingPrivateKey
             }
-            let key = try await TIP.importedWalletEncryptionKey(pin: pin)
+            let key = try await tip.importedWalletEncryptionKey(pin: pin)
             let mnemonics = try encryptedMnemonics.decrypt(with: key)
             return try mnemonics.checkedDerivationForBitcoin(path: path).privateKey
         case .importedPrivateKey:
-            let encryptedPrivateKey = AppGroupKeychain.importedPrivateKey(walletID: walletID)
+            let encryptedPrivateKey = try await session.client.secrets { [walletID] store in
+                try store.importedPrivateKey(walletID: walletID)
+            }
             guard let encryptedPrivateKey else {
                 throw DerivationError.missingPrivateKey
             }
-            let key = try await TIP.importedWalletEncryptionKey(pin: pin)
+            let key = try await tip.importedWalletEncryptionKey(pin: pin)
             return try encryptedPrivateKey.decrypt(with: key)
         case .watchAddress:
             throw DerivationError.invalidCategory
@@ -45,7 +50,8 @@ extension Web3Wallet {
         }
     }
     
-    func pearlPrivateKey(pin: String, address: Web3Address) async throws -> Data {
+    func pearlPrivateKey(session: SignedInSession, pin: String, address: Web3Address) async throws -> Data {
+        let tip = session.tip
         switch category.knownCase {
         case .classic:
             let path = if let string = address.path {
@@ -53,25 +59,29 @@ extension Web3Wallet {
             } else {
                 try DerivationPath.pearl(index: 0)
             }
-            return try await TIP.derivePearlPrivateKey(pin: pin, path: path)
+            return try await tip.derivePearlPrivateKey(pin: pin, path: path)
         case .importedMnemonic:
             guard let pathString = address.path else {
                 throw DerivationError.missingDerivationPath
             }
             let path = try DerivationPath(string: pathString)
-            let encryptedMnemonics = AppGroupKeychain.importedMnemonics(walletID: walletID)
+            let encryptedMnemonics = try await session.client.secrets { [walletID] store in
+                try store.importedMnemonics(walletID: walletID)
+            }
             guard let encryptedMnemonics else {
                 throw DerivationError.missingPrivateKey
             }
-            let key = try await TIP.importedWalletEncryptionKey(pin: pin)
+            let key = try await tip.importedWalletEncryptionKey(pin: pin)
             let mnemonics = try encryptedMnemonics.decrypt(with: key)
             return try mnemonics.checkedDerivationForPearl(path: path).privateKey
         case .importedPrivateKey:
-            let encryptedPrivateKey = AppGroupKeychain.importedPrivateKey(walletID: walletID)
+            let encryptedPrivateKey = try await session.client.secrets { [walletID] store in
+                try store.importedPrivateKey(walletID: walletID)
+            }
             guard let encryptedPrivateKey else {
                 throw DerivationError.missingPrivateKey
             }
-            let key = try await TIP.importedWalletEncryptionKey(pin: pin)
+            let key = try await tip.importedWalletEncryptionKey(pin: pin)
             return try encryptedPrivateKey.decrypt(with: key)
         case .watchAddress:
             throw DerivationError.invalidCategory
@@ -80,8 +90,9 @@ extension Web3Wallet {
         }
     }
     
-    func evmPrivateKey(pin: String, address: Web3Address) async throws -> Data {
+    func evmPrivateKey(session: SignedInSession, pin: String, address: Web3Address) async throws -> Data {
         let privateKey: Data
+        let tip = session.tip
         switch category.knownCase {
         case .classic:
             let path = if let string = address.path {
@@ -89,25 +100,29 @@ extension Web3Wallet {
             } else {
                 try DerivationPath.evm(index: 0)
             }
-            privateKey = try await TIP.deriveEthereumPrivateKey(pin: pin, path: path)
+            privateKey = try await tip.deriveEthereumPrivateKey(pin: pin, path: path)
         case .importedMnemonic:
             guard let pathString = address.path else {
                 throw DerivationError.missingDerivationPath
             }
             let path = try DerivationPath(string: pathString)
-            let encryptedMnemonics = AppGroupKeychain.importedMnemonics(walletID: walletID)
+            let encryptedMnemonics = try await session.client.secrets { [walletID] store in
+                try store.importedMnemonics(walletID: walletID)
+            }
             guard let encryptedMnemonics else {
                 throw DerivationError.missingPrivateKey
             }
-            let key = try await TIP.importedWalletEncryptionKey(pin: pin)
+            let key = try await tip.importedWalletEncryptionKey(pin: pin)
             let mnemonics = try encryptedMnemonics.decrypt(with: key)
             privateKey = try mnemonics.checkedDerivationForEVM(path: path).privateKey
         case .importedPrivateKey:
-            let encryptedPrivateKey = AppGroupKeychain.importedPrivateKey(walletID: walletID)
+            let encryptedPrivateKey = try await session.client.secrets { [walletID] store in
+                try store.importedPrivateKey(walletID: walletID)
+            }
             guard let encryptedPrivateKey else {
                 throw DerivationError.missingPrivateKey
             }
-            let key = try await TIP.importedWalletEncryptionKey(pin: pin)
+            let key = try await tip.importedWalletEncryptionKey(pin: pin)
             privateKey = try encryptedPrivateKey.decrypt(with: key)
         case .watchAddress:
             throw DerivationError.invalidCategory
@@ -117,7 +132,8 @@ extension Web3Wallet {
         return privateKey
     }
     
-    func solanaPrivateKey(pin: String, address: Web3Address) async throws -> Data {
+    func solanaPrivateKey(session: SignedInSession, pin: String, address: Web3Address) async throws -> Data {
+        let tip = session.tip
         switch category.knownCase {
         case .classic:
             let path = if let string = address.path {
@@ -125,25 +141,29 @@ extension Web3Wallet {
             } else {
                 try DerivationPath.solana(index: 0)
             }
-            return try await TIP.deriveSolanaPrivateKey(pin: pin, path: path)
+            return try await tip.deriveSolanaPrivateKey(pin: pin, path: path)
         case .importedMnemonic:
             guard let pathString = address.path else {
                 throw DerivationError.missingDerivationPath
             }
             let path = try DerivationPath(string: pathString)
-            let encryptedMnemonics = AppGroupKeychain.importedMnemonics(walletID: walletID)
+            let encryptedMnemonics = try await session.client.secrets { [walletID] store in
+                try store.importedMnemonics(walletID: walletID)
+            }
             guard let encryptedMnemonics else {
                 throw DerivationError.missingPrivateKey
             }
-            let key = try await TIP.importedWalletEncryptionKey(pin: pin)
+            let key = try await tip.importedWalletEncryptionKey(pin: pin)
             let mnemonics = try encryptedMnemonics.decrypt(with: key)
             return try mnemonics.checkedDerivationForSolana(path: path).privateKey
         case .importedPrivateKey:
-            let encryptedPrivateKey = AppGroupKeychain.importedPrivateKey(walletID: walletID)
+            let encryptedPrivateKey = try await session.client.secrets { [walletID] store in
+                try store.importedPrivateKey(walletID: walletID)
+            }
             guard let encryptedPrivateKey else {
                 throw DerivationError.missingPrivateKey
             }
-            let key = try await TIP.importedWalletEncryptionKey(pin: pin)
+            let key = try await tip.importedWalletEncryptionKey(pin: pin)
             return try encryptedPrivateKey.decrypt(with: key)
         case .watchAddress:
             throw DerivationError.invalidCategory

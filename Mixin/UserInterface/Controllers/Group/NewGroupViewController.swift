@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinReporting
 
 final class NewGroupViewController: UIViewController {
     
@@ -8,14 +9,16 @@ final class NewGroupViewController: UIViewController {
     @IBOutlet weak var nameTextField: UITextField!
     @IBOutlet weak var createButton: RoundedButton!
     
+    private let session: SignedInSession
     private let randomID = UUID().uuidString.lowercased()
-    private let members: [GroupMemberCandidate]
+    private let members: [UserItem]
     
     private var groupName: String {
         nameTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
     
-    init(members: [GroupMemberCandidate]) {
+    init(session: SignedInSession, members: [UserItem]) {
+        self.session = session
         self.members = members
         let nib = R.nib.newGroupView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -28,7 +31,25 @@ final class NewGroupViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.new_group()
-        loadGroupIcon()
+        Task { [weak self, client = session.client, members] in
+            let account = await client.account
+            let owner = GroupProfileViewController.IconParticipant(
+                userId: account.userID,
+                userFullName: account.fullName,
+                userAvatarUrl: account.avatarURL,
+            )
+            let participants = [owner] + members.prefix(3).map {
+                GroupProfileViewController.IconParticipant(
+                    userId: $0.userId,
+                    userFullName: $0.fullName,
+                    userAvatarUrl: $0.avatarUrl,
+                )
+            }
+            let image = await Task.detached(priority: .userInitiated) {
+                GroupIconMaker.make(participants: participants)
+            }.value
+            self?.groupImageView.image = image
+        }
         nameTextField.delegate = self
         participentLabel.text = R.string.localizable.title_participants_count(members.count + 1)
         createButton.snp.makeConstraints { make in
@@ -50,33 +71,52 @@ final class NewGroupViewController: UIViewController {
         
         createButton.isBusy = true
         
-        // TODO: Create the conversation with a serializable job, which encodes the random id
-        let participants = members.map {
-            ParticipantRequest(userId: $0.userId, role: "")
-        }
+        let client = session.client
         let conversationID = Self.groupConversationID(
-            ownerID: myUserId,
+            ownerID: client.userID,
             groupName: groupName,
-            participantUserIDs: participants.map(\.userId),
-            randomID: randomID
+            participantUserIDs: members.map(\.userId),
+            randomID: randomID,
         )
         let request = CreateConversationRequest(
             conversationID: conversationID,
             name: groupName,
-            category: ConversationCategory.GROUP.rawValue,
-            participants: participants,
-            randomID: randomID
+            category: ConversationCategory.group.rawValue,
+            participants: members.map { ParticipantRequest(userID: $0.userId, role: "") },
+            randomID: randomID,
         )
-        ConversationAPI.createConversation(conversation: request) { [weak self](result) in
-            guard let weakSelf = self else {
-                return
-            }
-            switch result {
-            case let .success(response):
-                weakSelf.saveConversation(response: response)
-            case let .failure(error):
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
-                weakSelf.createButton.isBusy = false
+        Task { [weak self] in
+            defer { self?.createButton.isBusy = false }
+            do {
+                let response = try await client.http.conversations(request)
+                try await client.withMessaging { try await $0.saveConversation(response) }
+                let id = response.conversationID
+                if response.iconURL.isEmpty, let image = self?.groupImageView.image {
+                    do {
+                        try await GroupIconSaver.saveNewGroupIcon(
+                            image: image,
+                            conversationID: id,
+                            client: client,
+                        )
+                    } catch {
+                        if !MixinClientError.isLifecycleInterruption(error) {
+                            ErrorReporting.report(error: error)
+                        }
+                    }
+                }
+                guard let conversation = try await client.conversations.fetchItem(id: id) else {
+                    throw MessagingEngineError.invalidConversation(id)
+                }
+                guard let self else {
+                    return
+                }
+                nameTextField.resignFirstResponder()
+                let vc = ConversationViewController.instance(session: session, conversation: conversation)
+                navigationController?.pushViewController(afterRoot: vc)
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
             }
         }
     }
@@ -98,7 +138,7 @@ extension NewGroupViewController {
         ownerID: String,
         groupName: String,
         participantUserIDs: [String],
-        randomID: String
+        randomID: String,
     ) -> String {
         var id = UUID.uniqueObjectIDString(sorting: [ownerID, groupName])
         id = UUID.uniqueObjectIDString(sorting: [id, randomID])
@@ -107,66 +147,6 @@ extension NewGroupViewController {
             id = UUID.uniqueObjectIDString(sorting: [id, participantID])
         }
         return id
-    }
-    
-    private func loadGroupIcon() {
-        var members = self.members
-        if let account = LoginManager.shared.account {
-            let me = GroupMemberCandidate(account: account)
-            members.insert(me, at: 0)
-        }
-        DispatchQueue.global().async { [weak self] in
-            let groupImage = GroupIconMaker.make(participants: members)
-            DispatchQueue.main.async {
-                self?.groupImageView.image = groupImage
-            }
-        }
-    }
-    
-    private func saveGroupImage(conversationId: String, participants: [ParticipantUser]) -> String? {
-        guard let image = groupImageView.image else {
-            return nil
-        }
-        do {
-            let filename = try GroupIconSaver.save(
-                image: image,
-                forGroupWith: conversationId,
-                participants: participants
-            )
-            guard ConversationDAO.shared.updateGeneratedGroupIcon(conversationID: conversationId, filename: filename) else {
-                try? FileManager.default.removeItem(at: AppGroupContainer.groupIconsUrl.appendingPathComponent(filename))
-                return nil
-            }
-            return filename
-        } catch let GroupIconSaver.Error.fileExists(filename) {
-            return ConversationDAO.shared.updateGeneratedGroupIcon(conversationID: conversationId, filename: filename) ? filename : nil
-        } catch {
-            reporter.report(error: error)
-            return nil
-        }
-    }
-    
-    private func saveConversation(response: ConversationResponse) {
-        DispatchQueue.global().async { [weak self] in
-            let (conversation, participantUsers) = ConversationDAO.shared.createNewConversation(response: response)
-            DispatchQueue.main.async {
-                guard let weakSelf = self else {
-                    return
-                }
-                if response.iconUrl.isEmpty {
-                    let iconURL = weakSelf.saveGroupImage(
-                        conversationId: conversation.conversationId,
-                        participants: participantUsers,
-                    )
-                    if let iconURL {
-                        conversation.iconUrl = iconURL
-                    }
-                }
-                weakSelf.nameTextField.resignFirstResponder()
-                let vc = ConversationViewController.instance(conversation: conversation)
-                weakSelf.navigationController?.pushViewController(afterRoot: vc)
-            }
-        }
     }
     
 }

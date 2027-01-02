@@ -1,6 +1,5 @@
 import UIKit
 import AVFoundation
-import MixinServices
 
 class PlaylistViewController: ResizablePopupViewController {
     

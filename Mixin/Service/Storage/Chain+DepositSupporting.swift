@@ -1,10 +1,11 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinStorage
 
 extension Chain {
     
     var depositSupporting: String {
-        switch chainId {
+        switch chainID {
         case ChainID.eos, ChainID.ripple, ChainID.mobilecoin,
             ChainID.ton, ChainID.solana,
             ChainID.polygon, ChainID.bnbSmartChain, ChainID.base,

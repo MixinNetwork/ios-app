@@ -1,15 +1,21 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class RecoveryContactSelectorViewController: UserItemPeerViewController<PeerCell> {
     
-    private var pin = ""
+    private let session: SignedInSession
+    private let pin: String
     
     private lazy var hud = Hud()
     
-    convenience init(pin: String) {
-        self.init()
+    init(session: SignedInSession, pin: String) {
+        self.session = session
         self.pin = pin
+        super.init(client: session.client)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -43,20 +49,30 @@ final class RecoveryContactSelectorViewController: UserItemPeerViewController<Pe
     }
 
     private func setEmergencyContact(identityNumber: String) {
-        guard let navigationController = navigationController else {
+        guard navigationController != nil else {
             return
         }
         let hud = self.hud
         hud.show(style: .busy, text: "")
-        EmergencyAPI.createContact(identityNumber: identityNumber) { [weak self] (result) in
-            switch result {
-            case .success(let response):
+        Task { [weak self, client] in
+            do {
+                let response = try await client.http.createEmergencyContactVerification(identityNumber: identityNumber)
                 hud.hide()
-                if let weakSelf = self {
-                    let vc = CreateRecoveryContactVerificationCodeViewController(pin: weakSelf.pin, verificationId: response.id, identityNumber: identityNumber)
-                    weakSelf.navigationController?.pushViewController(vc, animated: true)
+                guard let self else {
+                    return
                 }
-            case .failure(let error):
+                let controller = CreateRecoveryContactVerificationCodeViewController(
+                    session: session,
+                    pin: pin,
+                    verificationID: response.id,
+                    identityNumber: identityNumber,
+                )
+                navigationController?.pushViewController(controller, animated: true)
+            } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    hud.hide()
+                    return
+                }
                 hud.set(style: .error, text: error.localizedDescription)
                 hud.scheduleAutoHidden()
             }

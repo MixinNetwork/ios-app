@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class InputReferralCodeViewController: UIViewController {
     
@@ -19,6 +20,7 @@ final class InputReferralCodeViewController: UIViewController {
     @IBOutlet weak var confirmButton: ConfigurationBasedBusyButton!
     @IBOutlet weak var laterButton: UIButton!
     
+    private let session: SignedInSession
     private let initialCode: String?
     private let source: Source
     private let codeCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
@@ -32,7 +34,8 @@ final class InputReferralCodeViewController: UIViewController {
         }
     }
     
-    init(code: String?, source: Source) {
+    init(session: SignedInSession, code: String?, source: Source) {
+        self.session = session
         self.initialCode = code
         self.source = source
         let nib = R.nib.inputReferralCodeView
@@ -110,7 +113,7 @@ final class InputReferralCodeViewController: UIViewController {
             name: UITextField.textDidChangeNotification,
             object: codeField
         )
-        reporter.report(event: .referralInput)
+        EventReporting.report(event: .referralInput)
     }
     
     @IBAction func startInput(_ sender: Any) {
@@ -125,29 +128,23 @@ final class InputReferralCodeViewController: UIViewController {
         errorDescriptionLabel.isHidden = true
         isBusy = true
         AppsFlyerService.shared.clearPendingReferralCode()
-        Task { [weak self] in
+        Task { [weak self, session] in
             do {
-                let info = try await ReferralAPI.referralCodeInfo(code: code)
+                let info = try await session.client.http.referralCodeInfo(code: code)
                 guard
                     let percent = Decimal(string: info.inviteePercent, locale: .enUSPOSIX),
                     let percentage = NumberFormatter.percentage.string(decimal: percent)
                 else {
                     throw RequestError.invalidPercent
                 }
-                let inviter: UserItem
-                if let user = UserDAO.shared.getUser(userId: info.inviterUserID) {
-                    inviter = user
-                } else {
-                    let response = try await UserAPI.user(userID: info.inviterUserID)
-                    UserDAO.shared.updateUsers(users: [response])
-                    inviter = UserItem.createUser(from: response)
-                }
+                let inviter = try await session.client.localOrRemoteUser(id: info.inviterUserID)
                 await MainActor.run {
                     guard let self, let presentingViewController = self.presentingViewController else {
                         return
                     }
                     self.isBusy = false
                     let apply = ApplyReferralCodeViewController(
+                        session: session,
                         code: info.code,
                         precentage: percentage,
                         inviter: inviter
@@ -170,7 +167,7 @@ final class InputReferralCodeViewController: UIViewController {
     @IBAction func close(_ sender: Any) {
         presentingViewController?.dismiss(animated: true)
         AppsFlyerService.shared.clearPendingReferralCode()
-        reporter.report(event: .referralEnd, tags: ["status": "cancel"])
+        EventReporting.report(event: .referralEnd, tags: ["status": "cancel"])
     }
     
     @objc private func detectCode() {
@@ -223,7 +220,7 @@ extension InputReferralCodeViewController: UIAdaptivePresentationControllerDeleg
     }
     
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        reporter.report(event: .referralEnd, tags: ["status": "cancel"])
+        EventReporting.report(event: .referralEnd, tags: ["status": "cancel"])
     }
     
 }

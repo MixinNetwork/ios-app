@@ -1,5 +1,6 @@
+import MixinClient
 import UIKit
-import MixinServices
+import MixinFoundation
 
 final class TransactionStatusLabel: InsetLabel {
     

@@ -1,5 +1,6 @@
+import MixinFoundation
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ConversationInputTextView: PlaceholderTextView {
     

@@ -4,9 +4,9 @@ final class VerifyMobileNumberPINValidationViewController: FullscreenPINValidati
     
     private let intent: MobileNumberVerificationContext.Intent
     
-    init(intent: MobileNumberVerificationContext.Intent) {
+    init(session: SignedInSession, intent: MobileNumberVerificationContext.Intent) {
         self.intent = intent
-        super.init()
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -15,7 +15,7 @@ final class VerifyMobileNumberPINValidationViewController: FullscreenPINValidati
     
     override func pinIsVerified(pin: String) {
         let context = MobileNumberVerificationContext(intent: intent, pin: pin)
-        let number = VerifyMobileNumberInputNumberViewController(context: context)
+        let number = VerifyMobileNumberInputNumberViewController(session: session, context: context)
         navigationController?.pushViewController(replacingCurrent: number, animated: true)
     }
     

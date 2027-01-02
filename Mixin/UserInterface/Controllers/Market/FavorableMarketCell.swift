@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class FavorableMarketCell: UICollectionViewCell {
     
@@ -52,21 +53,26 @@ final class FavorableMarketCell: UICollectionViewCell {
         delegate?.favorableMarketCellWantsToggleFavorite(self)
     }
     
-    func reloadData(market: FavorableMarket, info: CryptoMarketDisplayInfo) {
+    func reloadData(
+        market: FavorableMarket,
+        info: CryptoMarketDisplayInfo,
+        changePeriod: MarketChangePeriod,
+        currency: FiatCurrency,
+    ) {
         favoriteButton.setFavorite(market.isFavorite, animated: false)
         iconView.setIcon(tokenIconURL: URL(string: market.iconURL))
         symbolLabel.text = market.symbol
         switch info {
         case .volume:
             rankLabel.isHidden = true
-            infoLabel.text = R.string.localizable.volume_label(market.prettyVolume)
+            infoLabel.text = R.string.localizable.volume_label(market.prettyVolume(currency: currency))
         case .marketCap:
             rankLabel.text = market.marketCapRank
             rankLabel.isHidden = false
-            infoLabel.text = market.localizedMarketCap
+            infoLabel.text = market.localizedMarketCap(currency: currency)
         }
-        priceLabel.text = market.localizedPrice
-        switch AppGroupUserDefaults.User.cryptoMarketChangePeriod {
+        priceLabel.text = market.localizedPrice(currency: currency)
+        switch changePeriod {
         case .twentyFourHours:
             chartImageView.setChartImage(url: market.sparklineIn24HURL)
             changeLabel.text = market.localizedPriceChangePercentage24H

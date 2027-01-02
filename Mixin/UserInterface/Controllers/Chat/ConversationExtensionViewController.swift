@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 import SnapKit
 
 class ConversationExtensionViewController: UIViewController, ConversationAccessible {
@@ -142,11 +142,13 @@ extension ConversationExtensionViewController: UICollectionViewDelegate {
             }
         } else {
             let app = apps[indexPath.row - fixedExtensions.count].app
-            if let conversationId = composer?.conversationId {
-                let verified = UserDAO.shared.isVerified(userID: app.appId)
-                UIApplication.shared.homeNavigationController?.pushWebViewController(
-                    context: .init(conversationID: conversationId, app: app, isAppVerified: verified),
-                )
+            if let composer {
+                Task {
+                    let (_, verified) = await composer.client.appEnvironment(userID: app.appId)
+                    UIApplication.shared.homeNavigationController?.pushWebViewController(
+                        context: .init(conversationID: composer.conversationId, app: app, isAppVerified: verified),
+                    )
+                }
             }
         }
     }

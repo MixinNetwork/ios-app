@@ -1,5 +1,6 @@
+import MixinMarkdown
 import UIKit
-import MixinServices
+import MixinClient
 
 class PostMessageViewModel: DetailInfoMessageViewModel, BackgroundedTrailingInfoViewModel {
     
@@ -32,7 +33,7 @@ class PostMessageViewModel: DetailInfoMessageViewModel, BackgroundedTrailingInfo
         }
     }()
     
-    override init(message: MessageItem) {
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
         let previewableMarkdown: String = {
             var lines = [String]()
             (message.content ?? "").enumerateLines { (line, stop) in
@@ -50,7 +51,7 @@ class PostMessageViewModel: DetailInfoMessageViewModel, BackgroundedTrailingInfo
             maxNumberOfLines: frameEstimationMaxLineCount,
             continuesAfterFirstImage: true,
         )
-        super.init(message: message)
+        super.init(message: message, fonts: fonts)
     }
     
     override func layout(width: CGFloat, style: MessageViewModel.Style) {

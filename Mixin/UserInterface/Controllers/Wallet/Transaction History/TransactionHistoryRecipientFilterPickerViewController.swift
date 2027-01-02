@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol TransactionHistoryRecipientFilterPickerViewControllerDelegate: AnyObject {
     
@@ -22,6 +22,8 @@ final class TransactionHistoryRecipientFilterPickerViewController: TransactionHi
         static let selectedPeer = "sp"
         static let selectedToken = "st"
     }
+    
+    let session: SignedInSession
     
     weak var delegate: TransactionHistoryRecipientFilterPickerViewControllerDelegate?
     
@@ -53,7 +55,8 @@ final class TransactionHistoryRecipientFilterPickerViewController: TransactionHi
         isSearching ? addressSearchResults : addresses
     }
     
-    init(segments: Set<Segment>, users: [UserItem], addresses: [AddressItem]) {
+    init(session: SignedInSession, segments: Set<Segment>, users: [UserItem], addresses: [AddressItem]) {
+        self.session = session
         self.segments = segments
         self.currentSegment = segments.contains(.user) ? .user : .address
         super.init()
@@ -119,32 +122,28 @@ final class TransactionHistoryRecipientFilterPickerViewController: TransactionHi
         }
         
         if segments.contains(.user) {
-            queue.addOperation { [weak self] in
-                let users = UserDAO.shared.contacts()
-                DispatchQueue.main.sync {
-                    // Do not check cancellation, init op is not cancellable
-                    guard let self else {
-                        return
+            Task { [session] in
+                do {
+                    users = try await session.client.readChat { chat in
+                        try chat.contacts(UserItem.self)
                     }
-                    self.users = users
-                    if self.currentSegment == .user {
-                        self.reloadCurrentSegment()
+                    if currentSegment == .user {
+                        reloadCurrentSegment()
                     }
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "TransactionHistoryRecipientFilterPickerViewController")
                 }
             }
         }
         if segments.contains(.address) {
-            queue.addOperation() { [weak self] in
-                let addresses = AddressDAO.shared.addressItems()
-                DispatchQueue.main.sync {
-                    // Do not check cancellation, init op is not cancellable
-                    guard let self else {
-                        return
+            Task { [session] in
+                do {
+                    addresses = try await session.client.withdrawalAddressItems()
+                    if currentSegment == .address {
+                        reloadCurrentSegment()
                     }
-                    self.addresses = addresses
-                    if self.currentSegment == .address {
-                        self.reloadCurrentSegment()
-                    }
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "TransactionHistoryRecipientFilterPickerViewController")
                 }
             }
         }

@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 class AuthorizationsContentViewController: UIViewController {
     

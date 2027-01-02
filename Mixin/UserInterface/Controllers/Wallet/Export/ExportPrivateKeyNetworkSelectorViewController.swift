@@ -1,14 +1,17 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ExportPrivateKeyNetworkSelectorViewController: UIViewController {
+    
+    let session: SignedInSession
     
     private let wallet: Web3Wallet
     private let mnemonics: EncryptedBIP39Mnemonics
     
     private var networks: [Web3WalletNetwork] = []
     
-    init(wallet: Web3Wallet, mnemonics: EncryptedBIP39Mnemonics) {
+    init(session: SignedInSession, wallet: Web3Wallet, mnemonics: EncryptedBIP39Mnemonics) {
+        self.session = session
         self.wallet = wallet
         self.mnemonics = mnemonics
         super.init(nibName: nil, bundle: nil)
@@ -53,11 +56,13 @@ final class ExportPrivateKeyNetworkSelectorViewController: UIViewController {
         collectionView.dataSource = self
         collectionView.delegate = self
         
-        DispatchQueue.global().async { [wallet, collectionView] in
-            let networks = Web3AddressDAO.shared.networks(walletID: wallet.walletID)
-            DispatchQueue.main.async {
+        Task { [session, wallet, collectionView] in
+            do {
+                let networks = try await session.web3Store.addresses.networks(walletID: wallet.walletID)
                 self.networks = networks
                 collectionView.reloadData()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "ExportPrivateKeyNetworkSelectorViewController")
             }
         }
     }
@@ -95,14 +100,15 @@ extension ExportPrivateKeyNetworkSelectorViewController: UICollectionViewDelegat
         }
         do {
             let path = try DerivationPath(string: network.path)
-            presentingViewController?.dismiss(animated: true) { [mnemonics] in
+            presentingViewController?.dismiss(animated: true) { [session, mnemonics] in
                 let introduction = AddWalletIntroductionViewController(
+                    session: session,
                     action: .exportSecret(.privateKeyFromMnemonics(mnemonics, kind, path))
                 )
                 UIApplication.shared.homeNavigationController?.pushViewController(introduction, animated: true)
             }
         } catch {
-            Logger.general.error(category: "ExportPrivateKey", message: "\(error)")
+            session.client.logs.general.error(category: "ExportPrivateKey", message: "\(error)")
         }
     }
     

@@ -1,4 +1,5 @@
-import MixinServices
+import MessagingEngine
+import MixinClient
 
 extension SystemConversationAction {
     
@@ -9,6 +10,7 @@ extension SystemConversationAction {
     }
     
     static func getSystemMessage(
+        currentUserID: String?,
         actionName: String?,
         userId: String,
         userFullName: String,
@@ -18,24 +20,24 @@ extension SystemConversationAction {
         style: ExpirationMessageStyle,
     ) -> String {
         let action = actionName ?? ""
-        let isParticipantMyself = participantId == myUserId
-        let operatorName = userId == myUserId ? R.string.localizable.you() : userFullName
+        let isParticipantMyself = participantId == currentUserID
+        let operatorName = userId == currentUserID ? R.string.localizable.you() : userFullName
         let participantName = isParticipantMyself ? R.string.localizable.you() : participantFullName ?? ""
         let operateeName = isParticipantMyself ? R.string.localizable.you().lowercased() : participantFullName ?? ""
         switch action {
-        case SystemConversationAction.CREATE.rawValue:
+        case SystemConversationAction.create.rawValue:
             return R.string.localizable.created_this_group(operatorName)
-        case SystemConversationAction.ADD.rawValue:
+        case SystemConversationAction.add.rawValue:
             return R.string.localizable.chat_group_add(operatorName, operateeName)
-        case SystemConversationAction.REMOVE.rawValue:
+        case SystemConversationAction.remove.rawValue:
             return R.string.localizable.chat_group_remove(operatorName, operateeName)
-        case SystemConversationAction.JOIN.rawValue:
+        case SystemConversationAction.join.rawValue:
             return R.string.localizable.chat_group_join(participantName)
-        case SystemConversationAction.EXIT.rawValue:
+        case SystemConversationAction.exit.rawValue:
             return R.string.localizable.chat_group_exit(participantName)
-        case SystemConversationAction.ROLE.rawValue:
+        case SystemConversationAction.role.rawValue:
             return R.string.localizable.now_an_addmin(participantName)
-        case SystemConversationAction.EXPIRE.rawValue:
+        case SystemConversationAction.expire.rawValue:
             if let expireIn = content?.int64Value {
                 if expireIn > 0 {
                     let title = ExpiredMessageDurationFormatter.string(from: expireIn)

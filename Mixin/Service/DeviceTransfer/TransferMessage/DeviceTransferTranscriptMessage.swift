@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct DeviceTransferTranscriptMessage {
     
@@ -32,14 +32,14 @@ struct DeviceTransferTranscriptMessage {
     let caption: String?
     
     init(transcriptMessage: TranscriptMessage, to platform: DeviceTransferPlatform) {
-        transcriptId = transcriptMessage.transcriptId
-        messageId = transcriptMessage.messageId
-        userId = transcriptMessage.userId
+        transcriptId = transcriptMessage.transcriptID
+        messageId = transcriptMessage.messageID
+        userId = transcriptMessage.userID
         userFullName = transcriptMessage.userFullName
         category = transcriptMessage.category
         createdAt = transcriptMessage.createdAt
         content = transcriptMessage.content
-        mediaUrl = transcriptMessage.mediaUrl
+        mediaUrl = transcriptMessage.mediaURL
         mediaName = transcriptMessage.mediaName
         mediaSize = transcriptMessage.mediaSize
         mediaWidth = transcriptMessage.mediaWidth
@@ -50,50 +50,52 @@ struct DeviceTransferTranscriptMessage {
         case .iOS:
             mediaStatus = transcriptMessage.mediaStatus
         case .other:
-            mediaStatus = transcriptMessage.mediaStatus == MediaStatus.PENDING.rawValue ? MediaStatus.CANCELED.rawValue : transcriptMessage.mediaStatus
+            mediaStatus = transcriptMessage.mediaStatus == MediaStatus.pending.rawValue ? MediaStatus.canceled.rawValue : transcriptMessage.mediaStatus
         }
         mediaWaveform = transcriptMessage.mediaWaveform
         thumbImage = transcriptMessage.thumbImage
-        thumbUrl = transcriptMessage.thumbUrl
+        thumbUrl = transcriptMessage.thumbURL
         mediaKey = transcriptMessage.mediaKey
         mediaDigest = transcriptMessage.mediaDigest
         mediaCreatedAt = transcriptMessage.mediaCreatedAt
-        stickerId = transcriptMessage.stickerId
-        sharedUserId = transcriptMessage.sharedUserId
+        stickerId = transcriptMessage.stickerID
+        sharedUserId = transcriptMessage.sharedUserID
         mentions = transcriptMessage.mentions
-        quoteMessageId = transcriptMessage.quoteMessageId
+        quoteMessageId = transcriptMessage.quoteID
         quoteContent = transcriptMessage.quoteContent
         caption = transcriptMessage.caption
     }
     
     func toTranscriptMessage() -> TranscriptMessage {
-        TranscriptMessage(transcriptId: transcriptId,
-                          messageId: messageId,
-                          userId: userId,
-                          userFullName: userFullName,
-                          category: category,
-                          createdAt: createdAt,
-                          content: content,
-                          mediaUrl: mediaUrl,
-                          mediaName: mediaName,
-                          mediaSize: mediaSize,
-                          mediaWidth: mediaWidth,
-                          mediaHeight: mediaHeight,
-                          mediaMimeType: mediaMimeType,
-                          mediaDuration:mediaDuration,
-                          mediaStatus: mediaStatus,
-                          mediaWaveform: mediaWaveform,
-                          thumbImage: thumbImage,
-                          thumbUrl: thumbUrl,
-                          mediaKey: mediaKey,
-                          mediaDigest: mediaDigest,
-                          mediaCreatedAt: mediaCreatedAt,
-                          stickerId: stickerId,
-                          sharedUserId: sharedUserId,
-                          mentions: mentions,
-                          quoteMessageId: quoteMessageId,
-                          quoteContent: quoteContent,
-                          caption: caption)
+        TranscriptMessage(
+            transcriptID: transcriptId,
+            messageID: messageId,
+            userID: userId,
+            userFullName: userFullName,
+            category: category,
+            createdAt: createdAt,
+            content: content,
+            mediaURL: mediaUrl,
+            mediaName: mediaName,
+            mediaSize: mediaSize,
+            mediaWidth: mediaWidth,
+            mediaHeight: mediaHeight,
+            mediaMimeType: mediaMimeType,
+            mediaDuration: mediaDuration,
+            mediaStatus: mediaStatus,
+            mediaWaveform: mediaWaveform,
+            thumbImage: thumbImage,
+            thumbURL: thumbUrl,
+            mediaKey: mediaKey,
+            mediaDigest: mediaDigest,
+            mediaCreatedAt: mediaCreatedAt,
+            stickerID: stickerId,
+            sharedUserID: sharedUserId,
+            mentions: mentions,
+            quoteID: quoteMessageId,
+            quoteContent: quoteContent,
+            caption: caption,
+        )
     }
 }
 

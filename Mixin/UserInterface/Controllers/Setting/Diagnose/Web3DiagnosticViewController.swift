@@ -1,7 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class Web3DiagnosticViewController: SettingsTableViewController {
+    
+    private let session: SignedInSession
     
     private let dataSource = SettingsDataSource(sections: [
         SettingsSection(rows: [
@@ -39,6 +41,15 @@ final class Web3DiagnosticViewController: SettingsTableViewController {
             SettingsRow(title: "Reveal Outputs", accessory: .disclosure),
         ]),
     ])
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -86,28 +97,58 @@ extension Web3DiagnosticViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         switch (indexPath.section, indexPath.row) {
         case (0, 0):
-            WalletConnectService.shared.disconnectAllSessions()
+            session.walletConnect.disconnectAllSessions()
             showAutoHiddenHud(style: .notification, text: R.string.localizable.done())
         case (1, 0):
-            Web3TransactionDAO.shared.deleteAll()
-            for walletID in Web3WalletDAO.shared.walletIDs() {
-                let destinations = Web3AddressDAO.shared.destinations(walletID: walletID)
-                Web3PropertiesDAO.shared.deleteTransactionOffset(addresses: destinations)
+            let web3Store = session.web3Store
+            Task { @MainActor in
+                do {
+                    try await web3Store.transactions.deleteAll()
+                    let walletIDs = try await web3Store.wallets.walletIDs()
+                    for walletID in walletIDs {
+                        let destinations = try await web3Store.addresses.destinations(walletID: walletID)
+                        try await web3Store.properties.deleteTransactionOffset(addresses: Array(destinations))
+                    }
+                    showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+                } catch {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
             }
-            showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
         case (3, 0):
-            AppGroupKeychain.deleteAllImportedMnemonics()
-            AppGroupKeychain.deleteAllImportedPrivateKey()
-            showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+            Task {
+                do {
+                    try await session.client.secrets { store in
+                        try store.removeData(for: .importedWalletMnemonics)
+                        try store.removeData(for: .importedWalletPrivateKeys)
+                    }
+                    showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+                } catch {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
+            }
         case (4, 0):
-            Web3OrderDAO.shared.deleteAll()
-            Web3PropertiesDAO.shared.deleteAllOrderOffsets()
-            showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+            let web3Store = session.web3Store
+            Task { @MainActor in
+                do {
+                    try await web3Store.orders.deleteAll()
+                    try await web3Store.properties.deleteAllOrderOffsets()
+                    showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+                } catch {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
+            }
         case (5, 0):
-            SafeWalletDAO.shared.replace(wallets: [], tokens: []) { }
-            showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+            let web3Store = session.web3Store
+            Task { @MainActor in
+                do {
+                    try await web3Store.safeWallets.replace(wallets: [], tokens: [])
+                    showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+                } catch {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
+            }
         case (6, 0):
-            let outputs = Web3OutputsViewController(token: nil)
+            let outputs = Web3OutputsViewController(web3Store: session.web3Store, token: nil)
             navigationController?.pushViewController(outputs, animated: true)
         default:
             break

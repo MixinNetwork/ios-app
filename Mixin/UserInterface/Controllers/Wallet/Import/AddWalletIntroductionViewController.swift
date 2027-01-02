@@ -1,4 +1,5 @@
 import UIKit
+import MixinClient
 
 final class AddWalletIntroductionViewController: IntroductionViewController {
     
@@ -7,9 +8,12 @@ final class AddWalletIntroductionViewController: IntroductionViewController {
         case exportSecret(ExportingSecret)
     }
     
+    let session: SignedInSession
+    
     private let action: Action
     
-    init(action: Action) {
+    init(session: SignedInSession, action: Action) {
+        self.session = session
         self.action = action
         super.init()
     }
@@ -93,15 +97,15 @@ final class AddWalletIntroductionViewController: IntroductionViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: nil)
+        CustomerServiceViewController.invoke(session: session, reportingTags: nil)
     }
     
     @objc private func proceed(_ sender: Any) {
         let validation = switch action {
         case .addWallet(let method):
-            AddWalletPINValidationViewController(action: .addWallet(method))
+            AddWalletPINValidationViewController(session: session, action: .addWallet(method))
         case .exportSecret(let secret):
-            ExportImportedSecretValidationViewController(secret: secret)
+            ExportImportedSecretValidationViewController(session: session, secret: secret)
         }
         navigationController?.pushViewController(replacingCurrent: validation, animated: true)
     }

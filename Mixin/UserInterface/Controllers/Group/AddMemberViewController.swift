@@ -1,33 +1,35 @@
 import UIKit
-import MixinServices
+import MixinClient
 
-class AddMemberViewController: PeerViewController<[UserItem], CheckmarkPeerCell, UserSearchResult> {
+final class AddMemberViewController: PeerViewController<[UserItem], CheckmarkPeerCell, UserSearchResult> {
+    
+    private let session: SignedInSession
+    private let conversationID: String?
     
     private var addMemberButton: UIBarButtonItem?
-    
-    private var conversationId: String? = nil
-    private var alreadyInGroupUserIds = Set<String>()
-    private var selectedUserIds = Set<String>()
+    private var alreadyInGroupUserIDs = Set<String>()
+    private var selectedUserIDs = Set<String>()
     private var selectedUsers = [UserItem]() {
         didSet {
-            selectionsDidChange()
+            updateSubtitle()
+            addMemberButton?.isEnabled = !selectedUsers.isEmpty
         }
     }
     
-    private var isAppendingMembersToAnExistedGroup: Bool {
-        return conversationId != nil
+    init(session: SignedInSession, appendingTo conversationID: String?) {
+        self.session = session
+        self.conversationID = conversationID
+        super.init(client: session.client)
     }
     
-    class func instance(appendingMembersToConversationId conversationId: String? = nil) -> UIViewController {
-        let vc = AddMemberViewController()
-        vc.conversationId = conversationId
-        return vc
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.titleView = NavigationTitleView(title: R.string.localizable.add_participants())
-        let rightButtonTitle = if isAppendingMembersToAnExistedGroup {
+        let rightButtonTitle = if conversationID != nil {
             R.string.localizable.done()
         } else {
             R.string.localizable.next()
@@ -56,71 +58,77 @@ class AddMemberViewController: PeerViewController<[UserItem], CheckmarkPeerCell,
             }
         }
         
-        let conversationId = self.conversationId
-        initDataOperation.addExecutionBlock { [weak self] in
-            let objcAccessibleUsers = UserDAO.shared.contacts()
-                .map(ObjcAccessibleUser.init)
-            let (titles, objcUsers) = UILocalizedIndexedCollation.current()
-                .catalog(objcAccessibleUsers, usingSelector: #selector(getter: ObjcAccessibleUser.fullName))
-            let users = objcUsers.map({ $0.map({ $0.user }) })
-            let participantUserIds: Set<String>
-            if let conversationId = conversationId {
-                let participants = ParticipantDAO.shared.participants(conversationId: conversationId)
-                participantUserIds = Set(participants.map({ $0.userId }))
-            } else {
-                participantUserIds = Set()
-            }
-            guard let weakSelf = self else {
-                return
-            }
-            DispatchQueue.main.sync {
-                weakSelf.sectionTitles = titles
-                weakSelf.models = users
-                weakSelf.alreadyInGroupUserIds = participantUserIds
-                weakSelf.updateSubtitle()
-                weakSelf.tableView.reloadData()
+        Task { [weak self, client, conversationID] in
+            do {
+                let (contacts, participantIDs) = try await client.readChat { chat in
+                    let contacts = try chat.contacts(UserItem.self)
+                    let ids = try conversationID.map { try chat.messengerParticipantIDs(conversationID: $0) } ?? []
+                    return (contacts, ids)
+                }
+                guard let self else {
+                    return
+                }
+                let (titles, sections) = UILocalizedIndexedCollation.current().catalog(
+                    contacts.map(ObjcAccessibleUser.init),
+                    usingSelector: #selector(getter: ObjcAccessibleUser.fullName),
+                )
+                sectionTitles = titles
+                models = sections.map { $0.map(\.user) }
+                alreadyInGroupUserIDs = participantIDs
+                updateSubtitle()
+                if let searchingKeyword {
+                    search(keyword: searchingKeyword)
+                } else {
+                    tableView.reloadData()
+                    textFieldEditingChanged(searchBoxView.textField)
+                }
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
             }
         }
-        queue.addOperation(initDataOperation)
     }
     
     override func search(keyword: String) {
-        queue.operations
-            .filter({ $0 != initDataOperation })
-            .forEach({ $0.cancel() })
+        queue.cancelAllOperations()
         let op = BlockOperation()
-        let users = self.models
-        op.addExecutionBlock { [unowned op, weak self] in
-            guard self != nil, !op.isCancelled else {
+        op.addExecutionBlock { [unowned op, weak self, models] in
+            guard !op.isCancelled else {
                 return
             }
-            let searchResult = users.flatMap({ $0 })
-                .filter({ $0.matches(lowercasedKeyword: keyword) })
-                .map({ UserSearchResult(user: $0, keyword: keyword) })
+            let results = models.joined()
+                .filter { $0.matches(lowercasedKeyword: keyword) }
+                .map { UserSearchResult(user: $0, keyword: keyword) }
             DispatchQueue.main.sync {
-                guard let weakSelf = self, !op.isCancelled else {
+                guard let self, !op.isCancelled else {
                     return
                 }
-                weakSelf.searchingKeyword = keyword
-                weakSelf.searchResults = [searchResult]
-                weakSelf.tableView.reloadData()
-                weakSelf.reloadTableViewSelections()
+                self.searchingKeyword = keyword
+                self.searchResults = [results]
+                self.tableView.reloadData()
+                self.reloadTableViewSelections()
             }
         }
         queue.addOperation(op)
+    }
+    
+    override func stopSearching() {
+        queue.cancelAllOperations()
+        super.stopSearching()
     }
     
     override func reloadTableViewSelections() {
         super.reloadTableViewSelections()
         if isSearching {
             enumerateSearchResults { result, indexPath, _ in
-                if selectedUserIds.contains(result.user.userId) {
+                if selectedUserIDs.contains(result.user.userId) {
                     tableView.selectRow(at: indexPath, animated: false, scrollPosition: .none)
                 }
             }
         } else {
             for (section, users) in models.enumerated() {
-                for (row, user) in users.enumerated() where selectedUserIds.contains(user.userId){
+                for (row, user) in users.enumerated() where selectedUserIDs.contains(user.userId) {
                     let indexPath = IndexPath(row: row, section: section)
                     tableView.selectRow(at: indexPath, animated: false, scrollPosition: .none)
                 }
@@ -138,9 +146,7 @@ class AddMemberViewController: PeerViewController<[UserItem], CheckmarkPeerCell,
             user = models[indexPath.section][indexPath.row]
             cell.render(user: user)
         }
-        if alreadyInGroupUserIds.contains(user.userId) {
-            cell.isForceSelected = true
-        }
+        cell.isForceSelected = alreadyInGroupUserIDs.contains(user.userId)
     }
     
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -153,12 +159,12 @@ class AddMemberViewController: PeerViewController<[UserItem], CheckmarkPeerCell,
     
     override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
         let user = self.user(at: indexPath)
-        if alreadyInGroupUserIds.contains(user.userId) {
+        if alreadyInGroupUserIDs.contains(user.userId) {
             return nil
-        } else if selectedUserIds.count + alreadyInGroupUserIds.count == maxGroupMemberCount {
+        } else if selectedUserIDs.count + alreadyInGroupUserIDs.count == maxGroupMemberCount {
             showAutoHiddenHud(style: .error, text: R.string.localizable.group_participant_add_full())
             return nil
-        } else if selectedUserIds.count == 50 {
+        } else if selectedUserIDs.count == 50 {
             showAutoHiddenHud(style: .error, text: R.string.localizable.group_participant_add_limit())
             return nil
         } else {
@@ -168,7 +174,7 @@ class AddMemberViewController: PeerViewController<[UserItem], CheckmarkPeerCell,
     
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let user = self.user(at: indexPath)
-        let inserted = selectedUserIds.insert(user.userId).inserted
+        let inserted = selectedUserIDs.insert(user.userId).inserted
         if inserted {
             selectedUsers.append(user)
         }
@@ -180,23 +186,18 @@ class AddMemberViewController: PeerViewController<[UserItem], CheckmarkPeerCell,
             return
         }
         selectedUsers.remove(at: idx)
-        selectedUserIds.remove(user.userId)
+        selectedUserIDs.remove(user.userId)
     }
     
     override func sectionIndexTitles(for tableView: UITableView) -> [String]? {
         isSearching ? nil : sectionTitles
     }
     
-    private func selectionsDidChange() {
-        updateSubtitle()
-        addMemberButton?.isEnabled = !selectedUsers.isEmpty
-    }
-    
     private func updateSubtitle() {
         guard let titleView = navigationItem.titleView as? NavigationTitleView else {
             return
         }
-        titleView.subtitle = "\(selectedUsers.count + alreadyInGroupUserIds.count)/\(maxGroupMemberCount)"
+        titleView.subtitle = "\(selectedUsers.count + alreadyInGroupUserIDs.count)/\(maxGroupMemberCount)"
     }
     
     private func user(at indexPath: IndexPath) -> UserItem {
@@ -208,28 +209,26 @@ class AddMemberViewController: PeerViewController<[UserItem], CheckmarkPeerCell,
     }
     
     @objc private func addMember(_ sender: UIBarButtonItem) {
-        if let conversationId = conversationId {
-            let userIds = selectedUsers.map { $0.userId }
-            navigationItem.rightBarButtonItem = .busyIndicator()
-            ConversationAPI.addParticipant(
-                conversationId: conversationId,
-                participantUserIds: userIds,
-            ) { [weak self] (result) in
-                guard let self else {
-                    return
-                }
-                self.navigationItem.rightBarButtonItem = self.addMemberButton
-                switch result {
-                case .success:
-                    self.navigationController?.popViewController(animated: true)
-                case let .failure(error):
+        guard let conversationID else {
+            let newGroup = NewGroupViewController(session: session, members: selectedUsers)
+            navigationController?.pushViewController(newGroup, animated: true)
+            return
+        }
+        let userIDs = selectedUsers.map(\.userId)
+        navigationItem.rightBarButtonItem = .busyIndicator()
+        Task { [weak self, client] in
+            defer { self?.navigationItem.rightBarButtonItem = self?.addMemberButton }
+            do {
+                try await client.http.addGroupParticipants(
+                    conversationID: conversationID,
+                    userIDs: userIDs,
+                )
+                self?.navigationController?.popViewController(animated: true)
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
                     showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
-        } else {
-            let members = selectedUsers.map(GroupMemberCandidate.init)
-            let newGroup = NewGroupViewController(members: members)
-            navigationController?.pushViewController(newGroup, animated: true)
         }
     }
     

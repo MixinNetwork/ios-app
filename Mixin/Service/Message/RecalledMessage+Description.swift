@@ -1,25 +1,45 @@
-import MixinServices
+import MixinClient
 
 enum RecalledMessage {
-
-    static func description(item: MessageItem) -> String {
+    
+    static func description(item: MessageItem, currentUserID: String?) -> String {
         if let participantUserId = item.participantUserId {
-            description(actorId: participantUserId, actorName: item.participantFullName)
+            description(
+                actorID: participantUserId,
+                actorName: item.participantFullName,
+                currentUserID: currentUserID,
+            )
         } else {
-            description(actorId: item.userId, actorName: item.userFullName)
+            description(
+                actorID: item.userId,
+                actorName: item.userFullName,
+                currentUserID: currentUserID,
+            )
         }
     }
-
-    static func description(item: ConversationItem) -> String {
+    
+    static func description(item: ConversationItem, currentUserID: String?) -> String {
         if let participantUserId = item.participantUserId {
-            description(actorId: participantUserId, actorName: item.participantFullName)
+            description(
+                actorID: participantUserId,
+                actorName: item.participantFullName,
+                currentUserID: currentUserID,
+            )
         } else {
-            description(actorId: item.senderId, actorName: item.senderFullName)
+            description(
+                actorID: item.senderId,
+                actorName: item.senderFullName,
+                currentUserID: currentUserID,
+            )
         }
     }
-
-    private static func description(actorId: String, actorName: String?) -> String {
-        if actorId == myUserId {
+    
+    private static func description(
+        actorID: String,
+        actorName: String?,
+        currentUserID: String?,
+    ) -> String {
+        if let currentUserID, actorID == currentUserID {
             return R.string.localizable.you_deleted_this_message()
         } else if let actorName, !actorName.isEmpty {
             return R.string.localizable.deleted_this_message(actorName)
@@ -27,5 +47,5 @@ enum RecalledMessage {
             return R.string.localizable.this_message_was_deleted()
         }
     }
-
+    
 }

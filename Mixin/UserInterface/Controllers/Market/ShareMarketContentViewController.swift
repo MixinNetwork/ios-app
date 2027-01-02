@@ -1,6 +1,7 @@
 import UIKit
+import MixinClient
 import LinkPresentation
-import MixinServices
+import MixinFoundation
 
 final class ShareMarketContentViewController: UIViewController {
     
@@ -29,16 +30,19 @@ final class ShareMarketContentViewController: UIViewController {
     private let localizedPrice: String
     private let reportingType: String
     private let obiContent: ShareObiView.Content
+    private let client: MixinClient
     private let contentMargin: CGFloat = 28
     
     init(
+        client: MixinClient,
         market: Market,
         points: [ChartView.Point],
         rebatingCode: Referral.RebatingCode?,
     ) {
+        self.client = client
         self.source = .spot(market, points)
         self.symbol = market.symbol
-        self.localizedPrice = market.localizedPrice
+        self.localizedPrice = market.localizedPrice(currency: client.fiatCurrency)
         self.reportingType = "spot"
         self.obiContent = if let rebatingCode {
             .referral(rebatingCode)
@@ -50,13 +54,15 @@ final class ShareMarketContentViewController: UIViewController {
     }
     
     init(
+        client: MixinClient,
         viewModel: PerpetualMarketViewModel,
         candles: [PerpetualCandleViewModel],
         timeFrame: PerpetualTimeFrame,
         rebatingCode: Referral.RebatingCode?,
     ) {
+        self.client = client
         let priceDisplay = PerpetualMarketViewModel.PriceDisplay(
-            rawValue: AppGroupUserDefaults.Wallet.perpsPriceDisplay
+            rawValue: client.userDefaults.wallet[.perpsPriceDisplay]
         ) ?? .lastPrice
         // Title, live candle and latest price line all follow the same price display
         let latestPrice: Decimal
@@ -219,7 +225,7 @@ extension ShareMarketContentViewController: ModernShareContentViewController {
         guard let presentingViewController else {
             return
         }
-        reporter.report(
+        EventReporting.report(
             event: .marketShare,
             tags: ["type": reportingType, "target": "share_image"]
         )
@@ -238,7 +244,7 @@ extension ShareMarketContentViewController: ModernShareContentViewController {
     }
     
     func copyLink() {
-        reporter.report(
+        EventReporting.report(
             event: .marketShare,
             tags: ["type": reportingType, "target": "copy_link"]
         )
@@ -256,9 +262,7 @@ extension ShareMarketContentViewController: ModernShareContentViewController {
                 link = "https://mixin.one/trade?type=perps&market=\(viewModel.market.marketID)"
                 referralParameter = "&referral="
             }
-            if let identityNumber = LoginManager.shared.account?.identityNumber {
-                link += referralParameter + identityNumber
-            }
+            link += referralParameter + client.identityNumber
             UIPasteboard.general.string = link
         }
         showAutoHiddenHud(style: .notification, text: R.string.localizable.copied())
@@ -266,7 +270,7 @@ extension ShareMarketContentViewController: ModernShareContentViewController {
     }
     
     func savePhoto() {
-        reporter.report(
+        EventReporting.report(
             event: .marketShare,
             tags: ["type": reportingType, "target": "save_to_album"]
         )
@@ -279,8 +283,8 @@ extension ShareMarketContentViewController: ModernShareContentViewController {
         }
     }
     
-    func shareToMixinContact() async throws {
-        reporter.report(
+    func shareToMixinContact(session: SignedInSession) async throws {
+        EventReporting.report(
             event: .marketShare,
             tags: ["type": reportingType, "target": "mixin_contact"]
         )
@@ -289,16 +293,18 @@ extension ShareMarketContentViewController: ModernShareContentViewController {
         guard let imageData = image.jpegData(compressionQuality: 0.9) else {
             throw URLError(.cannotDecodeContentData)
         }
-        let coverURL = try await ShareCardImage.upload(imageData: imageData)
+        let client = session.client
+        let coverURL = try await ShareCardImage.upload(client: client, imageData: imageData)
         try Task.checkCancellation()
         let description: String
         var actions: [AppCardData.V1Content.Action]
         switch source {
         case let .spot(market, _):
+            let currency = client.fiatCurrency
             description = [
                 R.string.localizable.market_share_card_asset(market.name, market.symbol),
-                R.string.localizable.market_share_card_market_cap(market.localizedMarketCap),
-                R.string.localizable.market_share_card_price(market.localizedPrice),
+                R.string.localizable.market_share_card_market_cap(market.localizedMarketCap(currency: currency)),
+                R.string.localizable.market_share_card_price(market.localizedPrice(currency: currency)),
                 R.string.localizable.market_share_card_price_change(market.localizedPriceChangePercentage24H),
             ].joined(separator: "\n")
             actions = [
@@ -310,11 +316,7 @@ extension ShareMarketContentViewController: ModernShareContentViewController {
             ]
             if let assetID = market.assetIDs?.first {
                 let tradingAssetID = assetID == AssetID.erc20USDT ? AssetID.erc20USDC : AssetID.erc20USDT
-                let referral = if let identityNumber = LoginManager.shared.account?.identityNumber {
-                    "&referral=\(identityNumber)"
-                } else {
-                    ""
-                }
+                let referral = "&referral=\(client.identityNumber)"
                 actions.insert(
                     contentsOf: [
                         .init(
@@ -367,7 +369,7 @@ extension ShareMarketContentViewController: ModernShareContentViewController {
             updatedAt: nil,
             isShareable: true
         )
-        try presentShareConfirmation(content: content)
+        try presentShareConfirmation(session: session, content: content)
     }
     
 }
@@ -407,11 +409,12 @@ extension ShareMarketContentViewController {
 extension ShareMarketContentViewController: ChartView.Delegate {
     
     func chartView(_ view: ChartView, extremumAnnotationForPoint point: ChartView.Point) -> String {
-        CurrencyFormatter.localizedString(
-            from: point.value * Currency.current.decimalRate,
+        let currency = client.fiatCurrency
+        return CurrencyFormatter.localizedString(
+            from: point.value * currency.decimalRate,
             format: .fiatMoneyPrice,
             sign: .never,
-            symbol: .currencySymbol
+            symbol: .currencySymbol(currency)
         )
     }
     

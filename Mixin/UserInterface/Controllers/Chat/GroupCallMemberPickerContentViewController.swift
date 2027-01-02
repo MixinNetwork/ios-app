@@ -1,5 +1,5 @@
+import MixinClient
 import UIKit
-import MixinServices
 
 class GroupCallMemberPickerContentViewController: UserItemPeerViewController<CheckmarkPeerCell> {
     
@@ -39,10 +39,9 @@ class GroupCallMemberPickerContentViewController: UserItemPeerViewController<Che
     
     private var selections = [UserItem]()
     
-    init(conversation: ConversationItem) {
+    init(client: MixinClient, conversation: ConversationItem) {
         self.conversation = conversation
-        let nib = R.nib.peerView
-        super.init(nibName: nib.name, bundle: nib.bundle)
+        super.init(client: client)
     }
     
     required init?(coder: NSCoder) {
@@ -91,8 +90,24 @@ class GroupCallMemberPickerContentViewController: UserItemPeerViewController<Che
     }
     
     override func initData() {
-        let op = ReloadGroupMemberOperation(viewController: self)
-        queue.addOperation(op)
+        let id = conversation.conversationId
+        Task { [weak self, client] in
+            guard let users = try? await client.participants.fetchUserItems(conversationID: id),
+                  let self else {
+                return
+            }
+            models = users.filter { !$0.isBot && $0.userId != client.userID && !self.fixedUserIds.contains($0.userId) }
+            if let searchingKeyword {
+                search(keyword: searchingKeyword)
+            } else {
+                tableView.reloadData()
+                tableView.checkEmpty(
+                    dataCount: models.count,
+                    text: R.string.localizable.no_results(),
+                    photo: R.image.emptyIndicator.ic_search_result()!,
+                )
+            }
+        }
     }
     
     override func search(keyword: String) {
@@ -243,48 +258,6 @@ extension GroupCallMemberPickerContentViewController: SelectedItemCellDelegate {
                 tableView(tableView, didDeselectRowAt: indexPath)
             }
         }
-    }
-    
-}
-
-extension GroupCallMemberPickerContentViewController {
-    
-    class ReloadGroupMemberOperation: Operation {
-        
-        weak var viewController: GroupCallMemberPickerContentViewController?
-        
-        let conversationId: String
-        
-        init(viewController: GroupCallMemberPickerContentViewController) {
-            self.viewController = viewController
-            self.conversationId = viewController.conversation.conversationId
-        }
-        
-        override func main() {
-            guard !isCancelled else {
-                return
-            }
-            let fixedUserIds = viewController?.fixedUserIds ?? []
-            let participants = ParticipantDAO.shared
-                .getParticipants(conversationId: conversationId)
-                .filter { !$0.isBot && $0.relationship != Relationship.ME.rawValue }
-                .filter { !fixedUserIds.contains($0.userId) }
-            DispatchQueue.main.sync {
-                guard !isCancelled, let viewController = viewController else {
-                    return
-                }
-                viewController.models = participants
-                if let keyword = viewController.searchingKeyword {
-                    viewController.search(keyword: keyword)
-                } else {
-                    viewController.tableView.reloadData()
-                    viewController.tableView.checkEmpty(dataCount: participants.count,
-                                                        text: R.string.localizable.no_results(),
-                                                        photo: R.image.emptyIndicator.ic_search_result()!)
-                }
-            }
-        }
-        
     }
     
 }

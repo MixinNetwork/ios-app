@@ -1,6 +1,6 @@
 import Foundation
 import WalletConnectSign
-import MixinServices
+import MixinClient
 
 final class WalletConnectSession {
     
@@ -57,20 +57,20 @@ final class WalletConnectSession {
         try await Sign.instance.disconnect(topic: session.topic)
     }
     
-    func handle(request: Request) {
+    func handle(request: Request, in signedInSession: SignedInSession) {
         assert(Thread.isMainThread)
         switch Method(rawValue: request.method) {
         case .personalSign:
-            requestPersonalSign(with: request)
+            requestPersonalSign(with: request, in: signedInSession)
         case .ethSign:
             rejectETHSign(with: request)
         case .ethSignTypedData, .ethSignTypedDataV4:
-            requestETHSignTypedData(with: request)
+            requestETHSignTypedData(with: request, in: signedInSession)
         case .ethSignTransaction:
             let title = R.string.localizable.request_rejected()
             let message = R.string.localizable.method_not_supported(request.method)
             Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
-            Logger.web3.warn(category: "Session", message: "eth_signTransaction rejected")
+            signedInSession.client.logs.web3.warning(category: "Session", message: "eth_signTransaction rejected")
             Task {
                 try await Sign.instance.respond(
                     topic: request.topic,
@@ -79,16 +79,16 @@ final class WalletConnectSession {
                 )
             }
         case .ethSendTransaction:
-            requestETHSendTransaction(with: request)
+            requestETHSendTransaction(with: request, in: signedInSession)
         case .solanaSignMessage:
-            requestSolanaSignMessage(with: request)
+            requestSolanaSignMessage(with: request, in: signedInSession)
         case .solanaSignTransaction:
-            requestSolanaSignTransaction(with: request)
+            requestSolanaSignTransaction(with: request, in: signedInSession)
         case .none:
             let title = R.string.localizable.request_rejected()
             let message = R.string.localizable.method_not_supported(request.method)
             Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
-            Logger.web3.warn(category: "Session", message: "Unknown method: \(request.method)")
+            signedInSession.client.logs.web3.warning(category: "Session", message: "Unknown method: \(request.method)")
             Task {
                 try await Sign.instance.respond(
                     topic: request.topic,
@@ -128,9 +128,12 @@ final class WalletConnectSession {
 
 extension WalletConnectSession {
     
-    private func requestPersonalSign(with request: Request) {
+    private func requestPersonalSign(
+        with request: Request,
+        in signedInSession: SignedInSession,
+    ) {
         assert(Thread.isMainThread)
-        requestSigning(with: request) { request in
+        requestSigning(with: request, in: signedInSession) { request in
             try WalletConnectDecodedSigningRequest.ethPersonalSign(request: request)
         }
     }
@@ -149,18 +152,24 @@ extension WalletConnectSession {
         Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
     }
     
-    private func requestETHSignTypedData(with request: Request) {
+    private func requestETHSignTypedData(
+        with request: Request,
+        in signedInSession: SignedInSession,
+    ) {
         assert(Thread.isMainThread)
-        requestSigning(with: request) { request in
+        requestSigning(with: request, in: signedInSession) { request in
             try WalletConnectDecodedSigningRequest.ethSignTypedData(request: request)
         }
     }
     
-    private func requestETHSendTransaction(with request: Request) {
+    private func requestETHSendTransaction(
+        with request: Request,
+        in signedInSession: SignedInSession,
+    ) {
         assert(Thread.isMainThread)
         let proposer = Web3DappProposer(name: name, host: host)
-        Task.detached {
-            Logger.web3.info(category: "Session", message: "Got tx: \(request.id)")
+        Task { @MainActor in
+            signedInSession.client.logs.web3.info(category: "Session", message: "Got tx: \(request.id)")
             do {
                 let params = try request.params.get([ExternalEVMTransaction].self)
                 guard let transactionPreview = params.first else {
@@ -169,33 +178,40 @@ extension WalletConnectSession {
                 guard let chain = Web3Chain.chain(caip2: request.chainId) else {
                     throw Error.noChain(request.chainId.absoluteString)
                 }
-                guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+                let selectedWalletID = signedInSession.client.userDefaults.wallet[.dappConnectionWalletID]
+                guard let wallet = try await signedInSession.web3Store.wallets.selectedWallet(walletID: selectedWalletID) else {
                     throw Error.noWallet
                 }
-                guard let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chain.chainID) else {
+                guard let address = try await signedInSession.web3Store.addresses.address(walletID: wallet.walletID, chainID: chain.chainID) else {
                     throw Error.noAddress
                 }
                 guard transactionPreview.from == (try EVM.Address(address.destination)) else {
                     throw Error.mismatchedFromAddress
                 }
-                let operation = try Web3TransferWithWalletConnectOperation(
+                let operation = try await Web3TransferWithWalletConnectOperation(
+                    signedInSession: signedInSession,
                     wallet: wallet,
                     fromAddress: address,
                     transaction: transactionPreview,
                     chain: chain,
                     session: self,
-                    request: request
+                    request: request,
                 )
                 let fee = try await operation.reloadFee().selected
                 let feeRequirement = BalanceRequirement(token: fee.token, amount: fee.amount)
                 if feeRequirement.isSufficient {
                     await MainActor.run {
-                        let transfer = Web3TransferPreviewViewController(operation: operation, proposer: .dapp(proposer))
+                        let transfer = Web3TransferPreviewViewController(
+                            session: signedInSession,
+                            operation: operation,
+                            proposer: .dapp(proposer),
+                        )
                         Web3PopupCoordinator.enqueue(popup: .request(transfer))
                     }
                 } else {
                     await MainActor.run {
                         let insufficient = InsufficientBalanceViewController(
+                            session: signedInSession,
                             intent: .externalWeb3Transaction(wallet: wallet, fee: feeRequirement),
                             receiver: .address(operation.toAddress, label: nil),
                         )
@@ -206,7 +222,7 @@ extension WalletConnectSession {
                 }
             } catch {
                 await MainActor.run {
-                    Logger.web3.error(category: "Session", message: "Failed to request tx: \(error)")
+                    signedInSession.client.logs.web3.error(category: "Session", message: "Failed to request tx: \(error)")
                     let title = R.string.localizable.request_rejected()
                     let message = R.string.localizable.unable_to_decode_the_request(error.localizedDescription)
                     Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
@@ -221,18 +237,24 @@ extension WalletConnectSession {
 
 extension WalletConnectSession {
     
-    private func requestSolanaSignMessage(with request: Request) {
+    private func requestSolanaSignMessage(
+        with request: Request,
+        in signedInSession: SignedInSession,
+    ) {
         assert(Thread.isMainThread)
-        requestSigning(with: request) { request in
+        requestSigning(with: request, in: signedInSession) { request in
             try WalletConnectDecodedSigningRequest.solanaSignMessage(request: request)
         }
     }
     
-    private func requestSolanaSignTransaction(with request: Request) {
+    private func requestSolanaSignTransaction(
+        with request: Request,
+        in signedInSession: SignedInSession,
+    ) {
         assert(Thread.isMainThread)
         let proposer = Web3DappProposer(name: name, host: host)
         Task.detached {
-            Logger.web3.info(category: "Session", message: "Got tx: \(request.id)")
+            signedInSession.client.logs.web3.info(category: "Session", message: "Got tx: \(request.id)")
             do {
                 struct RequestParams: Codable {
                     let transaction: String
@@ -244,33 +266,40 @@ extension WalletConnectSession {
                 guard let chain = Web3Chain.chain(caip2: request.chainId) else {
                     throw Error.noChain(request.chainId.absoluteString)
                 }
-                guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
+                let selectedWalletID = signedInSession.client.userDefaults.wallet[.dappConnectionWalletID]
+                guard let wallet = try await signedInSession.web3Store.wallets.selectedWallet(walletID: selectedWalletID) else {
                     throw Error.noWallet
                 }
-                guard let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: ChainID.solana) else {
+                guard let address = try await signedInSession.web3Store.addresses.address(walletID: wallet.walletID, chainID: ChainID.solana) else {
                     throw Error.noAddress
                 }
                 guard transaction.requiresSigner(address: address.destination) else {
                     throw Error.mismatchedFromAddress
                 }
                 let operation = try await SolanaTransferWithWalletConnectOperation(
+                    signedInSession: signedInSession,
                     wallet: wallet,
                     transaction: transaction,
                     fromAddress: address,
                     chain: chain,
                     session: self,
-                    request: request
+                    request: request,
                 )
                 let fee = try await operation.reloadFee().selected
                 let feeRequirement = BalanceRequirement(token: fee.token, amount: fee.amount)
                 if feeRequirement.isSufficient {
                     await MainActor.run {
-                        let transfer = Web3TransferPreviewViewController(operation: operation, proposer: .dapp(proposer))
+                        let transfer = Web3TransferPreviewViewController(
+                            session: signedInSession,
+                            operation: operation,
+                            proposer: .dapp(proposer),
+                        )
                         Web3PopupCoordinator.enqueue(popup: .request(transfer))
                     }
                 } else {
                     await MainActor.run {
                         let insufficient = InsufficientBalanceViewController(
+                            session: signedInSession,
                             intent: .externalWeb3Transaction(wallet: wallet, fee: feeRequirement),
                             receiver: .address(operation.toAddress, label: nil),
                         )
@@ -280,7 +309,7 @@ extension WalletConnectSession {
                     try await Sign.instance.respond(topic: request.topic, requestId: request.id, response: .error(error))
                 }
             } catch {
-                Logger.web3.error(category: "Session", message: "Failed to request tx: \(error)")
+                signedInSession.client.logs.web3.error(category: "Session", message: "Failed to request tx: \(error)")
                 await MainActor.run {
                     let title = R.string.localizable.request_rejected()
                     let message = R.string.localizable.unable_to_decode_the_request(error.localizedDescription)
@@ -298,40 +327,43 @@ extension WalletConnectSession {
     
     private func requestSigning(
         with request: WalletConnectSign.Request,
-        decode: (WalletConnectSign.Request) throws -> (WalletConnectDecodedSigningRequest)
+        in signedInSession: SignedInSession,
+        decode: @escaping (WalletConnectSign.Request) throws -> (WalletConnectDecodedSigningRequest)
     ) {
         assert(Thread.isMainThread)
-        do {
-            let decoded = try decode(request)
-            guard let wallet = Web3WalletDAO.shared.currentSelectedWallet() else {
-                throw Error.noWallet
-            }
-            guard let chain = Web3Chain.chain(caip2: request.chainId) else {
-                throw Error.noChain(request.chainId.absoluteString)
-            }
-            guard let address = Web3AddressDAO.shared.address(walletID: wallet.walletID, chainID: chain.chainID) else {
-                throw Error.noAddress
-            }
-            guard decoded.address.caseInsensitiveCompare(address.destination) == .orderedSame else {
-                throw Error.mismatchedFromAddress
-            }
-            let operation = Web3SignWithWalletConnectOperation(
-                wallet: wallet,
-                chain: chain,
-                address: address,
-                session: self,
-                request: decoded
-            )
-            let sign = Web3SignViewController(operation: operation)
-            Web3PopupCoordinator.enqueue(popup: .request(sign))
-        } catch {
-            Logger.web3.error(category: "Session", message: "Failed to sign: \(error)")
-            let title = R.string.localizable.request_rejected()
-            let message = R.string.localizable.unable_to_decode_the_request(error.localizedDescription)
-            Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
-            Task {
-                let error = JSONRPCError(code: 0, message: error.localizedDescription)
-                try await Sign.instance.respond(topic: request.topic, requestId: request.id, response: .error(error))
+        Task { @MainActor in
+            do {
+                let decoded = try decode(request)
+                let selectedWalletID = signedInSession.client.userDefaults.wallet[.dappConnectionWalletID]
+                guard let wallet = try await signedInSession.web3Store.wallets.selectedWallet(walletID: selectedWalletID) else {
+                    throw Error.noWallet
+                }
+                guard let chain = Web3Chain.chain(caip2: request.chainId) else {
+                    throw Error.noChain(request.chainId.absoluteString)
+                }
+                guard let address = try await signedInSession.web3Store.addresses.address(walletID: wallet.walletID, chainID: chain.chainID) else {
+                    throw Error.noAddress
+                }
+                guard decoded.address.caseInsensitiveCompare(address.destination) == .orderedSame else {
+                    throw Error.mismatchedFromAddress
+                }
+                let operation = Web3SignWithWalletConnectOperation(
+                    wallet: wallet,
+                    chain: chain,
+                    address: address,
+                    session: self,
+                    request: decoded,
+                    logger: signedInSession.client.logs.web3,
+                )
+                let sign = Web3SignViewController(session: signedInSession, operation: operation)
+                Web3PopupCoordinator.enqueue(popup: .request(sign))
+            } catch {
+                signedInSession.client.logs.web3.error(category: "Session", message: "Failed to sign: \(error)")
+                let title = R.string.localizable.request_rejected()
+                let message = R.string.localizable.unable_to_decode_the_request(error.localizedDescription)
+                Web3PopupCoordinator.enqueue(popup: .rejection(title: title, message: message))
+                let rpcError = JSONRPCError(code: 0, message: error.localizedDescription)
+                try? await Sign.instance.respond(topic: request.topic, requestId: request.id, response: .error(rpcError))
             }
         }
     }

@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 import TIP
 
 final class ExportImportedSecretValidationViewController: ErrorReportingPINValidationViewController {
@@ -8,9 +9,12 @@ final class ExportImportedSecretValidationViewController: ErrorReportingPINValid
         case mismatch
     }
     
+    let session: SignedInSession
+    
     private let secret: ExportingSecret
     
-    init(secret: ExportingSecret) {
+    init(session: SignedInSession, secret: ExportingSecret) {
+        self.session = session
         self.secret = secret
         super.init()
     }
@@ -27,16 +31,15 @@ final class ExportImportedSecretValidationViewController: ErrorReportingPINValid
     override func continueAction(_ sender: Any) {
         isBusy = true
         let pin = pinField.text
-        Task { [weak self, secret] in
+        Task { [weak self, session, secret] in
             do {
-                let key = try await TIP.importedWalletEncryptionKey(pin: pin)
+                let tip = session.tip
+                let key = try await tip.importedWalletEncryptionKey(pin: pin)
                 switch secret {
                 case let .mnemonics(encryptedMnemonics):
                     let mnemonics = try encryptedMnemonics.decrypt(with: key)
-                    await MainActor.run {
-                        let view = ExportImportedMnemonicsViewController(mnemonics: mnemonics)
-                        self?.navigationController?.pushViewController(replacingCurrent: view, animated: true)
-                    }
+                    let view = ExportImportedMnemonicsViewController(mnemonics: mnemonics)
+                    self?.navigationController?.pushViewController(replacingCurrent: view, animated: true)
                 case let .privateKeyFromMnemonics(encryptedMnemonics, kind, path):
                     let mnemonics = try encryptedMnemonics.decrypt(with: key)
                     var error: NSError?
@@ -79,10 +82,8 @@ final class ExportImportedSecretValidationViewController: ErrorReportingPINValid
                             throw ExportError.mismatch
                         }
                     }
-                    await MainActor.run {
-                        let view = PrivateKeyViewController(privateKey: privateKey)
-                        self?.navigationController?.pushViewController(replacingCurrent: view, animated: true)
-                    }
+                    let view = PrivateKeyViewController(privateKey: privateKey)
+                    self?.navigationController?.pushViewController(replacingCurrent: view, animated: true)
                 case let .privateKey(encryptedPrivateKey, kind):
                     let privateKey = try encryptedPrivateKey.decrypt(with: key)
                     let displayPrivateKey = switch kind {
@@ -95,15 +96,11 @@ final class ExportImportedSecretValidationViewController: ErrorReportingPINValid
                     case .solana:
                         try Solana.keyPair(privateKey: privateKey)
                     }
-                    await MainActor.run {
-                        let view = PrivateKeyViewController(privateKey: displayPrivateKey)
-                        self?.navigationController?.pushViewController(replacingCurrent: view, animated: true)
-                    }
+                    let view = PrivateKeyViewController(privateKey: displayPrivateKey)
+                    self?.navigationController?.pushViewController(replacingCurrent: view, animated: true)
                 }
             } catch {
-                await MainActor.run {
-                    self?.handle(error: error)
-                }
+                self?.handle(error: error)
             }
         }
     }

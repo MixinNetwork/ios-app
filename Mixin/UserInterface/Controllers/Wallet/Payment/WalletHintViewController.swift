@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol WalletHintViewControllerDelegate: AnyObject {
     func walletHintViewControllerDidRealize(_ controller: WalletHintViewController)

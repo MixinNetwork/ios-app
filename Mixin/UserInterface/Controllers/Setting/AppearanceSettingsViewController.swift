@@ -1,8 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class AppearanceSettingsViewController: SettingsTableViewController {
     
+    private let session: SignedInSession
     private let currencyRow = SettingsRow(title: R.string.localizable.currency(), accessory: .disclosure)
     
     private lazy var userInterfaceStyleRow = SettingsRow(title: R.string.localizable.interface_style(), accessory: .disclosure)
@@ -10,13 +11,13 @@ class AppearanceSettingsViewController: SettingsTableViewController {
                                                subtitle: R.string.localizable.current_language(),
                                                accessory: .disclosure)
     private let chatBackgroundRow = SettingsRow(title: R.string.localizable.chat_background(), accessory: .disclosure)
-    private let chatTextSizeRow = SettingsRow(title: R.string.localizable.chat_text_size(), subtitle: chatTextSizeSubtitle, accessory: .disclosure)
+    private lazy var chatTextSizeRow = SettingsRow(title: R.string.localizable.chat_text_size(), subtitle: chatTextSizeSubtitle, accessory: .disclosure)
     
-    private class var chatTextSizeSubtitle: String {
-        if AppGroupUserDefaults.User.useSystemFont {
-            return R.string.localizable.system()
+    private var chatTextSizeSubtitle: String {
+        if let size = session.messageFonts.current.customSize {
+            return "\(size.fontSize)pt"
         } else {
-            return "\(AppGroupUserDefaults.User.chatFontSize.fontSize)pt"
+            return R.string.localizable.system()
         }
     }
     
@@ -27,19 +28,38 @@ class AppearanceSettingsViewController: SettingsTableViewController {
         SettingsSection(rows: [chatBackgroundRow, chatTextSizeRow]),
         SettingsSection(rows: [
             SettingsRow(title: R.string.localizable.quote_color(),
-                        subtitle: AppGroupUserDefaults.User.marketColorAppearance.description,
+                        subtitle: session.client.userDefaults.user.marketColorAppearance.description,
                         accessory: .disclosure,
                         menu: UIMenu(children: colorAppearanceActions()))
         ]),
     ])
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.appearance()
         updateCurrencySubtitle()
         updateUserInterfaceStyleSubtitle()
-        NotificationCenter.default.addObserver(self, selector: #selector(updateCurrencySubtitle), name: Currency.currentCurrencyDidChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateUserInterfaceStyleSubtitle), name: AppGroupUserDefaults.User.didChangeUserInterfaceStyleNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(updateCurrencySubtitle),
+            name: AppSessionHost.fiatCurrencyDidChangeNotification,
+            object: nil,
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(updateUserInterfaceStyleSubtitle),
+            name: AppGroupUserDefaults.User.didChangeUserInterfaceStyleNotification,
+            object: nil,
+        )
         dataSource.tableViewDelegate = self
         dataSource.tableView = tableView
     }
@@ -73,14 +93,14 @@ extension AppearanceSettingsViewController: UITableViewDelegate {
 extension AppearanceSettingsViewController {
     
     @objc private func updateCurrencySubtitle() {
-        let currency = Currency.current
+        let currency = session.client.fiatCurrency
         let subtitle = currency.code + " (" + currency.symbol + ")"
         currencyRow.subtitle = .text(subtitle)
     }
     
     @objc private func updateUserInterfaceStyleSubtitle() {
         let subtitle: String
-        switch AppGroupUserDefaults.User.userInterfaceStyle {
+        switch session.client.userDefaults.user.userInterfaceStyle {
         case .light:
             subtitle = R.string.localizable.light()
         case .dark:
@@ -93,12 +113,8 @@ extension AppearanceSettingsViewController {
         userInterfaceStyleRow.subtitle = .text(subtitle)
     }
     
-    @objc private func updatechatTextSizeSubtitle() {
-        chatTextSizeRow.subtitle = .text(Self.chatTextSizeSubtitle)
-    }
-    
     private func colorAppearanceActions() -> [UIAction] {
-        let selected = AppGroupUserDefaults.User.marketColorAppearance
+        let selected = session.client.userDefaults.user.marketColorAppearance
         return MarketColorAppearance.allCases.map { appearance in
             UIAction(
                 title: appearance.description,
@@ -112,13 +128,13 @@ extension AppearanceSettingsViewController {
     private func pickUserInterfaceStyle() {
         let sheet = UIAlertController(title: R.string.localizable.interface_style(), message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: R.string.localizable.light(), style: .default, handler: { (_) in
-            AppGroupUserDefaults.User.userInterfaceStyle = .light
+            self.session.client.userDefaults.user.userInterfaceStyle = .light
         }))
         sheet.addAction(UIAlertAction(title: R.string.localizable.dark(), style: .default, handler: { (_) in
-            AppGroupUserDefaults.User.userInterfaceStyle = .dark
+            self.session.client.userDefaults.user.userInterfaceStyle = .dark
         }))
         sheet.addAction(UIAlertAction(title: R.string.localizable.automatic(), style: .default, handler: { (_) in
-            AppGroupUserDefaults.User.userInterfaceStyle = .unspecified
+            self.session.client.userDefaults.user.userInterfaceStyle = .unspecified
         }))
         sheet.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         present(sheet, animated: true, completion: nil)
@@ -136,49 +152,54 @@ extension AppearanceSettingsViewController {
     }
     
     private func pickCurrency() {
-        var currencies = Currency.all
-        if let index = currencies.firstIndex(where: { $0.code == Currency.current.code }) {
+        let selectedCurrencyCode = session.client.fiatCurrency.code
+        var currencies = FiatCurrency.all
+        if let index = currencies.firstIndex(where: { $0.code == selectedCurrencyCode }) {
             let selected = currencies.remove(at: index)
             currencies.insert(selected, at: 0)
         }
         let selector = CurrencySelectorViewController(
             currencies: currencies,
-            selectedCurrencyCode: Currency.current.code
-        ) { currency in
+            selectedCurrencyCode: selectedCurrencyCode,
+        ) { [weak self, client = session.client] currency in
             let hud = Hud()
             hud.show(style: .busy, text: "")
-            AccountAPI.preferences(preferenceRequest: UserPreferenceRequest(fiat_currency: currency.code), completion: { [weak self] (result) in
-                switch result {
-                case .success(let account):
-                    LoginManager.shared.setAccount(account)
-                    Currency.refreshCurrentCurrency()
+            Task {
+                do {
+                    let account = try await client.http.updatePreference(.currency(currency.code))
+                    try await client.updateAccount(account)
                     hud.set(style: .notification, text: R.string.localizable.saved())
                     self?.dismiss(animated: true, completion: nil)
-                case let .failure(error):
+                } catch {
                     hud.set(style: .error, text: error.localizedDescription)
                 }
                 hud.scheduleAutoHidden()
-            })
+            }
         }
         present(selector, animated: true, completion: nil)
     }
     
     private func changeChatBackground() {
-        let vc = PreviewWallpaperViewController.instance(scope: .global)
+        let vc = PreviewWallpaperViewController.instance(session: session, scope: .global)
         navigationController?.pushViewController(vc, animated: true)
     }
     
     private func changeChatTextSize() {
-        let vc = ChatTextSizeViewController.instance(fontSizeDidChange: updatechatTextSizeSubtitle)
+        let vc = ChatTextSizeViewController.instance(session: session) { [weak self] in
+            guard let self else {
+                return
+            }
+            self.chatTextSizeRow.subtitle = .text(self.chatTextSizeSubtitle)
+        }
         navigationController?.pushViewController(vc, animated: true)
     }
     
     private func setColorAppearance(_ appearance: MarketColorAppearance) {
-        AppGroupUserDefaults.User.marketColorAppearance = appearance
+        session.client.userDefaults.user.marketColorAppearance = appearance
         let menu = UIMenu(children: colorAppearanceActions())
         let row = SettingsRow(
             title: R.string.localizable.quote_color(),
-            subtitle: AppGroupUserDefaults.User.marketColorAppearance.description,
+            subtitle: session.client.userDefaults.user.marketColorAppearance.description,
             accessory: .disclosure,
             menu: menu
         )
@@ -187,9 +208,9 @@ extension AppearanceSettingsViewController {
         
         switch appearance {
         case .greenUpRedDown:
-            reporter.report(event: .marketsQuoteColorSwitch, tags: ["color_scheme": "green_up_red_down"])
+            EventReporting.report(event: .marketsQuoteColorSwitch, tags: ["color_scheme": "green_up_red_down"])
         case .redUpGreenDown:
-            reporter.report(event: .marketsQuoteColorSwitch, tags: ["color_scheme": "red_up_green_down"])
+            EventReporting.report(event: .marketsQuoteColorSwitch, tags: ["color_scheme": "red_up_green_down"])
         }
     }
     

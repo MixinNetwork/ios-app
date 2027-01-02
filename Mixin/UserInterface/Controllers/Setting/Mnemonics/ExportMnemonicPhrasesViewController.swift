@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class ExportMnemonicPhrasesViewController: SettingsTableViewController {
     
@@ -14,7 +13,10 @@ final class ExportMnemonicPhrasesViewController: SettingsTableViewController {
         fatalError("Storyboard not supported")
     }
     
-    init() {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -52,7 +54,7 @@ extension ExportMnemonicPhrasesViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let introduction = ExportMnemonicPhrasesIntroductionViewController()
+        let introduction = ExportMnemonicPhrasesIntroductionViewController(session: session)
         navigationController?.pushViewController(replacingCurrent: introduction, animated: true)
     }
     

@@ -1,4 +1,5 @@
 import UIKit
+import MixinFoundation
 
 final class AboutViewController: SettingsTableViewController {
     
@@ -21,6 +22,17 @@ final class AboutViewController: SettingsTableViewController {
     private lazy var diagnoseRow = SettingsRow(title: R.string.localizable.diagnose(), accessory: .disclosure)
     
     private var isShowingDiagnoseRow = false
+    
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -85,7 +97,7 @@ extension AboutViewController: UITableViewDelegate {
         case 6:
             UIApplication.shared.open(.mixinMessenger, options: [:], completionHandler: nil)
         case 7:
-            let diagnose = DiagnoseViewController()
+            let diagnose = DiagnoseViewController(session: session)
             navigationController?.pushViewController(diagnose, animated: true)
         default:
             break

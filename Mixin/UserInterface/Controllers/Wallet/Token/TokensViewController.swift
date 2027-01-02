@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 class TokensViewController: UIViewController {
     
@@ -13,7 +12,10 @@ class TokensViewController: UIViewController {
     
     private(set) weak var collectionView: UICollectionView!
     
-    init() {
+    let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
         super.init(nibName: nil, bundle: nil)
     }
     

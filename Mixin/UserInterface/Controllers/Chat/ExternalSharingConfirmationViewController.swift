@@ -1,7 +1,11 @@
+import MixinClient
+import Alamofire
+import MixinStorage
+import MixinMarkdown
 import UIKit
 import WebKit
 import SDWebImage
-import MixinServices
+import MessagingEngine
 
 final class ExternalSharingConfirmationViewController: UIViewController {
     
@@ -18,17 +22,20 @@ final class ExternalSharingConfirmationViewController: UIViewController {
     private lazy var imageView = SDAnimatedImageView()
     private lazy var label = UILabel()
     
+    private let session: SignedInSession
     private let sharingContext: ExternalSharingContext
     private var message: Message
     private let webContext: MixinWebContext?
     private let action: Action
     
     init(
+        session: SignedInSession,
         sharingContext: ExternalSharingContext,
         message: Message,
         webContext: MixinWebContext?,
         action: Action,
     ) {
+        self.session = session
         self.sharingContext = sharingContext
         self.message = message
         self.webContext = webContext
@@ -55,7 +62,7 @@ final class ExternalSharingConfirmationViewController: UIViewController {
         case .live(let data):
             loadPreview(for: data)
         case .contact(let data):
-            loadPreview(forContactWith: data.userId)
+            loadPreview(forContactWith: data.userID)
         case .post(let text):
             loadPreview(forPostMessageWith: text)
         case .appCard(let data):
@@ -98,13 +105,29 @@ final class ExternalSharingConfirmationViewController: UIViewController {
     @IBAction func performAction(_ sender: Any) {
         switch action {
         case let .send(conversation, ownerUser):
-            message.createdAt = Date().toUTCString()
-            SendMessageService.shared.sendMessage(message: message, ownerUser: ownerUser, isGroupMessage: conversation.isGroup())
-            showAutoHiddenHud(style: .notification, text: R.string.localizable.message_sent())
-            dismiss(animated: true, completion: nil)
+            message.createdAt = Date().rfc3339String()
+            let client = session.client
+            sendButton.isEnabled = false
+            Task {
+                do {
+                    try await client.enqueueMessage(
+                        message,
+                        children: nil,
+                        owner: ownerUser,
+                        isGroup: conversation.isGroup(),
+                        silent: false,
+                        expireIn: conversation.expireIn,
+                    )
+                    showAutoHiddenHud(style: .notification, text: R.string.localizable.message_sent())
+                    dismiss(animated: true)
+                } catch {
+                    sendButton.isEnabled = true
+                    showAutoHiddenHud(style: .error, text: R.string.localizable.operation_failed())
+                }
+            }
         case .forward:
-            dismiss(animated: true) { [message] in
-                let vc = MessageReceiverViewController.instance(content: .message(message))
+            dismiss(animated: true) { [message, session] in
+                let vc = MessageReceiverViewController(session: session, content: .message(message))
                 UIApplication.shared.homeNavigationController?.pushViewController(vc, animated: true)
             }
         }
@@ -166,7 +189,7 @@ extension ExternalSharingConfirmationViewController {
             make.leading.top.greaterThanOrEqualToSuperview().offset(36)
             make.trailing.bottom.lessThanOrEqualToSuperview().offset(-36)
         }
-        if let url = URL(string: liveData.thumbUrl) {
+        if let url = URL(string: liveData.thumbURL) {
             imageView.sd_setImage(with: url, completed: nil)
         }
         
@@ -212,8 +235,8 @@ extension ExternalSharingConfirmationViewController {
             make.centerY.equalTo(avatarImageView)
         }
         
-        DispatchQueue.global().async { [weak avatarImageView, weak contentView, weak sendButton] in
-            guard let user = UserDAO.shared.getUser(userId: userId) else {
+        Task { [weak avatarImageView, weak contentView, weak sendButton, client = session.client] in
+            guard let user = try? await client.localOrRemoteUser(id: userId) else {
                 return
             }
             DispatchQueue.main.async {
@@ -279,6 +302,7 @@ extension ExternalSharingConfirmationViewController {
     }
     
     private func loadPreview(for appCardData: AppCardData) {
+        let fonts = session.messageFonts.current
         switch appCardData {
         case .v0(let content):
             imageView.image = R.image.ic_chat_bubble_right_white()
@@ -300,10 +324,10 @@ extension ExternalSharingConfirmationViewController {
             
             let contentView = CardMessageTitleView()
             contentView.titleLabel.textColor = .text
-            contentView.titleLabel.font = MessageFontSet.cardTitle.scaled
+            contentView.titleLabel.font = fonts.cardTitle
             contentView.titleLabel.adjustsFontForContentSizeCategory = true
             contentView.subtitleLabel.textColor = R.color.text_tertiary()!
-            contentView.subtitleLabel.font = MessageFontSet.cardSubtitle.scaled
+            contentView.subtitleLabel.font = fonts.cardSubtitle
             contentView.subtitleLabel.adjustsFontForContentSizeCategory = true
             imageView.addSubview(contentView)
             contentView.snp.makeConstraints { (make) in
@@ -338,7 +362,11 @@ extension ExternalSharingConfirmationViewController {
             
             let cardContentView = AppCardV1MessageCell.CardContentView()
             contentView.addSubview(cardContentView)
-            cardContentView.reloadData(with: content, coverThumbnail: content.cover?.thumbnail())
+            cardContentView.reloadData(
+                with: content,
+                coverThumbnail: content.cover?.thumbnail(),
+                fonts: fonts,
+            )
             cardContentView.snp.makeConstraints { (make) in
                 let insets = UIEdgeInsets(top: 1, left: 2, bottom: 12, right: 8)
                 make.edges.equalTo(imageView).inset(insets)
@@ -355,12 +383,13 @@ extension ExternalSharingConfirmationViewController {
                         CGSize(width: lastLayoutWidth, height: buttonsViewModel.buttonGroupFrame.height)
                     }
                     
-                    private let buttonsViewModel = AppButtonGroupViewModel()
+                    private let buttonsViewModel: AppButtonGroupViewModel
                     private let actions: [AppCardData.V1Content.Action]
                     
                     private var lastLayoutWidth: CGFloat = 288
                     
-                    init(actions: [AppCardData.V1Content.Action]) {
+                    init(actions: [AppCardData.V1Content.Action], font: UIFont) {
+                        self.buttonsViewModel = AppButtonGroupViewModel(font: font)
                         self.actions = actions
                         super.init(frame: .zero)
                         buttonsViewModel.layout(lineWidth: lastLayoutWidth,
@@ -388,7 +417,7 @@ extension ExternalSharingConfirmationViewController {
                     }
                     
                 }
-                let buttonsView = ButtonsView(actions: content.actions)
+                let buttonsView = ButtonsView(actions: content.actions, font: fonts.appButtonTitle)
                 buttonsView.isUserInteractionEnabled = false
                 contentView.addSubview(buttonsView)
                 buttonsView.snp.makeConstraints { make in
@@ -411,7 +440,7 @@ extension ExternalSharingConfirmationViewController {
             let inset = UIEdgeInsets(top: 70, left: 70, bottom: 70, right: 70)
             make.edges.equalToSuperview().inset(inset)
         }
-        stickerView.load(url: message.mediaUrl, persistent: isAdded)
+        stickerView.load(url: message.mediaURL, persistent: isAdded)
         sendButton.isEnabled = true
     }
     
@@ -419,8 +448,169 @@ extension ExternalSharingConfirmationViewController {
         guard message.category.hasSuffix("_POST") else {
             return
         }
-        let post = PostWebViewController(message: message)
+        let post = PostWebViewController(session: session, message: message)
         navigationController?.pushViewController(post, animated: true)
+    }
+    
+}
+
+extension ExternalSharingConfirmationViewController {
+    
+    static func share(
+        session: SignedInSession,
+        context sharingContext: ExternalSharingContext,
+        webContext: MixinWebContext?,
+    ) -> Bool {
+        let client = session.client
+        let hud = Hud()
+        hud.show(style: .busy, text: "")
+        
+        let onScreenConversationID: String? = UIApplication.shared.currentConversationId()
+        let conversationID: String?
+        let needsConfirmation: Bool
+        switch sharingContext.destination {
+        case .conversation(let id):
+            conversationID = id
+            needsConfirmation = true
+        case .user(let id):
+            conversationID = UUID.uniqueObjectIDString(min(id, client.userID) + max(id, client.userID))
+            needsConfirmation = false
+        case .none:
+            if webContext == nil, let id = onScreenConversationID, case .text = sharingContext.content {
+                conversationID = id
+                needsConfirmation = false
+            } else {
+                conversationID = nil
+                needsConfirmation = true
+            }
+        }
+        
+        var sharingContext = sharingContext
+        Task {
+            do {
+                var message = Message(
+                    messageID: UUID().uuidString.lowercased(),
+                    conversationID: conversationID ?? "",
+                    userID: client.userID,
+                    category: "",
+                    content: nil,
+                    createdAt: Date().rfc3339String(),
+                )
+                switch sharingContext.content {
+                case .text(let text):
+                    message.category = MessageCategory.signalText.rawValue
+                    message.content = text
+                case .image(let imageURL):
+                    let response = await AF.request(imageURL).serializingData().response
+                    let data = try response.result.get()
+                    let mimeType = response.response?.mimeType ?? "image/jpeg"
+                    let ext = AttachmentStorageLocation.pathExtension(forMIMEType: mimeType) ?? "jpg"
+                    let filename = message.messageID + "." + ext.lowercased()
+                    guard let image = UIImage(data: data),
+                          let url = client.attachments.fileURL(for: .photos, filename: filename) else {
+                        hud.hide()
+                        return
+                    }
+                    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try data.write(to: url, options: .atomic)
+                    message.category = MessageCategory.signalImage.rawValue
+                    message.mediaStatus = MediaStatus.pending.rawValue
+                    message.thumbImage = image.blurHash()
+                    message.mediaMimeType = mimeType
+                    message.mediaWidth = Int(image.size.width)
+                    message.mediaHeight = Int(image.size.height)
+                    message.mediaSize = Int64(data.count)
+                    message.mediaURL = filename
+                    sharingContext.content = .image(url)
+                case .live(let data):
+                    message.category = MessageCategory.signalLive.rawValue
+                    message.mediaURL = data.url
+                    message.mediaWidth = data.width
+                    message.mediaHeight = data.height
+                    message.thumbURL = data.thumbURL
+                    message.content = String(decoding: try JSONEncoder.default.encode(data), as: UTF8.self)
+                case .contact(let data):
+                    _ = try await client.localOrRemoteUser(id: data.userID)
+                    message.category = MessageCategory.signalContact.rawValue
+                    message.sharedUserID = data.userID
+                case .post(let text):
+                    message.category = MessageCategory.signalPost.rawValue
+                    message.content = text
+                case .appCard(let data):
+                    message.category = MessageCategory.appCard.rawValue
+                    message.content = try JSONEncoder.default.encode(data).base64EncodedString()
+                case .sticker(let id, _):
+                    message.category = MessageCategory.signalSticker.rawValue
+                    message.stickerID = id
+                    if let sticker = try await client.stickers.item(id: id), !sticker.assetURL.isEmpty {
+                        message.mediaURL = sticker.assetURL
+                        sharingContext.content = .sticker(id, sticker.isAdded)
+                    } else {
+                        message.mediaURL = try await client.http.stickers(id: id).assetURL
+                        sharingContext.content = .sticker(id, false)
+                    }
+                }
+                @MainActor func present(action: Action) {
+                    hud.hide()
+                    let confirmation = ExternalSharingConfirmationViewController(
+                        session: session,
+                        sharingContext: sharingContext,
+                        message: message,
+                        webContext: webContext,
+                        action: action,
+                    )
+                    UIApplication.shared.homeContainerViewController?.present(confirmation, animated: true)
+                }
+                guard let conversationID else {
+                    present(action: .forward)
+                    return
+                }
+                if case .user(let id) = sharingContext.destination {
+                    _ = try await client.localOrRemoteUser(id: id)
+                }
+                let record: Conversation
+                if let local = try await client.conversations.fetch(id: conversationID) {
+                    record = local
+                } else {
+                    record = try await client.withMessaging { engine in
+                        try await engine.syncConversation(conversationID: conversationID)
+                    }
+                }
+                let member = try await client.participants.fetch(conversationID: conversationID, userID: client.userID)
+                guard member != nil, let ownerID = record.ownerID, !ownerID.isEmpty else {
+                    hud.set(style: .error, text: R.string.localizable.conversation_not_found())
+                    hud.scheduleAutoHidden()
+                    return
+                }
+                let user = try await client.localOrRemoteUser(id: ownerID)
+                guard let conversation = try await client.conversations.fetchItem(id: conversationID) else {
+                    hud.hide()
+                    return
+                }
+                if needsConfirmation {
+                    present(action: .send(conversation: conversation, ownerUser: user))
+                } else {
+                    message.createdAt = Date().rfc3339String()
+                    try await client.enqueueMessage(
+                        message,
+                        children: nil,
+                        owner: user,
+                        isGroup: conversation.isGroup(),
+                        silent: false,
+                        expireIn: conversation.expireIn,
+                    )
+                    hud.hide()
+                    if conversationID != onScreenConversationID {
+                        let controller = ConversationViewController.instance(session: session, ownerUser: user)
+                        UIApplication.shared.homeNavigationController?.pushViewController(afterRoot: controller)
+                    }
+                }
+            } catch {
+                hud.set(style: .error, text: error.localizedDescription)
+                hud.scheduleAutoHidden()
+            }
+        }
+        return true
     }
     
 }

@@ -1,13 +1,13 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class SignInWithMixinMnemonicsViewController: SignInWithMnemonicsViewController<MixinMnemonics.PhrasesCount> {
     
     private let analyticSource: String
     
-    init(analyticSource: String) {
+    init(client: OnboardingClient, analyticSource: String) {
         self.analyticSource = analyticSource
-        super.init(phrasesCount: .default)
+        super.init(client: client, phrasesCount: .default)
     }
     
     required init?(coder: NSCoder) {
@@ -16,7 +16,7 @@ final class SignInWithMixinMnemonicsViewController: SignInWithMnemonicsViewContr
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        reporter.report(
+        EventReporting.report(
             event: .loginStart,
             tags: [
                 "type": "login_mnemonic_phrase_13",
@@ -52,7 +52,7 @@ final class SignInWithMixinMnemonicsViewController: SignInWithMnemonicsViewContr
     override func signIn(_ sender: Any) {
         do {
             let mnemonics = try MixinMnemonics(phrases: textFieldPhrases)
-            let login = LoginWithMnemonicViewController(action: .signInWithMixinMnemonics(mnemonics))
+            let login = LoginWithMnemonicViewController(client: client, action: .signInWithMixinMnemonics(mnemonics))
             navigationController?.pushViewController(login, animated: true)
         } catch {
             errorDescriptionLabel.text = R.string.localizable.invalid_mnemonic_phrase()

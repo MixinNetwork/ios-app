@@ -1,6 +1,6 @@
 import UIKit
 import StoreKit
-import MixinServices
+import MixinClient
 
 final class MembershipPlansViewController: UIViewController {
     
@@ -42,7 +42,11 @@ final class MembershipPlansViewController: UIViewController {
         }
     }
     
-    init(selectedPlan: SafeMembership.Plan?) {
+    private let session: SignedInSession
+    private var accountTask: Task<Void, Never>?
+    
+    init(session: SignedInSession, selectedPlan: SafeMembership.Plan?) {
+        self.session = session
         self.selectedIndex = if let selectedPlan {
             SafeMembership.Plan.allCases.firstIndex(of: selectedPlan) ?? 0
         } else {
@@ -53,6 +57,10 @@ final class MembershipPlansViewController: UIViewController {
     
     required init?(coder: NSCoder) {
         fatalError("Storyboard is not supported")
+    }
+    
+    deinit {
+        accountTask?.cancel()
     }
     
     override func viewDidLoad() {
@@ -150,12 +158,11 @@ final class MembershipPlansViewController: UIViewController {
             adjustForContentSize: true
         )
         verifyingPaymentLabel.text = R.string.localizable.verifying_payment()
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(reloadCurrentPlan),
-            name: LoginManager.accountDidChangeNotification,
-            object: nil
-        )
+        accountTask = Task { [weak self, client = session.client] in
+            for await account in await client.accountUpdates() {
+                self?.applyCurrentPlan(account)
+            }
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadCurrentPlan),
@@ -166,14 +173,14 @@ final class MembershipPlansViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadPendingOrder),
-            name: MembershipOrderDAO.didUpdateNotification,
-            object: nil
+            name: MixinClient.membershipOrdersDidChange,
+            object: session.client
         )
         reloadPendingOrder()
-        IAPTransactionObserver.global.onStatusChange = { [weak self] (observer) in
-            self?.updateActionButton(observer: observer)
+        session.membershipTransactions.onStatusChange = { [weak self] in
+            self?.updateActionButton()
         }
-        updateActionButton(observer: .global)
+        updateActionButton()
         reloadPlans()
     }
     
@@ -185,7 +192,7 @@ final class MembershipPlansViewController: UIViewController {
         } else if let detail = selectedPlanDetails, products[detail.appleSubscriptionID] != nil {
             buy(detail: detail)
         } else {
-            CustomerServiceViewController.invoke(reportingTags: ["source": "membership_plans"])
+            CustomerServiceViewController.invoke(session: session, reportingTags: ["source": "membership_plans"])
         }
     }
     
@@ -194,33 +201,27 @@ final class MembershipPlansViewController: UIViewController {
     }
     
     @objc private func reloadCurrentPlan() {
-        guard let account = LoginManager.shared.account else {
-            return
+        Task { applyCurrentPlan(await session.client.account) }
+    }
+    
+    private func applyCurrentPlan(_ account: Account) {
+        if let membership = account.userMembership, let plan = membership.unexpiredPlan {
+            currentPlan = SafeMembership.Plan(userMembershipPlan: plan)
+            canRenewCurrentPlan = membership.expiredAt.timeIntervalSinceNow <= User.Membership.renewalInterval
+        } else {
+            currentPlan = nil
+            canRenewCurrentPlan = false
         }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else {
-                return
-            }
-            if let membership = account.membership, let plan = membership.unexpiredPlan {
-                self.currentPlan = SafeMembership.Plan(userMembershipPlan: plan)
-                self.canRenewCurrentPlan = membership.expiredAt.timeIntervalSinceNow <= User.Membership.renewalInterval
-            } else {
-                self.currentPlan = nil
-                self.canRenewCurrentPlan = false
-            }
-            self.updateActionButton(observer: .global)
-        }
+        updateActionButton()
     }
     
     @objc private func reloadPendingOrder() {
-        DispatchQueue.global().async { [weak self] in
-            let order = MembershipOrderDAO.shared.lastPendingOrder()
-            DispatchQueue.main.async {
-                guard let self else {
-                    return
-                }
-                self.pendingOrder = order
-                self.updateActionButton(observer: .global)
+        Task {
+            do {
+                pendingOrder = try await session.client.lastPendingMembershipOrder()
+                updateActionButton()
+            } catch {
+                session.client.logs.general.error(category: "Membership", message: "\(error)")
             }
         }
     }
@@ -230,66 +231,74 @@ final class MembershipPlansViewController: UIViewController {
             return
         }
         presentingViewController.dismiss(animated: true) {
-            let viewController = MembershipOrderViewController(order: order)
+            let viewController = MembershipOrderViewController(session: self.session, order: order)
             UIApplication.shared.homeNavigationController?.pushViewController(viewController, animated: true)
         }
     }
     
     private func buy(detail: SafeMembership.PlanDetail) {
+        let transactions = session.membershipTransactions
+        guard !transactions.isInvalidated else {
+            return
+        }
         isPayingPendingOrder = true
-        updateActionButton(observer: .global)
-        let job = AddBotIfNotFriendJob(userID: BotUserID.mixinSafe)
-        ConcurrentJobQueue.shared.addJob(job: job)
+        updateActionButton()
+        let client = session.client
+        session.managedTasks.submit(AddBotIfNotFriendTask(userID: BotUserID.mixinSafe))
         Task { [products] in
+            defer {
+                isPayingPendingOrder = false
+                if !transactions.isInvalidated {
+                    updateActionButton()
+                }
+            }
             do {
-                let order = try await SafeAPI.postMembershipOrder(detail: detail)
-                MembershipOrderDAO.shared.save(orders: [order])
+                let order = try await client.http.postMembershipOrder(detail: detail)
+                guard !transactions.isInvalidated else {
+                    return
+                }
+                try await client.storeMembershipOrders([order])
+                guard !transactions.isInvalidated else {
+                    return
+                }
                 guard let productID = order.fiatOrder?.subscriptionID else {
-                    Logger.general.error(category: "Membership", message: "No fiat order")
-                    await MainActor.run {
-                        self.updateActionButton(observer: .global)
-                    }
+                    client.logs.general.error(category: "Membership", message: "No fiat order")
                     return
                 }
                 guard let product = products[productID] else {
-                    Logger.general.error(category: "Membership", message: "No product: \(productID)")
-                    await MainActor.run {
-                        self.updateActionButton(observer: .global)
-                    }
+                    client.logs.general.error(category: "Membership", message: "No product: \(productID)")
                     return
                 }
                 let result = try await product.purchase(options: [.appAccountToken(order.orderID)])
+                guard !transactions.isInvalidated else {
+                    return
+                }
                 switch result {
                 case .success(let verification):
                     switch verification {
                     case .verified(let transaction):
-                        Logger.general.info(category: "Membership", message: "Transaction verified: \(order.orderID)")
-                        await IAPTransactionObserver.global.handle(verifiedTransaction: transaction)
+                        client.logs.general.info(category: "Membership", message: "Transaction verified: \(order.orderID)")
+                        await transactions.handle(verifiedTransaction: transaction)?.value
                     case .unverified:
-                        Logger.general.info(category: "Membership", message: "Transaction unverified: \(order.orderID)")
+                        client.logs.general.info(category: "Membership", message: "Transaction unverified: \(order.orderID)")
                         throw BuyingError.unverifiedTransaction
                     }
                 case .userCancelled:
-                    Logger.general.info(category: "Membership", message: "User cancelled: \(order.orderID)")
+                    client.logs.general.info(category: "Membership", message: "User cancelled: \(order.orderID)")
                     let id = order.orderID.uuidString.lowercased()
-                    let order = try await SafeAPI.cancelMembershipOrder(id: id)
-                    MembershipOrderDAO.shared.save(orders: [order])
-                    let reloadOrders = ReloadMembershipOrderJob()
-                    ConcurrentJobQueue.shared.addJob(job: reloadOrders)
+                    let order = try await client.http.cancelMembershipOrder(id: id)
+                    try await client.storeMembershipOrders([order])
+                    session.managedTasks.submit(ReloadMembershipOrdersTask())
                 case .pending:
-                    // Leave it to AppDelegate
-                    Logger.general.info(category: "Membership", message: "Pending: \(order.orderID)")
+                    // StoreKit delivers the result through the app-wide transaction observer.
+                    client.logs.general.info(category: "Membership", message: "Pending: \(order.orderID)")
                 @unknown default:
                     break
                 }
             } catch {
-                await MainActor.run {
+                if !transactions.isInvalidated && !MixinClientError.isLifecycleInterruption(error) {
                     showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
-            }
-            await MainActor.run {
-                self.isPayingPendingOrder = false
-                self.updateActionButton(observer: .global)
             }
         }
     }
@@ -384,7 +393,7 @@ extension MembershipPlansViewController: UICollectionViewDelegate {
         case .planSelector:
             self.selectedIndex = indexPath.item
             reload(sections: [.introduction, .badge, .benefits])
-            updateActionButton(observer: .global)
+            updateActionButton()
             collectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
         case .introduction, .badge, .benefits:
             break
@@ -557,15 +566,16 @@ extension MembershipPlansViewController {
     }
     
     private func reloadPlans() {
-        SafeAPI.membershipPlans { [weak self] result in
-            switch result {
-            case let .success(membership):
+        Task { [weak self, client = session.client] in
+            do {
+                let membership = try await client.http.membershipPlans()
                 self?.reloadData(membership: membership)
-            case let .failure(error):
-                Logger.general.error(category: "Membership", message: "\(error)")
-                DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
-                    self?.reloadPlans()
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.error(category: "Membership", message: "\(error)")
                 }
+                try? await Task.sleep(for: .seconds(3))
+                self?.reloadPlans()
             }
         }
     }
@@ -574,7 +584,7 @@ extension MembershipPlansViewController {
         planDetails = membership.plans
         benefits = membership.plans.map(Benefit.benefits(detail:))
         reload(sections: [.introduction, .badge, .benefits])
-        Task { [weak self] in
+        session.client.runTaskIgnoringLifecycleInterruption(category: "Membership") { [weak self] in
             let productIDs = membership.plans.map(\.appleSubscriptionID)
             let products = try await Product.products(for: productIDs)
                 .reduce(into: [:]) { result, product in
@@ -585,7 +595,7 @@ extension MembershipPlansViewController {
                     return
                 }
                 self.products = products
-                self.updateActionButton(observer: .global)
+                self.updateActionButton()
             }
         }
     }
@@ -609,7 +619,7 @@ extension MembershipPlansViewController {
         }
     }
     
-    private func updateActionButton(observer: IAPTransactionObserver) {
+    private func updateActionButton() {
         var configuration: UIButton.Configuration = .filled()
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 0, bottom: 15, trailing: 0)
         configuration.cornerStyle = .capsule
@@ -650,7 +660,7 @@ extension MembershipPlansViewController {
         } else {
             if planDetails.isEmpty, let currentPlan, SafeMembership.Plan.allCases[selectedIndex] < currentPlan {
                 hideActionView()
-            } else if observer.isRunning {
+            } else if session.membershipTransactions.isRunning {
                 showActionView(showVerifyPaymentLabel: false)
                 titleAttributes.foregroundColor = .white
                 configuration.attributedTitle = AttributedString(

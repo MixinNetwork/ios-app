@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddWalletImportingViewController: IntroductionViewController, CheckSessionEnvironmentChild {
     
@@ -9,10 +9,13 @@ final class AddWalletImportingViewController: IntroductionViewController, CheckS
         case byPrivateKey(key: EncryptedPrivateKey, request: CreateWalletRequest)
     }
     
+    let session: SignedInSession
+    
     private let importingWallet: ImportingWallet
     private let busyIndicator = ActivityIndicatorView()
     
-    init(importingWallet: ImportingWallet) {
+    init(session: SignedInSession, importingWallet: ImportingWallet) {
+        self.session = session
         self.importingWallet = importingWallet
         super.init()
     }
@@ -84,41 +87,36 @@ final class AddWalletImportingViewController: IntroductionViewController, CheckS
     
     private func createWallet(request: CreateWalletRequest) {
         showLoading()
-        Task { [weak self] in
+        Task { [weak self, session] in
             do {
-                Logger.general.info(category: "AddWallet", message: "Request create wallet")
-                let response = try await RouteAPI.createWallet(request)
-                Logger.general.info(category: "AddWallet", message: "Response wallet \(response.wallet.debugDescription), addresses: \(response.addresses.count)")
-                Web3WalletDAO.shared.save(wallets: [response.wallet], addresses: response.addresses)
-                let jobs = [
-                    RefreshWeb3WalletTokenJob(walletID: response.wallet.walletID),
-                    SyncWeb3TransactionJob(walletID: response.wallet.walletID),
-                ]
-                for job in jobs {
-                    ConcurrentJobQueue.shared.addJob(job: job)
-                }
-                await MainActor.run {
-                    _ = self?.navigationController?.popToRootViewController(animated: true)
-                }
-            } catch MixinAPIResponseError.tooManyWallets {
-                await MainActor.run {
-                    let error = AddWalletErrorViewController(error: .tooManyWallets(hasPartialSuccess: false))
-                    self?.navigationController?.pushViewController(replacingCurrent: error, animated: true)
-                }
+                session.client.logs.general.info(category: "AddWallet", message: "Request create wallet")
+                let response = try await session.route.web3.createWallet(request)
+                try Task.checkCancellation()
+                session.client.logs.general.info(
+                    category: "AddWallet",
+                    message: "Response wallet \(response.wallet.debugDescription), addresses: \(response.addresses.count)",
+                )
+                try await session.web3Store.wallets.save(
+                    wallets: [response.wallet],
+                    addresses: response.addresses,
+                )
+                let walletID = response.wallet.walletID
+                session.managedTasks.submit(RefreshWeb3WalletTokenTask(walletID: walletID))
+                session.managedTasks.submit(SyncWeb3TransactionTask(walletID: walletID))
+                _ = self?.navigationController?.popToRootViewController(animated: true)
+            } catch BotAPIError.response(.tooManyWallets) {
+                let error = AddWalletErrorViewController(session: session, error: .tooManyWallets(hasPartialSuccess: false))
+                self?.navigationController?.pushViewController(replacingCurrent: error, animated: true)
             } catch {
-                await MainActor.run {
-                    self?.showError(error.localizedDescription)
-                }
+                self?.showError(error.localizedDescription)
             }
         }
     }
     
     private func importWallets(mnemonics: EncryptedBIP39Mnemonics, wallets: [NamedWalletCandidate]) {
         showLoading()
-        guard let userID = LoginManager.shared.account?.userID else {
-            return
-        }
-        Task { [weak self] in
+        let userID = session.client.userID
+        Task { [weak self, session] in
             var hasPartialSuccess = false
             var firstImportedWalletID: String?
             do {
@@ -178,83 +176,81 @@ final class AddWalletImportingViewController: IntroductionViewController, CheckS
                             },
                         ]
                     )
-                    Logger.general.info(category: "AddWallet", message: "Request import \(wallet.name) by mnemonics")
-                    let response = try await RouteAPI.createWallet(request)
-                    Logger.general.info(category: "AddWallet", message: "Response wallet \(response.wallet.debugDescription), addresses: \(response.addresses.count)")
-                    Web3WalletDAO.shared.save(wallets: [response.wallet], addresses: response.addresses)
-                    let jobs = [
-                        RefreshWeb3WalletTokenJob(walletID: response.wallet.walletID),
-                        SyncWeb3TransactionJob(walletID: response.wallet.walletID),
-                    ]
-                    for job in jobs {
-                        ConcurrentJobQueue.shared.addJob(job: job)
+                    session.client.logs.general.info(category: "AddWallet", message: "Request import \(wallet.name) by mnemonics")
+                    let response = try await session.route.web3.createWallet(request)
+                    try Task.checkCancellation()
+                    session.client.logs.general.info(
+                        category: "AddWallet",
+                        message: "Response wallet \(response.wallet.debugDescription), addresses: \(response.addresses.count)",
+                    )
+                    try await session.web3Store.wallets.save(
+                        wallets: [response.wallet],
+                        addresses: response.addresses,
+                    )
+                    let walletID = response.wallet.walletID
+                    session.managedTasks.submit(RefreshWeb3WalletTokenTask(walletID: walletID))
+                    session.managedTasks.submit(SyncWeb3TransactionTask(walletID: walletID))
+                    try await session.client.secrets { [mnemonics] store in
+                        try store.setImportedMnemonics(mnemonics, forWalletID: walletID)
                     }
-                    AppGroupKeychain.setImportedMnemonics(mnemonics, forWalletID: response.wallet.walletID)
                     hasPartialSuccess = true
                     if firstImportedWalletID == nil {
-                        firstImportedWalletID = response.wallet.walletID
+                        firstImportedWalletID = walletID
                     }
                 }
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    if let checker = self.sessionEnvironmentChecker {
-                        checker.finishCheckingForBIP39Session(welcomeWalletID: firstImportedWalletID)
-                    } else {
-                        self.navigationController?.popToRootViewController(animated: true)
-                    }
+                guard let self else {
+                    return
                 }
-            } catch MixinAPIResponseError.tooManyWallets {
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    if let checker = self.sessionEnvironmentChecker {
-                        // Not likely to be the first time sign up to have these many wallets
-                        // Just let it pass
-                        checker.finishCheckingForBIP39Session(welcomeWalletID: firstImportedWalletID)
-                    } else {
-                        let error = AddWalletErrorViewController(error: .tooManyWallets(hasPartialSuccess: hasPartialSuccess))
-                        self.navigationController?.pushViewController(replacingCurrent: error, animated: true)
-                    }
+                if let checker = self.sessionEnvironmentChecker {
+                    checker.finishCheckingForBIP39Session(welcomeWalletID: firstImportedWalletID)
+                } else {
+                    self.navigationController?.popToRootViewController(animated: true)
+                }
+            } catch BotAPIError.response(.tooManyWallets) {
+                guard let self else {
+                    return
+                }
+                if let checker = self.sessionEnvironmentChecker {
+                    // Not likely to be the first time sign up to have these many wallets
+                    // Just let it pass
+                    checker.finishCheckingForBIP39Session(welcomeWalletID: firstImportedWalletID)
+                } else {
+                    let error = AddWalletErrorViewController(session: session, error: .tooManyWallets(hasPartialSuccess: hasPartialSuccess))
+                    self.navigationController?.pushViewController(replacingCurrent: error, animated: true)
                 }
             } catch {
-                await MainActor.run {
-                    self?.showError(error.localizedDescription)
-                }
+                self?.showError(error.localizedDescription)
             }
         }
     }
     
     private func importWallet(key: EncryptedPrivateKey, request: CreateWalletRequest) {
         showLoading()
-        Task { [weak self] in
+        Task { [weak self, session] in
             do {
-                Logger.general.info(category: "AddWallet", message: "Request import wallet by private key")
-                let response = try await RouteAPI.createWallet(request)
-                Logger.general.info(category: "AddWallet", message: "Response wallet \(response.wallet.debugDescription), addresses: \(response.addresses.count)")
-                Web3WalletDAO.shared.save(wallets: [response.wallet], addresses: response.addresses)
-                let jobs = [
-                    RefreshWeb3WalletTokenJob(walletID: response.wallet.walletID),
-                    SyncWeb3TransactionJob(walletID: response.wallet.walletID),
-                ]
-                for job in jobs {
-                    ConcurrentJobQueue.shared.addJob(job: job)
+                session.client.logs.general.info(category: "AddWallet", message: "Request import wallet by private key")
+                let response = try await session.route.web3.createWallet(request)
+                try Task.checkCancellation()
+                session.client.logs.general.info(
+                    category: "AddWallet",
+                    message: "Response wallet \(response.wallet.debugDescription), addresses: \(response.addresses.count)",
+                )
+                try await session.web3Store.wallets.save(
+                    wallets: [response.wallet],
+                    addresses: response.addresses,
+                )
+                let walletID = response.wallet.walletID
+                session.managedTasks.submit(RefreshWeb3WalletTokenTask(walletID: walletID))
+                session.managedTasks.submit(SyncWeb3TransactionTask(walletID: walletID))
+                try await session.client.secrets { [key] store in
+                    try store.setImportedPrivateKey(key, forWalletID: walletID)
                 }
-                AppGroupKeychain.setImportedPrivateKey(key, forWalletID: response.wallet.walletID)
-                await MainActor.run {
-                    _ = self?.navigationController?.popToRootViewController(animated: true)
-                }
-            } catch MixinAPIResponseError.tooManyWallets {
-                await MainActor.run {
-                    let error = AddWalletErrorViewController(error: .tooManyWallets(hasPartialSuccess: false))
-                    self?.navigationController?.pushViewController(replacingCurrent: error, animated: true)
-                }
+                _ = self?.navigationController?.popToRootViewController(animated: true)
+            } catch BotAPIError.response(.tooManyWallets) {
+                let error = AddWalletErrorViewController(session: session, error: .tooManyWallets(hasPartialSuccess: false))
+                self?.navigationController?.pushViewController(replacingCurrent: error, animated: true)
             } catch {
-                await MainActor.run {
-                    self?.showError(error.localizedDescription)
-                }
+                self?.showError(error.localizedDescription)
             }
         }
     }

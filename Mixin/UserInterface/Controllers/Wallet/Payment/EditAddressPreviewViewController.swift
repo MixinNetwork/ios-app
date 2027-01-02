@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class EditAddressPreviewViewController: AuthenticationPreviewViewController {
     
@@ -8,6 +8,7 @@ final class EditAddressPreviewViewController: AuthenticationPreviewViewControlle
         case update
         case delete(id: String)
     }
+    
     
     var onSavingSuccess: (() -> Void)?
     
@@ -19,13 +20,13 @@ final class EditAddressPreviewViewController: AuthenticationPreviewViewControlle
     
     private var savedAddress: Address?
     
-    init(token: any OnChainToken, label: String, destination: String, tag: String, action: Action) {
+    init(session: SignedInSession, token: any OnChainToken, label: String, destination: String, tag: String, action: Action) {
         self.token = token
         self.label = label
         self.destination = destination
         self.tag = tag
         self.action = action
-        super.init(warnings: [])
+        super.init(session: session, warnings: [])
     }
     
     required init?(coder: NSCoder) {
@@ -40,7 +41,7 @@ final class EditAddressPreviewViewController: AuthenticationPreviewViewControlle
         }
         switch action {
         case .add:
-            reporter.report(event: .addAddressPreview)
+            EventReporting.report(event: .addAddressPreview)
             tableHeaderView.titleLabel.text = R.string.localizable.confirm_adding_address()
             tableHeaderView.subtitleTextView.text = R.string.localizable.review_address_hint()
         case .update:
@@ -78,53 +79,66 @@ final class EditAddressPreviewViewController: AuthenticationPreviewViewControlle
                                   subtitle: nil)
         }
         replaceTrayView(with: nil, animation: .vertical)
-        switch action {
-        case .add, .update:
-            let request = AddressRequest(chainID: token.chainID,
-                                         assetID: token.assetID,
-                                         destination: destination,
-                                         tag: tag,
-                                         label: label,
-                                         pin: pin)
-            AddressAPI.save(request: request) { [token] result in
-                self.canDismissInteractively = true
-                switch result {
-                case let .success(address):
-                    self.savedAddress = address
-                    self.loadSuccessViews()
-                    self.onSavingSuccess?()
-                    DispatchQueue.global().async {
-                        AddressDAO.shared.insertOrUpdateAddress(addresses: [address])
-                    }
-                case let .failure(error):
-                    self.savedAddress = nil
-                    let errorDescription = if case MixinAPIResponseError.malformedAddress = error {
-                        if token.isEOSChain {
-                            R.string.localizable.invalid_malformed_address_eos_hint()
-                        } else if self.token.isERC20 {
-                            R.string.localizable.invalid_malformed_address_hint("Ethereum(ERC20) \(token.symbol)")
-                        } else {
-                            R.string.localizable.invalid_malformed_address_hint(token.symbol)
-                        }
-                    } else {
-                        error.localizedDescription
-                    }
-                    self.loadFailureViews(errorDescription: errorDescription)
-                }
+        Task {
+            defer {
+                canDismissInteractively = true
             }
-        case .delete(let id):
-            AddressAPI.delete(addressID: id, pin: pin) { result in
-                self.canDismissInteractively = true
-                self.savedAddress = nil
-                switch result {
-                case .success:
-                    self.loadSuccessViews()
-                    DispatchQueue.global().async {
-                        AddressDAO.shared.deleteAddress(addressId: id)
+            do {
+                switch action {
+                case .add, .update:
+                    let body = try TIPBody.addAddress(
+                        assetID: token.assetID,
+                        publicKey: destination,
+                        keyTag: tag,
+                        name: label,
+                    )
+                    let encryptedPIN = try await session.tip.encryptTIPPIN(pin: pin, body: body)
+                    let address = try await session.client.http.saveWithdrawalAddress(
+                        chainID: token.chainID,
+                        assetID: token.assetID,
+                        destination: destination,
+                        tag: tag,
+                        label: label,
+                        encryptedPIN: encryptedPIN,
+                    )
+                    do {
+                        try await session.client.saveWithdrawalAddresses([address])
+                    } catch {
+                        // Already saved on the server. The address book syncs it later.
+                        session.client.logs.reportWalletError(error, category: "EditAddressPreview")
                     }
-                case let .failure(error):
-                    self.loadFailureViews(errorDescription: error.localizedDescription)
+                    savedAddress = address
+                    loadSuccessViews()
+                    onSavingSuccess?()
+                case .delete(let id):
+                    let body = try TIPBody.removeAddress(addressID: id)
+                    let encryptedPIN = try await session.tip.encryptTIPPIN(pin: pin, body: body)
+                    try await session.client.http.deleteWithdrawalAddress(id: id, encryptedPIN: encryptedPIN)
+                    do {
+                        try await session.client.deleteWithdrawalAddress(id: id)
+                    } catch {
+                        // Already deleted on the server
+                        session.client.logs.reportWalletError(error, category: "EditAddressPreview")
+                    }
+                    savedAddress = nil
+                    loadSuccessViews()
                 }
+            } catch {
+                savedAddress = nil
+                let description: String
+                switch error {
+                case HTTPClient.HTTPClientError.response(.malformedAddress):
+                    if token.isEOSChain {
+                        description = R.string.localizable.invalid_malformed_address_eos_hint()
+                    } else if token.isERC20 {
+                        description = R.string.localizable.invalid_malformed_address_hint("Ethereum(ERC20) \(token.symbol)")
+                    } else {
+                        description = R.string.localizable.invalid_malformed_address_hint(token.symbol)
+                    }
+                default:
+                    description = error.localizedDescription
+                }
+                loadFailureViews(errorDescription: description)
             }
         }
     }

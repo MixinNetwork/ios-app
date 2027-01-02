@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
     
@@ -73,6 +73,7 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
     }
     
     init(
+        session: SignedInSession,
         wallet: Wallet,
         adding target: PerpPositionAdjustmentTarget,
         marketViewModel: PerpetualMarketViewModel,
@@ -92,11 +93,13 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
         self.liquidationPriceRequester = switch target {
         case .position:
             EditPerpsPositionLiquidationPriceRequester(
+                session: session,
                 positionID: positionViewModel.position.positionID,
                 action: .increasePosition,
             )
         case .margin:
             EditPerpsPositionLiquidationPriceRequester(
+                session: session,
                 positionID: positionViewModel.position.positionID,
                 action: .increaseMargin,
             )
@@ -105,15 +108,15 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
         let nib = R.nib.addToPerpsPositionView
         switch source {
         case .leader(let leaderPosition):
-            super.init(leaderPosition: leaderPosition, nibName: nib.name, bundle: nib.bundle)
+            super.init(session: session, leaderPosition: leaderPosition, nibName: nib.name, bundle: nib.bundle)
         case .addMargin(let value):
             if let value {
-                super.init(marginAmount: value, nibName: nib.name, bundle: nib.bundle)
+                super.init(session: session, marginAmount: value, nibName: nib.name, bundle: nib.bundle)
             } else {
                 fallthrough
             }
         case nil:
-            super.init(leaderPosition: nil, nibName: nib.name, bundle: nib.bundle)
+            super.init(session: session, leaderPosition: nil, nibName: nib.name, bundle: nib.bundle)
         }
     }
     
@@ -131,7 +134,7 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
         titleView.iconView.setIcon(tokenIconURL: marketViewModel.iconURL)
         switch target {
         case .position:
-            reporter.report(event: .tradePerpsAddPositionStart, tags: tags)
+            EventReporting.report(event: .tradePerpsAddPositionStart, tags: tags)
             titleView.titleLabel.text = R.string.localizable.perps_add_position_title(
                 positionViewModel.side.localizedName,
                 marketViewModel.market.tokenSymbol
@@ -140,7 +143,7 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
             introduceTargetIconView.isHidden = false
             introduceTargetButton.isHidden = false
         case .margin:
-            reporter.report(event: .tradePerpsAddMarginStart, tags: tags)
+            EventReporting.report(event: .tradePerpsAddMarginStart, tags: tags)
             titleView.titleLabel.text = R.string.localizable.perps_add_margin_title(
                 positionViewModel.side.localizedName,
                 marketViewModel.market.tokenSymbol
@@ -237,9 +240,9 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
     override func reportMarginTokenSelection(tags: [String : String]) {
         switch target {
         case .position:
-            reporter.report(event: .tradePerpsAddPositionTokenSelect, tags: tags)
+            EventReporting.report(event: .tradePerpsAddPositionTokenSelect, tags: tags)
         case .margin:
-            reporter.report(event: .tradePerpsAddMarginTokenSelect, tags: tags)
+            EventReporting.report(event: .tradePerpsAddMarginTokenSelect, tags: tags)
         }
     }
     
@@ -248,7 +251,7 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
         case .position:
             let manual = PerpsManual.viewController(initialPage: .size)
             present(manual, animated: true)
-            reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_add_position_size"])
+            EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_add_position_size"])
         case .margin:
             present(PopupAlertViewController.perpsMargin(), animated: true)
         }
@@ -259,9 +262,9 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
         present(manual, animated: true)
         switch target {
         case .position:
-            reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_add_position_liquidation"])
+            EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_add_position_liquidation"])
         case .margin:
-            reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_add_margin_liquidation"])
+            EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_add_margin_liquidation"])
         }
     }
     
@@ -269,9 +272,9 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
         presentingViewController?.dismiss(animated: true)
         switch target {
         case .position:
-            reporter.report(event: .tradePerpsAddPositionCancel)
+            EventReporting.report(event: .tradePerpsAddPositionCancel)
         case .margin:
-            reporter.report(event: .tradePerpsAddMarginCancel)
+            EventReporting.report(event: .tradePerpsAddMarginCancel)
         }
     }
     
@@ -284,9 +287,9 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
         }
         switch target {
         case .position:
-            reporter.report(event: .tradePerpsAddPositionPreview)
+            EventReporting.report(event: .tradePerpsAddPositionPreview)
         case .margin:
-            reporter.report(event: .tradePerpsAddMarginPreview)
+            EventReporting.report(event: .tradePerpsAddMarginPreview)
         }
         isAdding = true
         showError(description: nil)
@@ -316,25 +319,35 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
                 self?.presentingViewController?.dismiss(animated: true)
             },
         )
-        switch target {
-        case .position:
-            RouteAPI.increasePerpsPosition(
-                positionID: positionViewModel.position.positionID,
-                assetID: assetID,
-                amount: amount,
-                destination: nil,
-                leaderPositionID: leaderPosition?.id
-            ) { [weak self] response in
-                self?.handlePayment(context: context, response: response)
-            }
-        case .margin:
-            RouteAPI.increasePerpsMargin(
-                positionID: positionViewModel.position.positionID,
-                assetID: assetID,
-                amount: amount,
-                destination: nil
-            ) { [weak self] response in
-                self?.handlePayment(context: context, response: response)
+        let positionID = positionViewModel.position.positionID
+        Task {
+            do {
+                let response = switch target {
+                case .position:
+                    try await session.route.perps.increasePosition(
+                        positionID: positionID,
+                        assetID: assetID,
+                        amount: amount,
+                        destination: nil,
+                        leaderPositionID: leaderPosition?.id,
+                    )
+                case .margin:
+                    try await session.route.perps.increaseMargin(
+                        positionID: positionID,
+                        assetID: assetID,
+                        amount: amount,
+                        destination: nil,
+                    )
+                }
+                session.urlRouter.open(response.paymentURL, order: .perps(context), on: self) { [weak self] description in
+                    if let description {
+                        self?.showError(description: description)
+                    }
+                    self?.isAdding = false
+                }
+            } catch {
+                showError(description: error.localizedDescription)
+                isAdding = false
             }
         }
     }
@@ -361,12 +374,12 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
     
     @objc private func reloadPosition() {
         let positionID = positionViewModel.position.positionID
-        DispatchQueue.global().async { [weak self, wallet] in
-            guard let position = PerpsPositionDAO.shared.position(positionID: positionID) else {
-                return
-            }
-            let viewModel = PerpetualPositionViewModel(wallet: wallet, position: position)
-            DispatchQueue.main.async { [weak self] in
+        Task { [session, weak self, wallet] in
+            do {
+                guard let position = try await session.perpsStore.positions.position(positionID: positionID) else {
+                    return
+                }
+                let viewModel = PerpetualPositionViewModel(wallet: wallet, position: position)
                 guard let self else {
                     return
                 }
@@ -377,6 +390,8 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
                 self.leverageMultiplier = Decimal(viewModel.position.leverage)
                 self.updateSubtitle()
                 self.updateDescriptions(marginAmount: self.marginAmount, requestLiquidationPrice: false)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "AddToPerpsPositionViewController")
             }
         }
     }
@@ -536,33 +551,6 @@ final class AddToPerpsPositionViewController: PerpsMarginInputViewController {
             errorDescriptionLabel.isHidden = false
         } else {
             errorDescriptionLabel.isHidden = true
-        }
-    }
-    
-    private func handlePayment(
-        context: Payment.PerpsContext,
-        response: MixinAPI.Result<OpenPerpetualOrderResponse>,
-    ) {
-        switch response {
-        case let .success(response):
-            guard let url = URL(string: response.paymentURL) else {
-                self.showError(description: R.string.localizable.invalid_payment_link())
-                self.isAdding = false
-                return
-            }
-            let source: UrlWindow.Source = .perps(context: context) { [weak self] description in
-                guard let self else {
-                    return
-                }
-                if let description {
-                    self.showError(description: description)
-                }
-                self.isAdding = false
-            }
-            _ = UrlWindow.checkUrl(url: url, from: source)
-        case let .failure(error):
-            self.showError(description: error.localizedDescription)
-            self.isAdding = false
         }
     }
     

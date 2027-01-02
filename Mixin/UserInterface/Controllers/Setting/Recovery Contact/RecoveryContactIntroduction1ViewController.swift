@@ -2,6 +2,17 @@ import UIKit
 
 final class RecoveryContactIntroduction1ViewController: IntroductionViewController {
     
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         imageView.image = R.image.recovery_contact()
@@ -30,7 +41,7 @@ final class RecoveryContactIntroduction1ViewController: IntroductionViewControll
     }
     
     @objc private func continueToNext(_ sender: Any) {
-        let next = RecoveryContactIntroduction2ViewController()
+        let next = RecoveryContactIntroduction2ViewController(session: session)
         navigationController?.pushViewController(replacingCurrent: next, animated: true)
     }
     

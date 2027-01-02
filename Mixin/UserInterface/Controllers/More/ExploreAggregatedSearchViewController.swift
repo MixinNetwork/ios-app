@@ -1,6 +1,6 @@
 import UIKit
 import GRDB
-import MixinServices
+import MixinClient
 
 final class ExploreAggregatedSearchViewController: UIViewController, ExploreSearchViewController, SearchNavigationAnimating {
     
@@ -21,19 +21,23 @@ final class ExploreAggregatedSearchViewController: UIViewController, ExploreSear
     }
     
     private let searchBoxView = SearchBoxView()
-    private let queue = OperationQueue()
-    private let recommendationViewController = ExploreSearchRecommendationViewController()
     private let maxResultsCount = 3
+    
+    private lazy var recommendationViewController = ExploreSearchRecommendationViewController(session: session)
     
     private weak var tableView: UITableView!
     
+    private var searchTask: Task<Void, Never>?
     private var quickAccess: QuickAccessSearchResult?
     private var assetSearchResults: [AssetSearchResult] = []
     private var botSearchResults: [UserSearchResult] = []
     private var dappSearchResults: [Web3Dapp] = []
     private var lastKeyword: String?
     
-    init() {
+    let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -81,8 +85,6 @@ final class ExploreAggregatedSearchViewController: UIViewController, ExploreSear
         view.addSubview(recommendationViewController.view)
         recommendationViewController.view.snp.makeEdgesEqualToSuperview()
         recommendationViewController.didMove(toParent: self)
-        
-        queue.maxConcurrentOperationCount = 1
     }
     
     override func viewWillAppear(_ animated: Bool) {
@@ -95,7 +97,7 @@ final class ExploreAggregatedSearchViewController: UIViewController, ExploreSear
     override func didMove(toParent parent: UIViewController?) {
         super.didMove(toParent: parent)
         if parent == nil {
-            queue.cancelAllOperations()
+            searchTask?.cancel()
             quickAccess?.cancelPreviousPerformRequest()
         }
     }
@@ -107,7 +109,7 @@ final class ExploreAggregatedSearchViewController: UIViewController, ExploreSear
     
     @objc private func searchKeyword(_ sender: Any) {
         guard let keyword = trimmedKeyword else {
-            queue.cancelAllOperations()
+            searchTask?.cancel()
             quickAccess = nil
             lastKeyword = nil
             searchBoxView.isBusy = false
@@ -120,40 +122,34 @@ final class ExploreAggregatedSearchViewController: UIViewController, ExploreSear
             return
         }
         quickAccess?.cancelPreviousPerformRequest()
-        queue.cancelAllOperations()
+        searchTask?.cancel()
         searchBoxView.isBusy = true
         let limit = maxResultsCount + 1
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op] in
-            Thread.sleep(forTimeInterval: 0.5)
-            guard !op.isCancelled else {
-                return
-            }
-            let quickAccess = QuickAccessSearchResult(keyword: keyword)
-            let assetSearchResults = TokenDAO.shared.search(
-                keyword: keyword,
-                includesZeroBalanceItems: false,
-                sorting: true,
-                limit: limit
-            ).map { token in
-                AssetSearchResult(asset: token, keyword: keyword)
-            }
-            let botSearchResults = UserDAO.shared.getAppUsers(keyword: keyword, limit: limit)
-                .map { user in UserSearchResult(user: user, keyword: keyword) }
-            let dappSearchResults: [Web3Dapp]
-            if keyword.count < 3 {
-                dappSearchResults = []
-            } else {
-                let dapps = DispatchQueue.main.sync {
-                    Web3Chain.all.flatMap(\.dapps)
+        let client = session.client
+        searchTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+                let quickAccess = QuickAccessSearchResult(keyword: keyword)
+                let assetSearchResults = try await client.tokens.search(
+                    keyword: keyword,
+                    limit: limit,
+                ).map { token in
+                    AssetSearchResult(asset: token, keyword: keyword)
                 }
-                let uniqueDapps = Array(Set(dapps))
-                dappSearchResults = uniqueDapps.filter { dapp in
-                    dapp.matches(keyword: keyword)
+                try Task.checkCancellation()
+                let botSearchResults = try await client.users.appUsers(keyword: keyword, limit: limit)
+                    .map { user in UserSearchResult(user: user, keyword: keyword) }
+                try Task.checkCancellation()
+                let dappSearchResults: [Web3Dapp]
+                if keyword.count < 3 {
+                    dappSearchResults = []
+                } else {
+                    let uniqueDapps = Array(Set(Web3Chain.all.flatMap(\.dapps)))
+                    dappSearchResults = uniqueDapps.filter { dapp in
+                        dapp.matches(keyword: keyword)
+                    }
                 }
-            }
-            DispatchQueue.main.sync {
-                guard !op.isCancelled else {
+                guard let self, !Task.isCancelled else {
                     return
                 }
                 self.quickAccess = quickAccess
@@ -164,9 +160,16 @@ final class ExploreAggregatedSearchViewController: UIViewController, ExploreSear
                 self.reloadTableViewData(showEmptyIndicatorIfEmpty: false)
                 self.searchBoxView.isBusy = false
                 self.recommendationViewController.view.isHidden = true
+            } catch {
+                if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.warning(category: "ExploreSearch", message: "Aggregated search: \(error)")
+                }
+                guard let self, !Task.isCancelled else {
+                    return
+                }
+                self.searchBoxView.isBusy = false
             }
         }
-        queue.addOperation(op)
     }
     
     private func isSectionEmpty(_ section: Section) -> Bool {
@@ -252,7 +255,7 @@ extension ExploreAggregatedSearchViewController: UITableViewDataSource {
         case .asset:
             let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.asset, for: indexPath)!
             let result = assetSearchResults[indexPath.row]
-            cell.render(token: result.asset, attributedSymbol: result.attributedSymbol)
+            cell.render(token: result.asset, attributedSymbol: result.attributedSymbol, currency: session.client.fiatCurrency)
             return cell
         case .bot:
             let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.peer, for: indexPath)!
@@ -354,15 +357,18 @@ extension ExploreAggregatedSearchViewController: UITableViewDelegate {
         searchTextField.resignFirstResponder()
         switch Section(rawValue: indexPath.section)! {
         case .quickAccess:
-            quickAccess?.performQuickAccess { [weak self] (item) in
+            quickAccess?.performQuickAccess(session: session) { [weak self] (item) in
                 if let item {
-                    let profile = UserProfileViewController(user: item)
-                    self?.present(profile, animated: true)
+                    guard let self else {
+                        return
+                    }
+                    let profile = UserProfileViewController(session: session, user: item)
+                    present(profile, animated: true)
                 }
             }
         case .asset:
             let item = assetSearchResults[indexPath.row]
-            pushTokenViewController(token: item.asset)
+            pushTokenViewController(assetID: item.asset.assetID)
         case .bot:
             let item = botSearchResults[indexPath.row]
             pushConversationViewController(userItem: item.user)
@@ -386,9 +392,9 @@ extension ExploreAggregatedSearchViewController: SearchHeaderViewDelegate {
         case .quickAccess, .dapp:
             return
         case .asset:
-            viewController = .init(category: .asset, keyword: searchTextField.text)
+            viewController = .init(session: session, category: .asset, keyword: searchTextField.text)
         case .bot:
-            viewController = .init(category: .bot, keyword: searchTextField.text)
+            viewController = .init(session: session, category: .bot, keyword: searchTextField.text)
         }
         navigationController?.pushViewController(viewController, animated: true)
     }

@@ -1,21 +1,25 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class InvoicePreviewViewController: AuthenticationPreviewViewController {
     
     var manipulateNavigationStackOnFinished = true
     
+    private let sender: UserItem
+    
     private let operation: any InvoicePaymentOperation
     private let redirection: URL?
     
     init(
+        sender: UserItem,
         issues: [PaymentPreconditionIssue],
         operation: any InvoicePaymentOperation,
         redirection: URL?
     ) {
+        self.sender = sender
         self.operation = operation
         self.redirection = redirection
-        super.init(warnings: issues.map(\.description))
+        super.init(session: operation.session, warnings: issues.map(\.description))
     }
     
     required init?(coder: NSCoder) {
@@ -39,11 +43,12 @@ final class InvoicePreviewViewController: AuthenticationPreviewViewController {
         let totalUSDAmount = operation.transactions.reduce(0) { result, item in
             result + item.token.decimalUSDPrice * item.entry.decimalAmount
         }
+        let currency = session.client.fiatCurrency
         let totalFiatMoneyAmount = CurrencyFormatter.localizedString(
-            from: totalUSDAmount * Currency.current.decimalRate,
+            from: totalUSDAmount * currency.decimalRate,
             format: .fiatMoneyPrecision,
             sign: .never,
-            symbol: .currencySymbol
+            symbol: .currencySymbol(currency)
         )
         var rows: [Row] = [
             .info(caption: .totalAmount, content: totalFiatMoneyAmount, action: nil),
@@ -83,15 +88,12 @@ final class InvoicePreviewViewController: AuthenticationPreviewViewController {
             rows.append(.mainnetReceiver(address))
             senderThreshold = nil
         }
-        if let account = LoginManager.shared.account {
-            let user = UserItem.createUser(from: account)
-            rows.append(.senders([user], multisigSigners: nil, threshold: senderThreshold))
-        }
+        rows.append(.senders([sender], multisigSigners: nil, threshold: senderThreshold))
         
         let storageTransactions = operation.transactions.filter(\.entry.isStorage)
         if let xin = storageTransactions.first?.token {
             let tokenAmount = storageTransactions.map(\.entry.decimalAmount).reduce(0, +)
-            let fiatMoneyAmount = tokenAmount * xin.decimalUSDPrice * Currency.current.decimalRate
+            let fiatMoneyAmount = tokenAmount * xin.decimalUSDPrice * currency.decimalRate
             rows.append(.amount(
                 caption: .networkFee,
                 token: CurrencyFormatter.localizedString(
@@ -104,7 +106,7 @@ final class InvoicePreviewViewController: AuthenticationPreviewViewController {
                     from: fiatMoneyAmount,
                     format: .fiatMoneyPrecision,
                     sign: .never,
-                    symbol: .currencySymbol
+                    symbol: .currencySymbol(currency)
                 ),
                 display: .byToken,
                 boldPrimaryAmount: false
@@ -121,7 +123,7 @@ final class InvoicePreviewViewController: AuthenticationPreviewViewController {
                     from: Decimal(0),
                     format: .fiatMoneyPrecision,
                     sign: .never,
-                    symbol: .currencySymbol
+                    symbol: .currencySymbol(currency)
                 ),
                 display: .byToken,
                 boldPrimaryAmount: false
@@ -136,7 +138,7 @@ final class InvoicePreviewViewController: AuthenticationPreviewViewController {
         }
         
         reloadData(with: rows)
-        reporter.report(event: .sendPreview)
+        EventReporting.report(event: .sendPreview)
     }
     
     override func performAction(with pin: String) {
@@ -149,60 +151,55 @@ final class InvoicePreviewViewController: AuthenticationPreviewViewController {
             do {
                 try await operation.start(pin: pin)
                 UIDevice.current.playPaymentSuccess()
-                await MainActor.run {
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .success)
-                    
-                    reporter.report(
-                        event: .sendEnd,
-                        tags: [
-                            "wallet": "main",
-                            "destination": "invoice"
-                        ]
-                    )
-                    
-                    layoutTableHeaderView(title: R.string.localizable.transfer_success(),
-                                          subtitle: R.string.localizable.transfer_sent_description())
-                    tableView.setContentOffset(.zero, animated: true)
-                    if redirection == nil {
-                        loadFinishedTrayView()
-                    } else {
-                        loadDialogTrayView(animation: .vertical) { view in
-                            view.iconImageView.image = R.image.payment_merchant_success()?.withRenderingMode(.alwaysTemplate)
-                            view.titleLabel.text = R.string.localizable.return_to_merchant_description()
-                            view.leftButton.setTitle(R.string.localizable.back_to_merchant(), for: .normal)
-                            view.leftButton.addTarget(self, action: #selector(gotoMerchant(_:)), for: .touchUpInside)
-                            view.rightButton.setTitle(R.string.localizable.stay_in_mixin(), for: .normal)
-                            view.rightButton.addTarget(self, action: #selector(close(_:)), for: .touchUpInside)
-                            view.style = .gray
-                        }
-                    }
-                    manipulateNavigationStackIfNeeded()
-                }
-            } catch {
-                let errorDescription = if let error = error as? MixinAPIError, PINVerificationFailureHandler.canHandle(error: error) {
-                    await PINVerificationFailureHandler.handle(error: error)
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .success)
+                
+                EventReporting.report(
+                    event: .sendEnd,
+                    tags: [
+                        "wallet": "main",
+                        "destination": "invoice"
+                    ]
+                )
+                
+                layoutTableHeaderView(title: R.string.localizable.transfer_success(),
+                                      subtitle: R.string.localizable.transfer_sent_description())
+                tableView.setContentOffset(.zero, animated: true)
+                if redirection == nil {
+                    loadFinishedTrayView()
                 } else {
-                    error.localizedDescription
-                }
-                await MainActor.run {
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .failure)
-                    layoutTableHeaderView(title: R.string.localizable.transfer_failed(),
-                                          subtitle: errorDescription,
-                                          style: .destructive)
-                    tableView.setContentOffset(.zero, animated: true)
-                    switch error {
-                    case MixinAPIResponseError.malformedPin, MixinAPIResponseError.incorrectPin, TIPNode.Error.response(.incorrectPIN), TIPNode.Error.response(.internalServer):
-                        loadDoubleButtonTrayView(leftTitle: R.string.localizable.cancel(),
-                                                 leftAction: #selector(close(_:)),
-                                                 rightTitle: R.string.localizable.retry(),
-                                                 rightAction: #selector(confirm(_:)),
-                                                 animation: .vertical)
-                    default:
-                        loadSingleButtonTrayView(title: R.string.localizable.got_it(),
-                                                 action: #selector(close(_:)))
+                    loadDialogTrayView(animation: .vertical) { view in
+                        view.iconImageView.image = R.image.payment_merchant_success()?.withRenderingMode(.alwaysTemplate)
+                        view.titleLabel.text = R.string.localizable.return_to_merchant_description()
+                        view.leftButton.setTitle(R.string.localizable.back_to_merchant(), for: .normal)
+                        view.leftButton.addTarget(self, action: #selector(gotoMerchant(_:)), for: .touchUpInside)
+                        view.rightButton.setTitle(R.string.localizable.stay_in_mixin(), for: .normal)
+                        view.rightButton.addTarget(self, action: #selector(close(_:)), for: .touchUpInside)
+                        view.style = .gray
                     }
+                }
+                manipulateNavigationStackIfNeeded()
+            } catch {
+                let errorDescription = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .failure)
+                layoutTableHeaderView(title: R.string.localizable.transfer_failed(),
+                                      subtitle: errorDescription,
+                                      style: .destructive)
+                tableView.setContentOffset(.zero, animated: true)
+                switch error {
+                case HTTPClient.HTTPClientError.response(.malformedPin),
+                     HTTPClient.HTTPClientError.response(.incorrectPIN),
+                     TIPNode.Error.response(.incorrectPIN),
+                     TIPNode.Error.response(.internalServer):
+                    loadDoubleButtonTrayView(leftTitle: R.string.localizable.cancel(),
+                                             leftAction: #selector(close(_:)),
+                                             rightTitle: R.string.localizable.retry(),
+                                             rightAction: #selector(confirm(_:)),
+                                             animation: .vertical)
+                default:
+                    loadSingleButtonTrayView(title: R.string.localizable.got_it(),
+                                             action: #selector(close(_:)))
                 }
             }
         }
@@ -237,7 +234,8 @@ final class InvoicePreviewViewController: AuthenticationPreviewViewController {
                     while viewControllers.count > 1 {
                         viewControllers.removeLast()
                     }
-                    viewControllers.append(ConversationViewController.instance(ownerUser: opponent))
+                    let controller = ConversationViewController.instance(session: session, ownerUser: opponent)
+                    viewControllers.append(controller)
                 }
             }
             navigation.setViewControllers(viewControllers, animated: false)

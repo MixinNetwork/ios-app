@@ -1,7 +1,7 @@
 import Foundation
 import Network
-import libsignal_protocol_c
-import MixinServices
+import os
+import MixinFoundation
 
 /*
  Command packet format:
@@ -82,7 +82,13 @@ final class DeviceTransferProtocol: NWProtocolFramerImplementation {
     static let ivDataCount = 16
     static let hmacDataCount = HMACSHA256.digestDataCount
     
+    private static let loggerLock = OSAllocatedUnfairLock<MixinLogger?>(initialState: nil)
+    
     private var receivingState: ReceivingState?
+    
+    static func setLogger(_ logger: MixinLogger) {
+        loggerLock.withLock { $0 = logger }
+    }
     
     required init(framer: NWProtocolFramer.Instance) {
         
@@ -148,7 +154,7 @@ final class DeviceTransferProtocol: NWProtocolFramerImplementation {
             // No magic here. See code below for output framing
             try framer.writeOutputNoCopy(length: messageLength)
         } catch {
-            Logger.general.error(category: "DeviceTransferProtocol", message: "Failed to output: \(error)")
+            Self.loggerLock.withLock { $0 }?.error(category: "DeviceTransferProtocol", message: "Failed to output: \(error)")
         }
     }
     
@@ -194,7 +200,7 @@ extension DeviceTransferProtocol {
     }
     
     private static func package(type: DeviceTransferHeader.ContentType, data: Data, key: DeviceTransferKey) throws -> Data {
-        let encrypted = try AESCryptor.encrypt(data, with: key.aes)
+        let encrypted = try AESCBCCryptor.encrypt(data, key: key.aes)
         let hmac = HMACSHA256.mac(for: encrypted, using: key.hmac)
         let header = DeviceTransferHeader(type: type, length: Int32(encrypted.count))
         return header.encoded() + encrypted + hmac
@@ -217,7 +223,7 @@ extension DeviceTransferProtocol {
                 return 0
             }
             guard let currentContent = Content(buffer) else {
-                Logger.general.warn(category: "DeviceTransferProtocol", message: "Failed to parse: \(Content.self)")
+                Self.loggerLock.withLock { $0 }?.warning(category: "DeviceTransferProtocol", message: "Failed to parse: \(Content.self)")
                 framer.markFailed(error: .posix(.EBADMSG))
                 return 0
             }

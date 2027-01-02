@@ -1,12 +1,12 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 extension Wallet {
     
-    var tradingWalletID: String {
+    func tradingWalletID(userID: String) -> String {
         switch self {
         case .privacy:
-            myUserId
+            userID
         case .common(let wallet):
             wallet.walletID
         case .safe(let wallet):

@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class SharePerpsPositionViewController: UIViewController {
     
@@ -10,6 +11,7 @@ final class SharePerpsPositionViewController: UIViewController {
     
     @IBOutlet weak var styleSelectorHeightConstraint: NSLayoutConstraint!
     
+    private let appearance: MarketColorAppearance
     private let dataSource: SharePerpetualPositionDataSource
     private let obiContent: ShareObiView.Content
     
@@ -18,9 +20,11 @@ final class SharePerpsPositionViewController: UIViewController {
     private var layoutContentPreviewWidth: CGFloat?
     
     init(
+        appearance: MarketColorAppearance,
         dataSource: SharePerpetualPositionDataSource,
         rebatingCode: Referral.RebatingCode?,
     ) {
+        self.appearance = appearance
         self.dataSource = dataSource
         self.obiContent = if let rebatingCode {
             .referral(rebatingCode)
@@ -133,6 +137,7 @@ extension SharePerpsPositionViewController: UICollectionViewDataSource {
         case contentPreviewCollectionView:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.share_perps_position_preview, for: indexPath)!
             cell.load(
+                appearance: appearance,
                 dataSource: dataSource,
                 obiContent: obiContent,
                 style: style,
@@ -169,11 +174,12 @@ extension SharePerpsPositionViewController: UICollectionViewDelegate {
 
 extension SharePerpsPositionViewController: ModernShareContentViewController {
     
-    func shareToMixinContact() async throws {
+    func shareToMixinContact(session: SignedInSession) async throws {
         guard let image = makeImage(padsToSquare: true), let imageData = image.jpegData(compressionQuality: 0.9) else {
             throw URLError(.cannotDecodeContentData)
         }
-        let coverURL = try await ShareCardImage.upload(imageData: imageData)
+        let client = session.client
+        let coverURL = try await ShareCardImage.upload(client: client, imageData: imageData)
         try Task.checkCancellation()
         let symbol = dataSource.displaySymbol ?? dataSource.tokenSymbol ?? ""
         let description = [
@@ -205,7 +211,7 @@ extension SharePerpsPositionViewController: ModernShareContentViewController {
             updatedAt: nil,
             isShareable: true
         )
-        try presentShareConfirmation(content: content)
+        try presentShareConfirmation(session: session, content: content)
     }
     
     func shareAsActivity() {

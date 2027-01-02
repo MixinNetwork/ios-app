@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class RecoveryContactViewController: UIViewController {
     
@@ -8,13 +8,16 @@ final class RecoveryContactViewController: UIViewController {
     @IBOutlet weak var idLabel: UILabel!
     @IBOutlet weak var descriptionTextView: IntroTextView!
     
-    private let user: User
+    private let user: UserResponse
     
     required init?(coder: NSCoder) {
         fatalError("Storyboard not supported")
     }
     
-    init(user: User) {
+    private let session: SignedInSession
+    
+    init(session: SignedInSession, user: UserResponse) {
+        self.session = session
         self.user = user
         let nib = R.nib.recoveryContactView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -28,9 +31,9 @@ final class RecoveryContactViewController: UIViewController {
             target: self,
             action: #selector(presentUserInfo(_:))
         )
-        avatarImageView.setImage(with: user.avatarUrl ?? "",
-                                 userId: user.userId,
-                                 name: user.fullName ?? "")
+        avatarImageView.setImage(with: user.avatarURL,
+                                 userId: user.userID,
+                                 name: user.fullName)
         nameLabel.text = user.fullName
         idLabel.text = R.string.localizable.contact_mixin_id(user.identityNumber)
         updateDescription()
@@ -60,9 +63,14 @@ final class RecoveryContactViewController: UIViewController {
     }
     
     @objc private func presentUserInfo(_ sender: Any) {
-        let userItem = UserItem.createUser(from: user)
-        let vc = UserProfileViewController(user: userItem)
-        present(vc, animated: true, completion: nil)
+        Task {
+            do {
+                let user = try await session.client.localOrRemoteUser(id: user.userID)
+                present(UserProfileViewController(session: session, user: user), animated: true)
+            } catch {
+                alert(error.localizedDescription)
+            }
+        }
     }
     
 }

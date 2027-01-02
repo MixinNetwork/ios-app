@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 final class BalanceRequirement {
     
@@ -7,24 +7,26 @@ final class BalanceRequirement {
     let amount: Decimal
     let isSufficient: Bool
     
-    private(set) lazy var fiatMoneyAmount = amount * token.decimalUSDPrice * Currency.current.decimalRate
     private(set) lazy var localizedAmountWithSymbol = CurrencyFormatter.localizedString(
         from: amount,
         format: .precision,
         sign: .never,
         symbol: .custom(token.symbol)
     )
-    private(set) lazy var localizedFiatMoneyAmountWithSymbol = CurrencyFormatter.localizedString(
-        from: fiatMoneyAmount,
-        format: .fiatMoneyPrecision,
-        sign: .never,
-        symbol: .currencySymbol
-    )
     
     init(token: any OnChainToken & ValuableToken, amount: Decimal) {
         self.token = token
         self.amount = amount
         self.isSufficient = token.decimalBalance >= amount
+    }
+    
+    func localizedFiatMoneyAmountWithSymbol(currency: FiatCurrency) -> String {
+        CurrencyFormatter.localizedString(
+            from: amount * token.decimalUSDPrice * currency.decimalRate,
+            format: .fiatMoneyPrecision,
+            sign: .never,
+            symbol: .currencySymbol(currency),
+        )
     }
     
     func merging(with another: BalanceRequirement) -> [BalanceRequirement] {

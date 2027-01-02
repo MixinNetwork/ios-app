@@ -1,6 +1,5 @@
 import Foundation
 import CryptoKit
-import MixinServices
 
 // https://github.com/bitcoin/bips/blob/master/bip-0032.mediawiki
 // https://github.com/satoshilabs/slips/blob/master/slip-0010.md

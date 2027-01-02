@@ -1,16 +1,14 @@
 import UIKit
+import MixinClient
 import SafariServices
 import OrderedCollections
-import MixinServices
 
 class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking {
     
     let itemsCount = 3
     let perpsTopMoversCount = 4
-    let bannerController = AdvertisementBannerController(
-        outlineInBannerCell: false,
-        sectionBottomInset: 0,
-    )
+    let session: SignedInSession
+    let bannerController: AdvertisementBannerController
     
     override var title: String? {
         didSet {
@@ -19,6 +17,7 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
     }
     
     var overview: WalletOverview?
+    
     var overviewAction: WalletOverview.Action?
     var overviewTray: WalletOverview.Tray?
     
@@ -50,7 +49,13 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
     private(set) var isViewAppearing = false
     private(set) var dataSource: DiffableDataSource!
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
+        self.bannerController = AdvertisementBannerController(
+            session: session,
+            outlineInBannerCell: false,
+            sectionBottomInset: 0,
+        )
         let nib = R.nib.walletView
         super.init(nibName: nib.name, bundle: nib.bundle)
     }
@@ -384,7 +389,7 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
                 let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.wallet_overview, for: indexPath)!
                 if let self {
                     cell.load(overview: self.overview)
-                    cell.load(action: self.overviewAction)
+                    cell.load(action: self.overviewAction, badges: self.session.badges)
                     cell.load(tray: self.overviewTray)
                     cell.delegate = self.walletActionHandler
                 }
@@ -623,7 +628,7 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
         if let parent = parent as? WalletContainerViewController {
             parent.switchToWalletSummary(animated: true)
         }
-        BadgeManager.shared.setHasViewed(identifier: .walletSwitch)
+        session.badges.markViewed(.walletSwitch)
     }
     
     @IBAction func searchAction(_ sender: Any) {
@@ -652,7 +657,7 @@ class WalletViewController: UIViewController, AssetChangeAccountRecoveryChecking
     func request(support: WalletSupport) {
         switch support {
         case .contactUs:
-            CustomerServiceViewController.invoke(reportingTags: nil)
+            CustomerServiceViewController.invoke(session: session, reportingTags: nil)
         case .helpCenter:
             let safari = SFSafariViewController(url: .support)
             present(safari, animated: true)
@@ -748,7 +753,7 @@ extension WalletViewController {
 extension WalletViewController {
     
     func insertReferralSection(into snapshot: inout DataSourceSnapshot) {
-        guard !BadgeManager.shared.hasViewed(identifier: .walletHomeReferral) else {
+        guard !session.badges.hasViewed(.walletHomeReferral) else {
             return
         }
         snapshot.insertSections([.referral], beforeSection: .support)
@@ -788,7 +793,7 @@ extension WalletViewController {
                 .none
             }
         }
-        if !BadgeManager.shared.hasViewed(identifier: .addWalletBanner) {
+        if !session.badges.hasViewed(.addWalletBanner) {
             banners.append(.embedded(.addWallet))
         }
         bannerController.update(
@@ -809,22 +814,20 @@ extension WalletViewController {
 extension WalletViewController {
     
     func reloadCashAccount() {
-        CashAPI.account { [weak self] result in
-            switch result {
-            case .success(let account):
-                DispatchQueue.global().async {
-                    PropertiesDAO.shared.set(jsonObject: account, forKey: .cashAccount)
+        Task { [weak self, session] in
+            do {
+                do {
+                    let account = try await session.cash.account()
+                    self?.reload(cashAccount: account)
+                    try await session.client.properties.set(jsonObject: account, forKey: .cashAccount)
+                } catch BotAPIError.response(.notFound) {
+                    self?.reload(cashAccount: nil)
+                    try await session.client.properties.delete(key: .cashAccount)
+                } catch {
+                    session.client.logs.general.debug(category: "Wallet", message: "\(error)")
                 }
-                self?.reload(cashAccount: account)
-            case .failure(.response(.notFound)):
-                Logger.general.debug(category: "Wallet", message: "No cash account")
-                DispatchQueue.global().async {
-                    PropertiesDAO.shared.removeValue(forKey: .cashAccount)
-                }
-                self?.reload(cashAccount: nil)
-            case .failure(let error):
-                Logger.general.debug(category: "Wallet", message: "\(error)")
-                // Don't overwrite local account on network error
+            } catch {
+                session.client.logs.reportWalletError(error, category: "WalletViewController")
             }
         }
     }
@@ -886,10 +889,10 @@ extension WalletViewController: AdvertisementBannerController.Delegate {
             case .background:
                 return
             case .button:
-                BadgeManager.shared.setHasViewed(identifier: .addWalletAction)
-                let selector = AddWalletMethodSelectorViewController()
-                selector.onSelected = { [weak self] method in
-                    let introduction = AddWalletIntroductionViewController(action: .addWallet(method))
+                session.badges.markViewed(.addWalletAction)
+                let selector = AddWalletMethodSelectorViewController(session: session)
+                selector.onSelected = { [weak self, session] method in
+                    let introduction = AddWalletIntroductionViewController(session: session, action: .addWallet(method))
                     self?.navigationController?.pushViewController(introduction, animated: true)
                 }
                 present(selector, animated: true)
@@ -901,7 +904,7 @@ extension WalletViewController: AdvertisementBannerController.Delegate {
             case .background:
                 "ad_banner_background"
             }
-            AdvertisementBannerActionHandler.perform(action, for: remote, source: source)
+            AdvertisementBannerActionHandler.perform(action, for: remote, source: source, session: session)
         }
     }
     
@@ -911,9 +914,9 @@ extension WalletViewController: AdvertisementBannerController.Delegate {
     ) {
         switch banner {
         case .embedded(.addWallet):
-            BadgeManager.shared.setHasViewed(identifier: .addWalletBanner)
+            session.badges.markViewed(.addWalletBanner)
         case .remote(let remote):
-            AdvertisementBannerActionHandler.dismiss(remote)
+            AdvertisementBannerActionHandler.dismiss(remote, client: session.client)
         }
         bannerController.update(
             placement: .wallet,
@@ -938,12 +941,12 @@ extension WalletViewController: WalletReferralCell.Delegate {
             snapshot.deleteSections([.referral])
         }
         dataSource.apply(snapshot, animatingDifferences: true)
-        BadgeManager.shared.setHasViewed(identifier: .walletHomeReferral)
+        session.badges.markViewed(.walletHomeReferral)
     }
     
     func walletReferralCellDidSelectLearnMore(_ cell: WalletReferralCell) {
         UIApplication.shared.homeNavigationController?.presentReferralPage()
-        BadgeManager.shared.setHasViewed(identifier: .referral)
+        session.badges.markViewed(.referral)
     }
     
 }

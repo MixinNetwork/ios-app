@@ -1,7 +1,5 @@
 import UIKit
 import Combine
-import Alamofire
-import MixinServices
 
 final class QuickAccessResultCell: UITableViewCell {
     

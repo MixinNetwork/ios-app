@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPreviewViewController {
     
@@ -33,7 +34,7 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
     
     private var swappingFromAssetID: String?
     
-    init(intent: Intent, receiver: Receiver?) {
+    init(session: SignedInSession, intent: Intent, receiver: Receiver?) {
         self.intent = intent
         self.receiver = receiver
         self.insufficientToken = switch intent {
@@ -50,9 +51,9 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
         }
         switch intent {
         case .privacyWalletTransfer, .withdraw:
-            super.init(wallet: .privacy, warnings: [])
+            super.init(session: session, wallet: .privacy, warnings: [])
         case let .commonWalletTransfer(wallet, _, _), let .commonWalletTrade(wallet, _, _), let .externalWeb3Transaction(wallet, _):
-            super.init(wallet: .common(wallet), warnings: [])
+            super.init(session: session, wallet: .common(wallet), warnings: [])
         }
     }
     
@@ -124,6 +125,7 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
         tableHeaderView.titleLabel.textColor = R.color.mixin_red()
         tableHeaderView.subtitleTextView.textColor = R.color.mixin_red()
         
+        let currency = session.client.fiatCurrency
         var rows: [Row]
         switch intent {
         case let .privacyWalletTransfer(requirement):
@@ -131,14 +133,14 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
                 .amount(
                     caption: .amount,
                     token: requirement.localizedAmountWithSymbol,
-                    fiatMoney: requirement.localizedFiatMoneyAmountWithSymbol,
+                    fiatMoney: requirement.localizedFiatMoneyAmountWithSymbol(currency: currency),
                     display: .byToken,
                     boldPrimaryAmount: true
                 ),
                 .amount(
                     caption: .availableBalance,
                     token: requirement.token.localizedBalanceWithSymbol,
-                    fiatMoney: requirement.token.localizedFiatMoneyBalance,
+                    fiatMoney: requirement.token.localizeFiatMoneyBalance(currency: currency),
                     display: .byToken,
                     boldPrimaryAmount: false
                 )
@@ -150,28 +152,28 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
                     .amount(
                         caption: .amount,
                         token: primary.localizedAmountWithSymbol,
-                        fiatMoney: primary.localizedFiatMoneyAmountWithSymbol,
+                        fiatMoney: primary.localizedFiatMoneyAmountWithSymbol(currency: currency),
                         display: .byToken,
                         boldPrimaryAmount: true
                     ),
                     .amount(
                         caption: .fee,
                         token: fee.localizedAmountWithSymbol,
-                        fiatMoney: fee.localizedFiatMoneyAmountWithSymbol,
+                        fiatMoney: fee.localizedFiatMoneyAmountWithSymbol(currency: currency),
                         display: .byToken,
                         boldPrimaryAmount: true
                     ),
                     .amount(
                         caption: .total,
                         token: total.localizedAmountWithSymbol,
-                        fiatMoney: total.localizedFiatMoneyAmountWithSymbol,
+                        fiatMoney: total.localizedFiatMoneyAmountWithSymbol(currency: currency),
                         display: .byToken,
                         boldPrimaryAmount: false
                     ),
                     .amount(
                         caption: .balance,
                         token: total.token.localizedBalanceWithSymbol,
-                        fiatMoney: total.token.localizedFiatMoneyBalance,
+                        fiatMoney: total.token.localizeFiatMoneyBalance(currency: currency),
                         display: .byToken,
                         boldPrimaryAmount: false
                     ),
@@ -182,14 +184,14 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
                         .amount(
                             caption: .amount,
                             token: primary.localizedAmountWithSymbol,
-                            fiatMoney: primary.localizedFiatMoneyAmountWithSymbol,
+                            fiatMoney: primary.localizedFiatMoneyAmountWithSymbol(currency: currency),
                             display: .byToken,
                             boldPrimaryAmount: true
                         ),
                         .amount(
                             caption: .availableBalance,
                             token: primary.token.localizedBalanceWithSymbol,
-                            fiatMoney: primary.token.localizedFiatMoneyBalance,
+                            fiatMoney: primary.token.localizeFiatMoneyBalance(currency: currency),
                             display: .byToken,
                             boldPrimaryAmount: false
                         ),
@@ -199,14 +201,14 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
                         .amount(
                             caption: .fee,
                             token: fee.localizedAmountWithSymbol,
-                            fiatMoney: fee.localizedFiatMoneyAmountWithSymbol,
+                            fiatMoney: fee.localizedFiatMoneyAmountWithSymbol(currency: currency),
                             display: .byToken,
                             boldPrimaryAmount: true
                         ),
                         .amount(
                             caption: .availableBalance,
                             token: fee.token.localizedBalanceWithSymbol,
-                            fiatMoney: fee.token.localizedFiatMoneyBalance,
+                            fiatMoney: fee.token.localizeFiatMoneyBalance(currency: currency),
                             display: .byToken,
                             boldPrimaryAmount: false
                         ),
@@ -218,7 +220,7 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
                 .amount(
                     caption: .availableBalance,
                     token: sol.localizedBalanceWithSymbol,
-                    fiatMoney: sol.localizedFiatMoneyBalance,
+                    fiatMoney: sol.localizeFiatMoneyBalance(currency: currency),
                     display: .byToken,
                     boldPrimaryAmount: false
                 ),
@@ -228,14 +230,14 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
                 .amount(
                     caption: .fee,
                     token: fee.localizedAmountWithSymbol,
-                    fiatMoney: fee.localizedFiatMoneyAmountWithSymbol,
+                    fiatMoney: fee.localizedFiatMoneyAmountWithSymbol(currency: currency),
                     display: .byToken,
                     boldPrimaryAmount: true
                 ),
                 .amount(
                     caption: .availableBalance,
                     token: fee.token.localizedBalanceWithSymbol,
-                    fiatMoney: fee.token.localizedFiatMoneyBalance,
+                    fiatMoney: fee.token.localizeFiatMoneyBalance(currency: currency),
                     display: .byToken,
                     boldPrimaryAmount: false
                 )
@@ -283,7 +285,7 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
                 } else {
                     rows.append(.receivers([user], threshold: nil))
                 }
-            case .wallet(.common), .addressBook, .none:
+            case .wallet(.common), .walletWithoutSecret, .addressBook, .none:
                 if let address, !address.isEmpty {
                     rows.append(.address(caption: .receiver, address: address, label: label))
                 }
@@ -303,27 +305,25 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
         if AssetID.stablecoins.contains(insufficientToken.assetID) {
             let currentToken = insufficientToken
             let fromAssetIDs = swappableStablecoinAssetIDs.subtracting([currentToken.assetID])
-            DispatchQueue.global().async { [intent, weak self] in
+            Task { [intent, session, weak self] in
                 let mostValuableStablecoin: (any ValuableToken)? = switch intent {
                 case .privacyWalletTransfer, .withdraw:
-                    TokenDAO.shared.greatestBalanceToken(assetIDs: fromAssetIDs)
+                    try? await session.client.greatestBalanceToken(assetIDs: fromAssetIDs)
                 case .commonWalletTransfer, .commonWalletTrade, .externalWeb3Transaction:
                     if let walletID = (currentToken as? Web3TokenItem)?.walletID {
-                        Web3TokenDAO.shared.greatestBalanceToken(walletID: walletID, assetIDs: fromAssetIDs)
+                        try? await session.web3Store.tokens.greatestBalanceToken(walletID: walletID, assetIDs: Array(fromAssetIDs))
                     } else {
                         nil
                     }
                 }
-                DispatchQueue.main.async {
-                    guard let self else {
-                        return
-                    }
-                    if let mostValuableStablecoin {
-                        self.swappingFromAssetID = mostValuableStablecoin.assetID
-                        self.loadSwapUSDTView()
-                    } else {
-                        self.loadActionsTrayView()
-                    }
+                guard let self else {
+                    return
+                }
+                if let mostValuableStablecoin {
+                    self.swappingFromAssetID = mostValuableStablecoin.assetID
+                    self.loadSwapUSDTView()
+                } else {
+                    self.loadActionsTrayView()
                 }
             }
         } else {
@@ -395,6 +395,7 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
         let trade = switch intent {
         case .privacyWalletTransfer, .withdraw:
             TradeViewController(
+                session: session,
                 wallet: .privacy,
                 trading: .simpleSpot,
                 sendAssetID: from,
@@ -405,6 +406,7 @@ final class InsufficientBalanceViewController: WalletIdentifyingAuthenticationPr
              let .commonWalletTrade(wallet, _, _),
              let .externalWeb3Transaction(wallet, _):
             TradeViewController(
+                session: session,
                 wallet: .common(wallet),
                 trading: .simpleSpot,
                 sendAssetID: from,
@@ -442,49 +444,58 @@ extension InsufficientBalanceViewController: AddTokenMethodSelectorViewControlle
         _ viewController: AddTokenMethodSelectorViewController,
         didPickMethod method: AddTokenMethodSelectorViewController.Method
     ) {
-        let next: UIViewController?
-        switch insufficientToken {
-        case let token as MixinTokenItem:
-            next = switch method {
-            case .trade:
-                TradeViewController(
-                    wallet: .privacy,
-                    trading: .simpleSpot,
-                    sendAssetID: nil,
-                    receiveAssetID: token.assetID,
-                    referral: nil
-                )
-            case .deposit:
-                DepositViewController(token: token, switchingBetweenNetworks: false)
+        Task { [session] in
+            do {
+                let next: UIViewController?
+                switch insufficientToken {
+                case let token as MixinTokenItem:
+                    next = switch method {
+                    case .trade:
+                        TradeViewController(
+                            session: session,
+                            wallet: .privacy,
+                            trading: .simpleSpot,
+                            sendAssetID: nil,
+                            receiveAssetID: token.assetID,
+                            referral: nil
+                        )
+                    case .deposit:
+                        DepositViewController(session: session, token: token, switchingBetweenNetworks: false)
+                    }
+                case let token as Web3TokenItem:
+                    guard let wallet = try await session.web3Store.wallets.wallet(id: token.walletID) else {
+                        return
+                    }
+                    switch method {
+                    case .trade:
+                        next = TradeViewController(
+                            session: session,
+                            wallet: .common(wallet),
+                            trading: .simpleSpot,
+                            sendAssetID: nil,
+                            receiveAssetID: token.assetID,
+                            referral: nil
+                        )
+                    case .deposit:
+                        next = DepositViewController(
+                            session: session,
+                            wallet: wallet,
+                            token: token,
+                            switchingBetweenNetworks: false
+                        )
+                    }
+                default:
+                    return
+                }
+                guard let next else {
+                    return
+                }
+                presentingViewController?.dismiss(animated: true) {
+                    UIApplication.shared.homeNavigationController?.pushViewController(next, animated: true)
+                }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "InsufficientBalanceViewController")
             }
-        case let token as Web3TokenItem:
-            guard let wallet = Web3WalletDAO.shared.wallet(id: token.walletID) else {
-                return
-            }
-            switch method {
-            case .trade:
-                next = TradeViewController(
-                    wallet: .common(wallet),
-                    trading: .simpleSpot,
-                    sendAssetID: nil,
-                    receiveAssetID: token.assetID,
-                    referral: nil
-                )
-            case .deposit:
-                next = DepositViewController(
-                    wallet: wallet,
-                    token: token,
-                    switchingBetweenNetworks: false
-                )
-            }
-        default:
-            return
-        }
-        guard let next else {
-            return
-        }
-        presentingViewController?.dismiss(animated: true) {
-            UIApplication.shared.homeNavigationController?.pushViewController(next, animated: true)
         }
     }
     

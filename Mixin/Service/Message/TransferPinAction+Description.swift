@@ -1,8 +1,10 @@
-import MixinServices
+import MessagingEngine
+import MixinClient
+import MixinFoundation
 
 extension TransferPinAction {
     
-    static func pinMessage(item: ConversationItem) -> String {
+    static func pinMessage(item: ConversationItem, currentUserID: String?) -> String {
         let category: String
         if let content = item.content, let localContent = TransferPinAction.pinMessageLocalContent(from: content) {
             if localContent.category.hasSuffix("_TEXT"), let content = localContent.content {
@@ -12,10 +14,10 @@ extension TransferPinAction {
         } else {
             category = ""
         }
-        return TransferPinAction.pinMessage(userId: item.senderId, userName: item.senderFullName, category: category, content: item.mentionedFullnameReplacedContent)
+        return TransferPinAction.pinMessage(currentUserID: currentUserID, userId: item.senderId, userName: item.senderFullName, category: category, content: item.mentionedFullnameReplacedContent)
     }
     
-    static func pinMessage(item: MessageItem) -> String {
+    static func pinMessage(item: MessageItem, currentUserID: String?) -> String {
         let category: String
         if let content = item.content, let localContent = TransferPinAction.pinMessageLocalContent(from: content) {
             if localContent.category.hasSuffix("_TEXT"), let content = localContent.content {
@@ -25,7 +27,7 @@ extension TransferPinAction {
         } else {
             category = ""
         }
-        return TransferPinAction.pinMessage(userId: item.userId, userName: item.userFullName, category: category, content: item.mentionedFullnameReplacedContent)
+        return TransferPinAction.pinMessage(currentUserID: currentUserID, userId: item.userId, userName: item.userFullName, category: category, content: item.mentionedFullnameReplacedContent)
     }
     
     static func isPinnedText(item: MessageItem) -> Bool {
@@ -35,8 +37,8 @@ extension TransferPinAction {
         return false
     }
     
-    private static func pinMessage(userId: String, userName: String?, category: String, content: String) -> String {
-        let userFullName = userId == myUserId ? R.string.localizable.you() : (userName ?? "")
+    private static func pinMessage(currentUserID: String?, userId: String, userName: String?, category: String, content: String) -> String {
+        let userFullName = userId == currentUserID ? R.string.localizable.you() : (userName ?? "")
         if category.hasSuffix("_TEXT") {
             return R.string.localizable.chat_pin_message(userFullName, "\"\(content)\"")
         } else if category.hasSuffix("_IMAGE") {
@@ -59,15 +61,15 @@ extension TransferPinAction {
             return R.string.localizable.pinned_a_location(userFullName)
         } else if category.hasSuffix("_TRANSCRIPT") {
             return R.string.localizable.pinned_a_transcript(userFullName)
-        } else if category == MessageCategory.APP_CARD.rawValue {
+        } else if category == MessageCategory.appCard.rawValue {
             return R.string.localizable.pinned_a_card(userFullName)
         } else {
             return R.string.localizable.pinned_a_general(userFullName)
         }
     }
     
-    private static func pinMessageLocalContent(from content: String) -> PinMessage.LocalContent? {
-        guard let data = content.data(using: .utf8), let localContent = try? JSONDecoder.default.decode(PinMessage.LocalContent.self, from: data) else {
+    private static func pinMessageLocalContent(from content: String) -> PinMessageLocalContent? {
+        guard let data = content.data(using: .utf8), let localContent = try? JSONDecoder.default.decode(PinMessageLocalContent.self, from: data) else {
             return nil
         }
         return localContent

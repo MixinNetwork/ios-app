@@ -1,17 +1,20 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TIPNavigationController: GeneralAppearanceNavigationController, CheckSessionEnvironmentChild {
     
-    convenience init(intent: TIP.Action) {
-        Logger.tip.info(category: "TIPNavigation", message: "Init with intent: \(intent)")
-        let intro = TIPIntroViewController(intent: intent)
-        self.init(intro: intro)
+    private let session: SignedInSession
+    
+    convenience init(session: SignedInSession, intent: TIP.Action) {
+        let intro = TIPIntroViewController(session: session, intent: intent)
+        self.init(session: session, intro: intro)
+        session.client.logs.tip.info(category: "TIPNavigation", message: "Init with intent: \(intent)")
     }
     
-    init(intro: TIPIntroViewController) {
-        Logger.tip.info(category: "TIPNavigation", message: "Init with arbitrary intro")
+    init(session: SignedInSession, intro: TIPIntroViewController) {
+        self.session = session
         super.init(rootViewController: intro)
+        session.client.logs.tip.info(category: "TIPNavigation", message: "Init with arbitrary intro")
         modalPresentationStyle = .fullScreen
     }
     
@@ -21,20 +24,17 @@ final class TIPNavigationController: GeneralAppearanceNavigationController, Chec
     
     func popToFirstFullscreenInput() {
         guard let controller = viewControllers.first(where: { $0 is TIPFullscreenInputViewController }) else {
-            Logger.tip.error(category: "TIPNavigation", message: "No fullscreen input in stack")
+            session.client.logs.tip.error(category: "TIPNavigation", message: "No fullscreen input in stack")
             return
         }
-        Logger.tip.info(category: "TIPNavigation", message: "Popped to fullscreen input")
+        session.client.logs.tip.info(category: "TIPNavigation", message: "Popped to fullscreen input")
         popToViewController(controller, animated: true)
     }
     
     func finish(pin: String) {
-        Logger.tip.info(category: "TIPNavigation", message: "Finished")
+        session.client.logs.tip.info(category: "TIPNavigation", message: "Finished")
         if isCheckingSessionEnvironment {
-            checkSessionEnvironmentAgain(
-                freshAccount: LoginManager.shared.account,
-                pin: pin,
-            )
+            sessionEnvironmentChecker?.check(pin: pin)
         } else {
             presentingViewController?.dismiss(animated: true)
         }

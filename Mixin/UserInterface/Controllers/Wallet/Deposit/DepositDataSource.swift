@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 class DepositDataSource {
     
@@ -8,13 +9,15 @@ class DepositDataSource {
         func depositDataSource(_ dataSource: DepositDataSource, reportsDepositSuspendedWith suspendedView: DepositSuspendedView)
     }
     
+    let session: SignedInSession
     let wallet: Wallet
     let assetID: String
     let symbol: String
     
     weak var delegate: Delegate?
     
-    fileprivate init(wallet: Wallet, assetID: String, symbol: String) {
+    fileprivate init(session: SignedInSession, wallet: Wallet, assetID: String, symbol: String) {
+        self.session = session
         self.wallet = wallet
         self.assetID = assetID
         self.symbol = symbol
@@ -31,32 +34,33 @@ class DepositDataSource {
     func dataSource(bySwitchingTo token: DepositViewModel.SwitchableToken) -> DepositDataSource {
         switch wallet {
         case .privacy:
-            MixinDepositDataSource(assetID: token.assetID, symbol: token.symbol)
+            MixinDepositDataSource(session: session, assetID: token.assetID, symbol: token.symbol)
         case .common(let wallet):
-            Web3DepositDataSource(wallet: wallet, assetID: token.assetID, symbol: token.symbol)
+            Web3DepositDataSource(session: session, wallet: wallet, assetID: token.assetID, symbol: token.symbol)
         case .safe:
             fatalError("Never deposit to safe wallets")
         }
     }
     
     fileprivate static func withAutoRetrying<Result>(
-        interval: TimeInterval = 3,
         execute block: () async throws -> Result
     ) async throws -> Result {
-        repeat {
+        while true {
             try Task.checkCancellation()
             do {
                 return try await block()
             } catch {
+                guard !MixinClientError.isLifecycleInterruption(error) else {
+                    throw error
+                }
                 switch error {
-                case MixinAPIResponseError.unauthorized, MixinAPIResponseError.addressGenerating:
+                case HTTPClient.HTTPClientError.unauthorized, HTTPClient.HTTPClientError.response(.addressGenerating):
                     throw error
                 default:
                     try await Task.sleep(nanoseconds: 3 * NSEC_PER_SEC)
                 }
             }
-        } while LoginManager.shared.isLoggedIn
-        throw MixinAPIResponseError.unauthorized
+        }
     }
     
 }
@@ -66,28 +70,29 @@ final class MixinDepositDataSource: DepositDataSource {
     private var token: MixinTokenItem?
     private var task: Task<Void, Error>?
     
-    init(assetID: String, symbol: String) {
+    init(session: SignedInSession, assetID: String, symbol: String) {
         self.token = nil
-        super.init(wallet: .privacy, assetID: assetID, symbol: symbol)
+        super.init(session: session, wallet: .privacy, assetID: assetID, symbol: symbol)
     }
     
-    init(token: MixinTokenItem) {
+    init(session: SignedInSession, token: MixinTokenItem) {
         self.token = token
-        super.init(wallet: .privacy, assetID: token.assetID, symbol: token.symbol)
+        super.init(session: session, wallet: .privacy, assetID: token.assetID, symbol: token.symbol)
     }
     
     override func reload() {
-        task = Task.detached { [weak delegate, assetID, preloadedToken=token] in
+        task = Task.detached { [session, weak delegate, assetID, preloadedToken=token] in
             var token: MixinTokenItem
             if let preloadedToken {
                 token = preloadedToken
-            } else if let localToken = TokenDAO.shared.tokenItem(assetID: assetID) {
+            } else if let localToken = try await session.client.tokenItem(assetID: assetID) {
                 token = localToken
             } else {
                 let remoteToken = try await Self.withAutoRetrying {
-                    try await SafeAPI.assets(id: assetID)
+                    MixinToken(try await session.client.http.safeAssets(id: assetID))
                 }
-                TokenDAO.shared.save(assets: [remoteToken])
+                try Task.checkCancellation()
+                try await session.client.tokens.save(remoteToken)
                 token = MixinTokenItem(token: remoteToken, balance: "0", isHidden: false, chain: nil)
                 try Task.checkCancellation()
             }
@@ -95,30 +100,31 @@ final class MixinDepositDataSource: DepositDataSource {
             let chain: Chain
             if let tokenChain = token.chain {
                 chain = tokenChain
-            } else if let localChain = ChainDAO.shared.chain(chainId: token.chainID) {
+            } else if let localChain = try await session.client.chains.fetch(id: token.chainID) {
                 chain = localChain
             } else {
                 chain = try await Self.withAutoRetrying {
-                    try await NetworkAPI.chain(id: token.chainID)
+                    Chain(try await session.client.http.networkChains(id: token.chainID))
                 }
-                ChainDAO.shared.save([chain])
-                Web3ChainDAO.shared.save([chain])
+                try Task.checkCancellation()
+                try await session.client.chains.save(chain)
+                try await session.web3Store.chains.save([chain])
                 try Task.checkCancellation()
             }
             if token.chain == nil {
                 token = MixinTokenItem(
-                    token: token,
+                    token: token.token,
                     balance: token.balance,
                     isHidden: token.isHidden,
                     chain: chain
                 )
             }
             
-            let localEntry = DepositEntryDAO.shared.primaryEntry(ofChainWith: chain.chainId)
+            let localEntry = try await session.client.primaryDepositEntry(chainID: chain.chainID)
             try Task.checkCancellation()
             if let localEntry {
-                let viewModel = DepositViewModel(token: token, entry: localEntry)
-                try await MainActor.run {
+                let viewModel = DepositViewModel(session: session, token: token, entry: localEntry)
+                try await MainActor.run { [weak delegate] in
                     try Task.checkCancellation()
                     delegate?.depositDataSource(self, didUpdateViewModel: viewModel, hint: nil)
                 }
@@ -126,21 +132,22 @@ final class MixinDepositDataSource: DepositDataSource {
             
             do {
                 let remoteEntries = try await Self.withAutoRetrying {
-                    try await SafeAPI.depositEntries(assetID: token.assetID, chainID: chain.chainId)
+                    try await session.client.http.depositEntries(assetID: token.assetID, chainID: chain.chainID, amount: nil)
                 }
-                DepositEntryDAO.shared.replace(entries: remoteEntries, forChainWith: token.chainID)
+                try Task.checkCancellation()
+                try await session.client.replaceDepositEntries(remoteEntries, chainID: token.chainID)
                 let remoteEntry = remoteEntries.first { entry in
-                    entry.isPrimary && entry.chainID == chain.chainId
+                    entry.isPrimary && entry.chainID == chain.chainID
                 }
                 if let remoteEntry {
-                    let viewModel = DepositViewModel(token: token, entry: remoteEntry)
+                    let viewModel = DepositViewModel(session: session, token: token, entry: remoteEntry)
                     let hasChanged: Bool = if let localEntry {
                         localEntry.destination != remoteEntry.destination
                             || localEntry.tag != remoteEntry.tag
                     } else {
                         false
                     }
-                    try await MainActor.run {
+                    try await MainActor.run { [weak delegate, token] in
                         try Task.checkCancellation()
                         let hint: WalletHintViewController? = if hasChanged {
                             WalletHintViewController(content: .addressUpdated(token))
@@ -150,8 +157,8 @@ final class MixinDepositDataSource: DepositDataSource {
                         delegate?.depositDataSource(self, didUpdateViewModel: viewModel, hint: hint)
                     }
                 }
-            } catch MixinAPIResponseError.addressGenerating {
-                try await MainActor.run {
+            } catch HTTPClient.HTTPClientError.response(.addressGenerating) {
+                try await MainActor.run { [weak delegate, token] in
                     try Task.checkCancellation()
                     let suspended = R.nib.depositSuspendedView(withOwner: nil)!
                     suspended.symbol = if token.assetID == AssetID.omniUSDT {
@@ -181,83 +188,90 @@ final class Web3DepositDataSource: DepositDataSource {
     
     private var token: Web3TokenItem?
     
-    init(wallet: Web3Wallet, token: Web3TokenItem) {
+    init(session: SignedInSession, wallet: Web3Wallet, token: Web3TokenItem) {
         self.walletID = wallet.walletID
         self.token = token
-        super.init(wallet: .common(wallet), assetID: token.assetID, symbol: token.symbol)
+        super.init(session: session, wallet: .common(wallet), assetID: token.assetID, symbol: token.symbol)
     }
     
-    init(wallet: Web3Wallet, assetID: String, symbol: String) {
+    init(session: SignedInSession, wallet: Web3Wallet, assetID: String, symbol: String) {
         self.walletID = wallet.walletID
         self.token = nil
-        super.init(wallet: .common(wallet), assetID: assetID, symbol: symbol)
+        super.init(session: session, wallet: .common(wallet), assetID: assetID, symbol: symbol)
     }
     
     override func reload() {
-        Task.detached { [weak delegate, walletID, assetID, preloadedToken=token] in
-            var token: Web3TokenItem
-            if let preloadedToken {
-                token = preloadedToken
-            } else if let localToken = Web3TokenDAO.shared.token(walletID: walletID, assetID: assetID) {
-                token = localToken
-            } else {
-                let mixinToken = try await Self.withAutoRetrying {
-                    try await SafeAPI.assets(id: assetID)
+        Task.detached { [session, weak delegate, walletID, assetID, preloadedToken=token] in
+            do {
+                var token: Web3TokenItem
+                if let preloadedToken {
+                    token = preloadedToken
+                } else if let localToken = try await session.web3Store.tokens.token(walletID: walletID, assetID: assetID) {
+                    token = localToken
+                } else {
+                    let mixinToken = try await Self.withAutoRetrying {
+                        MixinToken(try await session.client.http.safeAssets(id: assetID))
+                    }
+                    token = Web3TokenItem(
+                        token: Web3Token(
+                            walletID: walletID,
+                            assetID: mixinToken.assetID,
+                            chainID: mixinToken.chainID,
+                            assetKey: mixinToken.assetKey,
+                            kernelAssetID: mixinToken.kernelAssetID,
+                            symbol: mixinToken.symbol,
+                            name: mixinToken.name,
+                            precision: mixinToken.precision,
+                            iconURL: mixinToken.iconURL,
+                            amount: "0",
+                            usdPrice: mixinToken.usdPrice,
+                            usdChange: mixinToken.usdChange,
+                            level: Web3Reputation.Level.unknown.rawValue,
+                        ),
+                        hidden: false,
+                        chain: nil
+                    )
+                    try Task.checkCancellation()
                 }
-                token = Web3TokenItem(
-                    token: Web3Token(
-                        walletID: walletID,
-                        assetID: mixinToken.assetID,
-                        chainID: mixinToken.chainID,
-                        assetKey: mixinToken.assetKey,
-                        kernelAssetID: mixinToken.kernelAssetID,
-                        symbol: mixinToken.symbol,
-                        name: mixinToken.name,
-                        precision: mixinToken.precision,
-                        iconURL: mixinToken.iconURL,
-                        amount: "0",
-                        usdPrice: mixinToken.usdPrice,
-                        usdChange: mixinToken.usdChange,
-                        level: Web3Reputation.Level.unknown.rawValue,
-                    ),
-                    hidden: false,
-                    chain: nil
+                
+                let chain: Chain
+                if let tokenChain = token.chain {
+                    chain = tokenChain
+                } else if let localChain = try await session.web3Store.chains.chain(chainID: token.chainID) {
+                    chain = localChain
+                } else {
+                    chain = try await Self.withAutoRetrying {
+                        Chain(try await session.client.http.networkChains(id: token.chainID))
+                    }
+                    try Task.checkCancellation()
+                    try await session.client.chains.save(chain)
+                    try await session.web3Store.chains.save([chain])
+                    try Task.checkCancellation()
+                }
+                if token.chain == nil {
+                    token = Web3TokenItem(token: token, hidden: token.isHidden, chain: chain)
+                }
+                
+                let address = try await session.web3Store.addresses.address(
+                    walletID: token.walletID,
+                    chainID: token.chainID
                 )
-                try Task.checkCancellation()
-            }
-            
-            let chain: Chain
-            if let tokenChain = token.chain {
-                chain = tokenChain
-            } else if let localChain = Web3ChainDAO.shared.chain(chainID: token.chainID) {
-                chain = localChain
-            } else {
-                chain = try await Self.withAutoRetrying {
-                    try await NetworkAPI.chain(id: token.chainID)
+                let switchableChainIDs = try await session.web3Store.addresses.chainIDs(walletID: token.walletID)
+                guard let address else {
+                    return
                 }
-                ChainDAO.shared.save([chain])
-                Web3ChainDAO.shared.save([chain])
-                try Task.checkCancellation()
-            }
-            if token.chain == nil {
-                token = Web3TokenItem(token: token, hidden: token.isHidden, chain: chain)
-            }
-            
-            let address = Web3AddressDAO.shared.address(
-                walletID: token.walletID,
-                chainID: token.chainID
-            )
-            let switchableChainIDs = Web3AddressDAO.shared.chainIDs(walletID: token.walletID)
-            guard let address else {
-                return
-            }
-            let viewModel = DepositViewModel(
-                token: token,
-                address: address.destination,
-                switchableChainIDs: switchableChainIDs
-            )
-            DispatchQueue.main.async {
-                delegate?.depositDataSource(self, didUpdateViewModel: viewModel, hint: nil)
+                let viewModel = DepositViewModel(
+                    session: session,
+                    token: token,
+                    address: address.destination,
+                    switchableChainIDs: switchableChainIDs
+                )
+                try await MainActor.run { [weak delegate] in
+                    try Task.checkCancellation()
+                    delegate?.depositDataSource(self, didUpdateViewModel: viewModel, hint: nil)
+                }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "DepositDataSource")
             }
         }
     }

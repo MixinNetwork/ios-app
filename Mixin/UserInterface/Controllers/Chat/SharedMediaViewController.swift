@@ -9,14 +9,28 @@ class SharedMediaViewController: UIViewController {
     @IBOutlet weak var containerView: UIView!
     @IBOutlet weak var segmentedControl: SegmentedControl!
     
-    var conversationId: String?
+    private var session: SignedInSession!
+    private var conversationId: String!
     
-    private lazy var mediaViewController = R.storyboard.chat.shared_media_media()!
-    private lazy var audioViewController = SharedMediaAudioTableViewController()
-    private lazy var dataViewController = SharedMediaDataTableViewController()
-    private lazy var postViewController = SharedMediaPostTableViewController()
+    private lazy var mediaViewController = SharedMediaMediaViewController.instance(session: session)
+    private lazy var audioViewController = SharedMediaAudioTableViewController(
+        client: session.client,
+        chatPlayer: session.audioMessagePlayer,
+    )
+    private lazy var dataViewController = SharedMediaDataTableViewController(
+        client: session.client,
+        messageFonts: session.messageFonts,
+    )
+    private lazy var postViewController = SharedMediaPostTableViewController(session: session)
     
     private var contentViewController: UIViewController?
+    
+    static func instance(session: SignedInSession, conversationID: String) -> SharedMediaViewController {
+        let controller = R.storyboard.chat.shared_media()!
+        controller.session = session
+        controller.conversationId = conversationID
+        return controller
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()

@@ -1,5 +1,6 @@
 
 "action_cancel" = "Annuler";
+"sending" = "Envoi en cours";
 
 "chat_forward_chats" = "DISCUSSIONS";
 "chat_forward_contacts" = "CONTACTS";

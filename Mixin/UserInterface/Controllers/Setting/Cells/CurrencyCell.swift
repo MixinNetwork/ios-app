@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class CurrencyCell: UITableViewCell {
     
@@ -32,8 +32,8 @@ class CurrencyCell: UITableViewCell {
         updateShadowColor()
     }
     
-    func render(currency: Currency) {
-        let icon = currency.icon
+    func render(currency: FiatCurrency) {
+        let icon = UIImage(named: "Currency/\(currency.code)")!
         iconImageView.image = icon
         updateShadowPath(iconSize: icon.size)
         codeLabel.text = currency.code + " (" + currency.symbol + ")"

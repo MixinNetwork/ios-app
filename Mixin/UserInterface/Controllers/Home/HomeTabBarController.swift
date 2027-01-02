@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class HomeTabBarController: UITabBarController {
     
@@ -8,17 +8,25 @@ final class HomeTabBarController: UITabBarController {
         case wallet
     }
     
+    private enum WalletChainCheck {
+        case pending
+        case checking
+        case requiresUnlock(UnlockableCommonWalletChain)
+        case ready
+    }
+    
+    private let session: SignedInSession
     private let chatNavigationController: HomeNavigationController
-    private let homeViewController: HomeViewController
     
     private let walletNavigationController: HomeNavigationController
     private let walletContainerViewController: WalletContainerViewController
-    
     private let marketNavigationController: HomeNavigationController
     private let marketDashboardViewController: MarketDashboardViewController
-    
     private let exploreMoreNavigationController: HomeNavigationController
     private let exploreMoreViewController: ExploreMoreViewController
+    
+    private var pendingInitialWalletValidation: Bool
+    private var walletChainCheck: WalletChainCheck = .pending
     
     var selectedNavigationController: HomeNavigationController {
         loadViewIfNeeded()
@@ -37,47 +45,35 @@ final class HomeTabBarController: UITabBarController {
         selectedViewController
     }
     
-    private lazy var unlockableWalletChain: UnlockableCommonWalletChain? = {
-        if Web3WalletDAO.shared
-            .chainUnavailableWallets(chainID: ChainID.bitcoin)
-            .contains(where: { $0.hasSecret() })
-        {
-            return .bitcoin
+    init(session: SignedInSession, initialTab: InitialTab) {
+        self.session = session
+        let storyboard = UIStoryboard(name: "Home", bundle: nil)
+        let homeViewController = storyboard.instantiateViewController(identifier: "home") { coder in
+            HomeViewController(session: session, coder: coder)
         }
-        if Web3WalletDAO.shared
-            .chainUnavailableWallets(chainID: ChainID.pearl)
-            .contains(where: { $0.hasSecret() })
-        {
-            return .pearl
-        }
-        return nil
-    }()
-    
-    private var pendingInitialWalletValidation: Bool
-    
-    init(initialTab: InitialTab) {
-        let homeViewController = R.storyboard.home.home()!
-        let walletContainerViewController = WalletContainerViewController()
-        let marketDashboardViewController = MarketDashboardViewController()
-        let exploreMoreViewController = ExploreMoreViewController()
-        
-        self.homeViewController = homeViewController
+        let walletContainerViewController = WalletContainerViewController(session: session)
+        let marketDashboardViewController = MarketDashboardViewController(session: session)
+        let exploreMoreViewController = ExploreMoreViewController(session: session)
         self.chatNavigationController = HomeNavigationController(
+            session: session,
             rootViewController: homeViewController,
         )
         
         self.walletContainerViewController = walletContainerViewController
         self.walletNavigationController = HomeNavigationController(
+            session: session,
             rootViewController: walletContainerViewController,
         )
         
         self.marketDashboardViewController = marketDashboardViewController
         self.marketNavigationController = HomeNavigationController(
+            session: session,
             rootViewController: marketDashboardViewController,
         )
         
         self.exploreMoreViewController = exploreMoreViewController
         self.exploreMoreNavigationController = HomeNavigationController(
+            session: session,
             rootViewController: exploreMoreViewController,
         )
         
@@ -147,18 +143,11 @@ final class HomeTabBarController: UITabBarController {
             exploreMoreNavigationController,
         ]
         customizableViewControllers = nil
+        exploreMoreNavigationController.tabBarItem.badgeValue = session.badges.hasViewed(.moreTab) ? nil : "●"
         if pendingInitialWalletValidation {
             selectedViewController = walletNavigationController
         }
         handleTabSelection()
-        
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(reloadItemBadges),
-            name: BadgeManager.viewedNotification,
-            object: nil
-        )
-        reloadItemBadges()
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -179,17 +168,89 @@ final class HomeTabBarController: UITabBarController {
     func searchMarket(keyword: String, animated: Bool) {
         selectedViewController = marketNavigationController
         handleTabSelection()
-        let controller = SearchMarketViewController()
+        let controller = SearchMarketViewController(session: session)
         controller.search(keyword: keyword)
         marketNavigationController.pushViewController(controller, animated: animated)
     }
     
-    @objc private func reloadItemBadges() {
-        if BadgeManager.shared.hasViewed(identifier: .moreTab) {
-            exploreMoreNavigationController.tabBarItem.badgeValue = nil
-        } else {
-            exploreMoreNavigationController.tabBarItem.badgeValue = "●"
+    private func shouldSelectWallet() -> Bool {
+        guard walletNavigationController.tabBarItem.isEnabled, presentedViewController == nil else {
+            return false
         }
+        switch walletChainCheck {
+        case .pending:
+            walletChainCheck = .checking
+            Task { [weak self, session] in
+                do {
+                    var result = WalletChainCheck.ready
+                    for (id, chain) in [(ChainID.bitcoin, UnlockableCommonWalletChain.bitcoin), (ChainID.pearl, .pearl)] {
+                        let wallets = try await session.web3Store.wallets.chainUnavailableWallets(chainID: id)
+                        guard !wallets.isEmpty else {
+                            continue
+                        }
+                        let hasSecret = try await session.client.secrets { secrets in
+                            if wallets.contains(where: { $0.category.knownCase == .classic }) {
+                                return true
+                            }
+                            guard let data = try secrets.data(for: .importedWalletMnemonics) else {
+                                return false
+                            }
+                            let entries = try PropertyListDecoder().decode([String: EncryptedBIP39Mnemonics].self, from: data)
+                            return wallets.contains { entries[$0.walletID] != nil }
+                        }
+                        if hasSecret {
+                            result = .requiresUnlock(chain)
+                            break
+                        }
+                    }
+                    self?.walletChainCheck = result
+                    self?.showWallet()
+                } catch {
+                    self?.walletChainCheck = .pending
+                    if !MixinClientError.isLifecycleInterruption(error) {
+                        showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                    }
+                }
+            }
+            return false
+        case .checking:
+            return false
+        case .requiresUnlock(let chain):
+            let unlock = UnlockCommonWalletChainsNavigationController(session: session, content: chain)
+            unlock.onSuccess = { [weak self] in
+                self?.walletChainCheck = .ready
+                self?.selectWallet()
+            }
+            present(unlock, animated: true)
+            return false
+        case .ready:
+            break
+        }
+        
+        let defaults = session.client.userDefaults.wallet
+        if let date = defaults[.lastPINVerifiedDate] {
+            if -date.timeIntervalSinceNow <= defaults[.periodicPINVerificationInterval] {
+                return true
+            }
+        } else {
+            defaults[.periodicPINVerificationInterval] = PeriodicPINVerificationInterval.min
+        }
+        let validator = PINValidationViewController(
+            session: session,
+            tips: nil,
+            onSuccess: { [weak self] _ in
+                self?.selectWallet()
+            },
+            onFailed: { [weak self] in
+                guard let self, selectedViewController === walletNavigationController else {
+                    return
+                }
+                selectedViewController = chatNavigationController
+                handleTabSelection()
+            },
+        )
+        present(validator, animated: true)
+        return false
     }
     
     private func selectWallet() {
@@ -210,53 +271,9 @@ final class HomeTabBarController: UITabBarController {
             (viewController as? UINavigationController)?.popToRootViewController(animated: false)
         }
         if selectedViewController === exploreMoreNavigationController {
-            BadgeManager.shared.setHasViewed(identifier: .moreTab)
+            exploreMoreNavigationController.tabBarItem.badgeValue = nil
+            session.badges.markViewed(.moreTab)
         }
-    }
-    
-    private func shouldSelectWallet() -> Bool {
-        guard presentedViewController == nil else {
-            return false
-        }
-        
-        if let unlockableWalletChain {
-            let unlock = UnlockCommonWalletChainsNavigationController(content: unlockableWalletChain)
-            unlock.onSuccess = { [weak self] in
-                guard let self else {
-                    return
-                }
-                self.unlockableWalletChain = nil
-                self.selectWallet()
-            }
-            present(unlock, animated: true)
-            return false
-        }
-        
-        let shouldValidatePIN: Bool
-        if let date = AppGroupUserDefaults.Wallet.lastPINVerifiedDate {
-            shouldValidatePIN = -date.timeIntervalSinceNow > AppGroupUserDefaults.Wallet.periodicPinVerificationInterval
-        } else {
-            AppGroupUserDefaults.Wallet.periodicPinVerificationInterval = PeriodicPinVerificationInterval.min
-            shouldValidatePIN = true
-        }
-        if shouldValidatePIN {
-            let validator = PINValidationViewController(
-                onSuccess: { [weak self] _ in
-                    self?.selectWallet()
-                },
-                onFailed: { [weak self] in
-                    guard let self, self.selectedViewController === self.walletNavigationController else {
-                        return
-                    }
-                    self.selectedViewController = self.chatNavigationController
-                    self.handleTabSelection()
-                },
-            )
-            present(validator, animated: true)
-            return false
-        }
-        
-        return true
     }
     
 }
@@ -280,8 +297,11 @@ extension HomeTabBarController: UITabBarControllerDelegate {
         default:
             return false
         }
-        reporter.report(event: .homeTabSwitch, tags: ["method": method])
-        return viewController !== walletNavigationController || shouldSelectWallet()
+        EventReporting.report(event: .homeTabSwitch, tags: ["method": method])
+        if viewController === walletNavigationController {
+            return shouldSelectWallet()
+        }
+        return viewController.tabBarItem.isEnabled
     }
     
     func tabBarController(

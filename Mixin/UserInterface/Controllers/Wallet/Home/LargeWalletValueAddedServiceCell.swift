@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class LargeWalletValueAddedServiceCell: UICollectionViewCell {
     
@@ -65,7 +66,7 @@ extension LargeWalletValueAddedServiceCell: WalletValueAddedServiceCell {
             balanceLabel.text = "-"
             apyLabel.text = ""
         }
-        symbolLabel.text = Currency.usd.code
+        symbolLabel.text = FiatCurrency.usd.code
     }
     
     func load(account: EarnAccount?) {
@@ -93,7 +94,7 @@ extension LargeWalletValueAddedServiceCell: WalletValueAddedServiceCell {
             balanceLabel.text = "-"
             tokensView.setIcons(urls: [])
         }
-        symbolLabel.text = Currency.usd.code
+        symbolLabel.text = FiatCurrency.usd.code
         if let apy = account?.maxAPY {
             apyLabel.text = R.string.localizable.up_to_apy(apy)
             apyLabel.isHidden = false

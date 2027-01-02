@@ -1,9 +1,20 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class LogoutValidationViewController: UIViewController {
     
+    private let session: SignedInSession
+    
     @IBOutlet weak var textView: IntroTextView!
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -42,19 +53,23 @@ extension LogoutValidationViewController: AuthenticationIntent {
         didInput pin: String,
         completion: @escaping @MainActor (AuthenticationViewController.AuthenticationResult) -> Void
     ) {
-        guard let sessionID = LoginManager.shared.account?.sessionID else {
-            return
-        }
-        AccountAPI.logout(sessionID: sessionID, pin: pin) { result in
-            switch result {
-            case .success:
-                completion(.success)
-                controller.presentingViewController?.dismiss(animated: true) {
-                    LoginManager.shared.logout(reason: "User")
-                }
-            case .failure(let error):
+        Task { @MainActor in
+            let client = session.client
+            do {
+                let encryptedPIN = try await session.tip.encryptTIPPIN(
+                    pin: pin,
+                    body: TIPBody.logoutSession(sessionID: client.sessionID),
+                )
+                try await client.http.logout(sessionID: client.sessionID, encryptedPIN: encryptedPIN)
+            } catch {
                 completion(.failure(error: error, retry: .inputPINAgain))
+                return
             }
+            // The session is already revoked, don't ask for the PIN again if this fails. If the client is
+            // still signed in, the next request signs it out.
+            try? await client.signOut(reason: .userInitiated)
+            completion(.success)
+            controller.presentingViewController?.dismiss(animated: true)
         }
     }
     

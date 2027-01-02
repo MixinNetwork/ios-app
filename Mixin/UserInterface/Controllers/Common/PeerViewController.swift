@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class PeerViewController<ModelType, CellType: PeerCell, SearchResultType: SearchResult>: UIViewController, UITableViewDataSource, UITableViewDelegate {
     
@@ -19,6 +19,7 @@ class PeerViewController<ModelType, CellType: PeerCell, SearchResultType: Search
     
     weak var centerWrapperViewBottomConstraint: NSLayoutConstraint!
     
+    let client: MixinClient
     let queue = OperationQueue()
     let tableView: UITableView
     let initDataOperation = BlockOperation()
@@ -38,19 +39,15 @@ class PeerViewController<ModelType, CellType: PeerCell, SearchResultType: Search
         return searchingKeyword != nil
     }
     
-    override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
+    init(client: MixinClient) {
+        self.client = client
         tableView = UITableView(frame: .zero, style: Self.tableViewStyle)
-        super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
+        let nib = R.nib.peerView
+        super.init(nibName: nib.name, bundle: nib.bundle)
     }
     
     required init?(coder: NSCoder) {
-        tableView = UITableView(frame: .zero, style: Self.tableViewStyle)
-        super.init(coder: coder)
-    }
-    
-    convenience init() {
-        let nib = R.nib.peerView
-        self.init(nibName: nib.name, bundle: nib.bundle)
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -120,20 +117,22 @@ class PeerViewController<ModelType, CellType: PeerCell, SearchResultType: Search
     }
     
     func initData() {
-        initDataOperation.addExecutionBlock { [weak self] in
-            let users = UserDAO.shared.contacts()
-            guard let weakSelf = self else {
-                return
-            }
-            let catalogedModels = weakSelf.catalog(users: users)
-            DispatchQueue.main.sync {
-                weakSelf.sectionTitles = catalogedModels.titles
-                weakSelf.models = catalogedModels.models
-                weakSelf.tableView.reloadData()
-                weakSelf.reloadTableViewSelections()
+        Task { [weak self, client] in
+            do {
+                let users = try await client.users.fetchContactItems()
+                guard let self else {
+                    return
+                }
+                (sectionTitles, models) = catalog(users: users)
+                tableView.reloadData()
+                reloadTableViewSelections()
+                if let searchingKeyword {
+                    search(keyword: searchingKeyword)
+                }
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
-        queue.addOperation(initDataOperation)
     }
     
     func catalog(users: [UserItem]) -> (titles: [String], models: [ModelType]) {

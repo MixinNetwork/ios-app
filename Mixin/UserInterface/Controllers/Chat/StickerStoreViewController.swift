@@ -1,15 +1,25 @@
 import UIKit
-import MixinServices
 
 final class StickerStoreViewController: UIViewController {
+    
+    private let stickerStore: StickerStore
     
     private weak var flowLayout: UICollectionViewFlowLayout!
     private weak var collectionView: UICollectionView!
     
     private let maxBannerCount = 3
-
+    
     private var bannerItems = [AlbumItem]()
     private var listItems = [AlbumItem]()
+    
+    init(stickerStore: StickerStore) {
+        self.stickerStore = stickerStore
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -54,17 +64,17 @@ final class StickerStoreViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(updateAlbumAddStatus(_:)),
-            name: AlbumDAO.addedAlbumsDidChangeNotification,
-            object: nil
+            name: StickerStore.addedAlbumsDidChangeNotification,
+            object: stickerStore
         )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadData),
-            name: RefreshAlbumJob.didRefreshNotification,
-            object: nil
+            name: StickerStore.didRefreshNotification,
+            object: stickerStore
         )
         reloadData()
-        ConcurrentJobQueue.shared.addJob(job: RefreshAlbumJob())
+        stickerStore.refresh()
     }
     
     override func viewWillLayoutSubviews() {
@@ -85,7 +95,7 @@ final class StickerStoreViewController: UIViewController {
     }
     
     @objc private func editAction(_ sender: Any) {
-        let viewController = StickersEditingViewController()
+        let viewController = StickersEditingViewController(stickerStore: stickerStore)
         navigationController?.pushViewController(viewController, animated: true)
     }
     
@@ -104,9 +114,9 @@ extension StickerStoreViewController: UICollectionViewDataSource {
             cell.albumItem = item
             cell.onToggle = {
                 if item.isAdded {
-                    StickerStore.remove(item: item)
+                    self.stickerStore.setAdded(false, item: item)
                 } else {
-                    StickerStore.add(item: item)
+                    self.stickerStore.setAdded(true, item: item)
                 }
             }
         }
@@ -136,23 +146,19 @@ extension StickerStoreViewController: UICollectionViewDelegate {
 }
 
 extension StickerStoreViewController {
-
+    
     @objc private func reloadData() {
-        if AppGroupUserDefaults.User.hasNewStickers {
-            AppGroupUserDefaults.User.hasNewStickers = false
+        if stickerStore.client.userDefaults.user[.hasNewStickers] {
+                stickerStore.client.userDefaults.user[.hasNewStickers] = false
+                NotificationCenter.default.post(name: StickerStore.badgeChanged, object: stickerStore)
         }
         let maxBannerCount = maxBannerCount
-        DispatchQueue.global().async { [weak self] in
+        stickerStore.client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [weak self, stickerStore] in
             var bannerItems = [AlbumItem]()
             var listItems = [AlbumItem]()
-            let albums = AlbumDAO.shared.getVerifiedSystemAlbums()
-            let albumStickers = StickerDAO.shared.getStickers(albumIds: albums.map(\.albumId))
-            for album in albums {
-                guard let stickers = albumStickers[album.albumId] else {
-                    continue
-                }
-                let item = AlbumItem(album: album, stickers: stickers)
-                if !album.banner.isNilOrEmpty, bannerItems.count < maxBannerCount {
+            let albums = try await stickerStore.loadAlbums(for: .store)
+            for item in albums {
+                if !item.album.banner.isNilOrEmpty, bannerItems.count < maxBannerCount {
                     bannerItems.append(item)
                 } else {
                     listItems.append(item)
@@ -171,21 +177,21 @@ extension StickerStoreViewController {
     
     @objc private func updateAlbumAddStatus(_ notification: Notification) {
         guard
-            let albumId = notification.userInfo?[AlbumDAO.UserInfoKey.albumId] as? String,
-            let isAdded = notification.userInfo?[AlbumDAO.UserInfoKey.isAdded] as? Bool
+            let albumId = notification.userInfo?["albumID"] as? String,
+            let isAdded = notification.userInfo?["added"] as? Bool
         else {
             return
         }
-        if let index = bannerItems.firstIndex(where: { $0.album.albumId == albumId }) {
+        if let index = bannerItems.firstIndex(where: { $0.album.albumID == albumId }) {
             bannerItems[index].isAdded = isAdded
-        } else if let index = listItems.firstIndex(where: { $0.album.albumId == albumId }) {
+        } else if let index = listItems.firstIndex(where: { $0.album.albumID == albumId }) {
             listItems[index].isAdded = isAdded
         }
         collectionView.reloadData()
     }
     
     private func showStickerAlbumPreviewController(with item: AlbumItem) {
-        let viewController = StickersAlbumPreviewViewController.instance(with: item)
+        let viewController = StickersAlbumPreviewViewController.instance(stickerStore: stickerStore, with: item)
         viewController.presentAsChild(of: self)
     }
     

@@ -1,9 +1,10 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class WalletOverviewCell: UICollectionViewCell {
     
     protocol Delegate: AnyObject {
+        @MainActor
         func walletOverviewCell(_ cell: WalletOverviewCell, didSelectTokenAction action: TokenAction)
         func walletOverviewCell(_ cell: WalletOverviewCell, didSelectImportAction action: WalletOverview.ImportSecretAction)
         func walletOverviewCellDidSelectPendingDeposits(_ cell: WalletOverviewCell)
@@ -44,7 +45,7 @@ final class WalletOverviewCell: UICollectionViewCell {
         if let overview {
             valueLabel.attributedText = AttributedAmount.attributedString(
                 amount: overview.value,
-                symbol: Currency.current.code
+                symbol: overview.currency.code
             )
             btcValueLabel.text = overview.btcValue
         } else {
@@ -53,7 +54,8 @@ final class WalletOverviewCell: UICollectionViewCell {
         }
     }
     
-    func load(action: WalletOverview.Action?) {
+    func load(action: WalletOverview.Action?, badges: BadgeManager) {
+        NotificationCenter.default.removeObserver(self, name: BadgeManager.viewedNotification, object: nil)
         switch action {
         case .importSecret(let action):
             tokenActionView?.removeFromSuperview()
@@ -109,16 +111,20 @@ final class WalletOverviewCell: UICollectionViewCell {
                 }
                 self.tokenActionView = actionView
             }
-            actionView.badgeActions = {
-                var actions: Set<TokenAction> = []
-                if !BadgeManager.shared.hasViewed(identifier: .buy) {
-                    actions.insert(.buy)
-                }
-                if !BadgeManager.shared.hasViewed(identifier: .trade) {
-                    actions.insert(.trade)
-                }
-                return actions
-            }()
+            var badgeActions: Set<TokenAction> = []
+            if !badges.hasViewed(.buy) {
+                badgeActions.insert(.buy)
+            }
+            if !badges.hasViewed(.trade) {
+                badgeActions.insert(.trade)
+            }
+            actionView.badgeActions = badgeActions
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(badgeViewed(_:)),
+                name: BadgeManager.viewedNotification,
+                object: badges,
+            )
         case .none:
             importSecretButton?.removeFromSuperview()
             tokenActionView?.removeFromSuperview()
@@ -179,6 +185,17 @@ final class WalletOverviewCell: UICollectionViewCell {
         }
     }
     
+    @objc private func badgeViewed(_ notification: Notification) {
+        switch notification.userInfo?[BadgeManager.identifierUserInfoKey] as? BadgeIdentifier {
+        case .buy:
+            tokenActionView?.badgeActions.remove(.buy)
+        case .trade:
+            tokenActionView?.badgeActions.remove(.trade)
+        default:
+            break
+        }
+    }
+    
     @objc private func importPrivateKey(_ sender: UIButton) {
         delegate?.walletOverviewCell(self, didSelectImportAction: .importPrivateKey)
     }
@@ -205,16 +222,6 @@ extension WalletOverviewCell: TokenActionView.Delegate {
     
     func tokenActionView(_ view: TokenActionView, wantsToPerformAction action: TokenAction) {
         delegate?.walletOverviewCell(self, didSelectTokenAction: action)
-        switch action {
-        case .buy:
-            BadgeManager.shared.setHasViewed(identifier: .buy)
-            view.badgeActions.remove(.buy)
-        case .trade:
-            BadgeManager.shared.setHasViewed(identifier: .trade)
-            view.badgeActions.remove(.trade)
-        case .receive,  .send:
-            break
-        }
     }
     
 }

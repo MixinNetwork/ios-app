@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class TokenConsumingInputAmountViewController: InputAmountViewController {
     
@@ -34,7 +34,7 @@ class TokenConsumingInputAmountViewController: InputAmountViewController {
         raiseOnDivideByZero: false
     )
     
-    init(token: ValuableToken & OnChainToken, precision: Int16) {
+    init(session: SignedInSession, token: ValuableToken & OnChainToken, precision: Int16) {
         let accumulator = DecimalAccumulator(precision: precision)
         self.token = token
         self.tokenPrecision = precision
@@ -43,7 +43,7 @@ class TokenConsumingInputAmountViewController: InputAmountViewController {
             token: token,
             amount: accumulator.decimal
         )
-        super.init(accumulator: accumulator)
+        super.init(session: session, accumulator: accumulator)
     }
     
     required init?(coder: NSCoder) {
@@ -127,14 +127,14 @@ class TokenConsumingInputAmountViewController: InputAmountViewController {
     }
     
     override func reloadViews(inputAmount: Decimal) {
-        let price = token.decimalUSDPrice * Currency.current.decimalRate
+        let price = token.decimalUSDPrice * session.client.fiatCurrency.decimalRate
         
         var inputAmountString = inputAmount.formatted(amountStyle)
         switch amountIntent {
         case .byToken:
             tokenAmount = inputAmount
             fiatMoneyAmount = inputAmount * price
-            calculatedValueLabel.text = CurrencyFormatter.localizedString(from: fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never, symbol: .currencyCode)
+            calculatedValueLabel.text = CurrencyFormatter.localizedString(from: fiatMoneyAmount, format: .fiatMoneyPrecision, sign: .never, symbol: .custom(session.client.fiatCurrency.code))
             inputAmountString.append(" " + token.symbol)
         case .byFiatMoney:
             tokenAmount = NSDecimalNumber(decimal: inputAmount / price)
@@ -142,7 +142,7 @@ class TokenConsumingInputAmountViewController: InputAmountViewController {
                 .decimalValue
             fiatMoneyAmount = inputAmount
             calculatedValueLabel.text = CurrencyFormatter.localizedString(from: tokenAmount, format: .precision, sign: .never, symbol: .custom(token.symbol))
-            inputAmountString.append(" " + Currency.current.code)
+            inputAmountString.append(" " + session.client.fiatCurrency.code)
         }
         
         amountLabel.text = inputAmountString

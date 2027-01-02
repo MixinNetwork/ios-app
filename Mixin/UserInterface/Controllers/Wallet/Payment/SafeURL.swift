@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 enum SafeURL {
     
@@ -21,14 +22,14 @@ extension SafeURL {
     private static let schemes = ["mixin", "https"]
     private static let host = "mixin.one"
     
-    init?(url: URL) {
+    init?(url: URL, logger: MixinLogger) {
         guard let scheme = url.scheme, Self.schemes.contains(scheme) else {
             return nil
         }
         guard url.host == Self.host else {
             return nil
         }
-        if let payment = SafePaymentURL(url: url) {
+        if let payment = SafePaymentURL(url: url, logger: logger) {
             self = .payment(payment)
         } else if let multisig = MultisigURL(url: url) {
             self = .multisig(multisig)

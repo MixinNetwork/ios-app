@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class PerpetualPositionsViewController: UIViewController {
     
@@ -7,6 +7,8 @@ final class PerpetualPositionsViewController: UIViewController {
         case summary
         case positions
     }
+    
+    let session: SignedInSession
     
     private let wallet: Wallet
     private let positionsLoader: PerpetualPositionLoader
@@ -18,10 +20,12 @@ final class PerpetualPositionsViewController: UIViewController {
     private var value: PerpetualPositionValue?
     private var viewModels: [PerpetualPositionViewModel]?
     
-    init(wallet: Wallet) {
+    init(session: SignedInSession, wallet: Wallet) {
+        self.session = session
         self.wallet = wallet
         self.positionsLoader = PerpetualPositionLoader(
-            walletID: wallet.tradingWalletID
+            session: session,
+            walletID: wallet.tradingWalletID(userID: session.client.userID)
         )
         super.init(nibName: nil, bundle: nil)
     }
@@ -111,12 +115,12 @@ final class PerpetualPositionsViewController: UIViewController {
     }
     
     @objc private func reloadData() {
-        DispatchQueue.global().async { [wallet, weak self] in
-            let value = PerpsPositionDAO.shared.positionValue()
-            let viewModels = PerpsPositionDAO.shared.positionItems().map { item in
-                PerpetualPositionViewModel(wallet: wallet, position: item)
-            }
-            DispatchQueue.main.async {
+        Task { [session, wallet, weak self] in
+            do {
+                let value = try await session.perpsStore.positions.positionValue()
+                let viewModels = try await session.perpsStore.positions.positionItems().map { item in
+                    PerpetualPositionViewModel(wallet: wallet, position: item)
+                }
                 guard let self else {
                     return
                 }
@@ -124,6 +128,8 @@ final class PerpetualPositionsViewController: UIViewController {
                 self.viewModels = viewModels
                 self.reloadTrayView()
                 self.collectionView.reloadData()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PerpetualPositionsViewController")
             }
         }
     }
@@ -131,12 +137,12 @@ final class PerpetualPositionsViewController: UIViewController {
     @objc private func closeAllPositions(_ sender: ConfigurationBasedBusyButton) {
         guard
             let viewModels,
-            let preview = ClosePerpetualPositionPreviewViewController(viewModels: viewModels)
+            let preview = ClosePerpetualPositionPreviewViewController(session: session, viewModels: viewModels)
         else {
             return
         }
         present(preview, animated: true)
-        reporter.report(event: .tradePerpsCloseStart, tags: ["type": "multiple"])
+        EventReporting.report(event: .tradePerpsCloseStart, tags: ["type": "multiple"])
     }
     
     private func reloadTrayView() {
@@ -236,7 +242,7 @@ extension PerpetualPositionsViewController: UICollectionViewDataSource {
                 cell.onHelp = { [weak self] in
                     let manual = PerpsManual.viewController()
                     self?.present(manual, animated: true)
-                    reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_all_positions"])
+                    EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_all_positions"])
                 }
                 return cell
             }
@@ -256,17 +262,24 @@ extension PerpetualPositionsViewController: UICollectionViewDelegate {
                 return
             }
             let viewModel = viewModels[indexPath.item]
-            if let market = PerpsMarketDAO.shared.market(marketID: viewModel.position.marketID) {
-                let viewModel = PerpetualMarketViewModel(market: market)
-                let market = PerpetualMarketViewController(
-                    wallet: wallet,
-                    viewModel: viewModel,
-                )
-                reporter.report(
-                    event: .marketDetail,
-                    tags: ["type": "perps", "source": "all_perps_positions"]
-                )
-                navigationController?.pushViewController(market, animated: true)
+            Task {
+                do {
+                    if let market = try await session.perpsStore.markets.market(marketID: viewModel.position.marketID) {
+                        let viewModel = PerpetualMarketViewModel(market: market)
+                        let market = PerpetualMarketViewController(
+                            session: session,
+                            wallet: wallet,
+                            viewModel: viewModel,
+                        )
+                        EventReporting.report(
+                            event: .marketDetail,
+                            tags: ["type": "perps", "source": "all_perps_positions"]
+                        )
+                        navigationController?.pushViewController(market, animated: true)
+                    }
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "PerpetualPositionsViewController")
+                }
             }
         }
     }

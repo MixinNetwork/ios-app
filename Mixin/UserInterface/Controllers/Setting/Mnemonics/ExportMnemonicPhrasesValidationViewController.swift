@@ -1,25 +1,45 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ExportMnemonicPhrasesValidationViewController: ErrorReportingPINValidationViewController {
+    
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func continueAction(_ sender: Any) {
         isBusy = true
         let pin = pinField.text
-        let userID = myUserId
-        Task { [weak self] in
+        let client = session.client
+        Task {
             do {
-                let request = try await ExportSaltRequest(userID: userID, pin: pin)
-                let account = try await AccountAPI.exportSalt(request: request)
-                LoginManager.shared.setAccount(account)
-                await MainActor.run {
-                    let reveal = ViewMnemonicsViewController(mnemonics: request.mnemonics)
-                    self?.navigationController?.pushViewController(replacingCurrent: reveal, animated: true)
+                let salt = try await session.tip.salt(pin: pin)
+                let mnemonics = try MixinMnemonics(entropy: salt)
+                let master = try MasterKey.key(from: mnemonics)
+                let publicKey = master.publicKey.rawRepresentation.hexEncodedString()
+                let signature = try master.signature(for: Data(client.userID.utf8)).hexEncodedString()
+                let account = try await session.tip.encrypt(
+                    pin: pin,
+                    body: .exportPrivate(userID: client.userID),
+                ) { encryptedPIN, _ in
+                    try await client.http.exportSalt(
+                        encryptedPIN: encryptedPIN,
+                        publicKey: publicKey,
+                        signature: signature,
+                    )
                 }
+                try await client.updateAccount(account)
+                let reveal = ViewMnemonicsViewController(mnemonics: mnemonics)
+                navigationController?.pushViewController(replacingCurrent: reveal, animated: true)
             } catch {
-                await MainActor.run {
-                    self?.handle(error: error)
-                }
+                handle(error: error)
             }
         }
     }

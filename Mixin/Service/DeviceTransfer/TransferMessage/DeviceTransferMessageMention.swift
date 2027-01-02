@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct DeviceTransferMessageMention {
     
@@ -8,21 +8,18 @@ struct DeviceTransferMessageMention {
     let hasRead: Bool
     
     init(messageMention: MessageMention) {
-        conversationId = messageMention.conversationId
-        messageId = messageMention.messageId
+        conversationId = messageMention.conversationID
+        messageId = messageMention.messageID
         hasRead = messageMention.hasRead
     }
     
-    func toMessageMention() -> MessageMention? {
-        if let content = MessageDAO.shared.messageContent(conversationId: conversationId, messageId: messageId) {
-            return MessageMention(conversationId: conversationId,
-                                  messageId: messageId,
-                                  content: content,
-                                  addMeIntoMentions: false,
-                                  hasRead: { _ in hasRead })
-        } else {
-            return nil
-        }
+    func toMessageMention(mentionsJSON: Data) -> MessageMention {
+        MessageMention(
+            messageID: messageId,
+            conversationID: conversationId,
+            mentionsJSON: mentionsJSON,
+            hasRead: hasRead,
+        )
     }
     
 }

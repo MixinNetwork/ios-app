@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class GroupParticipantCell: PeerCell {
     
@@ -44,9 +44,9 @@ class GroupParticipantCell: PeerCell {
     
     private func renderUserRole(user: UserItem) {
         switch user.role {
-        case ParticipantRole.ADMIN.rawValue:
+        case Participant.Role.admin.rawValue:
             roleLabel.text = R.string.localizable.admin()
-        case ParticipantRole.OWNER.rawValue:
+        case Participant.Role.owner.rawValue:
             roleLabel.text = R.string.localizable.owner()
         default:
             roleLabel.text = ""

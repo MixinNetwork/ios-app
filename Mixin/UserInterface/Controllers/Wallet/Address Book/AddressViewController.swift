@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddressViewController: UIViewController {
     
@@ -27,6 +27,7 @@ final class AddressViewController: UIViewController {
     private let displayTransactionsCount = 10
     private let infoReuseIdentifier = "info"
     
+    private let session: SignedInSession
     private let address: AddressItem
     private let network: AddressBookNetwork?
     private let infos: [Info]
@@ -38,7 +39,7 @@ final class AddressViewController: UIViewController {
     private var hasMoreTransactions = false
     private var transactionTokenSymbols: [String: String] = [:]
     
-    init(address: AddressItem, network: AddressBookNetwork?) {
+    init(session: SignedInSession, address: AddressItem, network: AddressBookNetwork?) {
         var infos: [Info] = [
             Info(title: R.string.localizable.label(), value: address.label),
             Info(title: R.string.localizable.address(), value: address.destination),
@@ -50,6 +51,7 @@ final class AddressViewController: UIViewController {
         if !address.tag.isEmpty {
             infos.append(Info(title: R.string.localizable.memo(), value: address.tag))
         }
+        self.session = session
         self.address = address
         self.network = network
         self.infos = infos
@@ -160,13 +162,13 @@ final class AddressViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(addressDidChange(_:)),
-            name: AddressDAO.addressDidChangeNotification,
+            name: UserStore.Addresses.didChangeNotification,
             object: nil
         )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadTransactions),
-            name: SafeSnapshotDAO.snapshotDidSaveNotification,
+            name: UserStore.SafeSnapshots.didSaveNotification,
             object: nil
         )
         NotificationCenter.default.addObserver(
@@ -180,12 +182,9 @@ final class AddressViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        switch AppGroupUserDefaults.Wallet.lastSelectedWallet {
-        case let .common(walletID):
-            let job = SyncWeb3TransactionJob(walletID: walletID)
-            ConcurrentJobQueue.shared.addJob(job: job)
-        case .privacy, .safe:
-            break
+        let rawValue = session.client.userDefaults.wallet[.lastSelectedWalletRawValue]
+        if case let .common(walletID) = Wallet.Identifier(rawValue: rawValue) {
+            session.managedTasks.submit(SyncWeb3TransactionTask(walletID: walletID))
         }
     }
 
@@ -193,12 +192,14 @@ final class AddressViewController: UIViewController {
         let delete = UIAlertAction(
             title: R.string.localizable.delete_address(),
             style: .destructive
-        ) { [address, network, weak self] _ in
+        ) { [session, address, network, weak self] _ in
             AddressBookTokenLoader.load(
+                session: session,
                 assetID: address.assetId,
                 chain: network?.chain
             ) { [weak self] token in
                 let preview = EditAddressPreviewViewController(
+                    session: session,
                     token: token,
                     label: address.label,
                     destination: address.destination,
@@ -220,11 +221,12 @@ final class AddressViewController: UIViewController {
     
     @objc private func addressDidChange(_ notification: Notification) {
         let addressID = address.addressId
-        DispatchQueue.global().async { [weak self] in
-            guard AddressDAO.shared.getAddress(addressId: addressID) == nil else {
+        let session = self.session
+        Task { [weak self] in
+            guard (try? await session.client.userStore { try await $0.withdrawalAddress(id: addressID) }) == nil else {
                 return
             }
-            DispatchQueue.main.async { [weak self] in
+            await MainActor.run { [weak self] in
                 guard let self, let navigationController = self.navigationController else {
                     return
                 }
@@ -238,54 +240,67 @@ final class AddressViewController: UIViewController {
     }
     
     @objc private func reloadTransactions() {
+        let session = self.session
         let address = self.address
         let limit = displayTransactionsCount
-        DispatchQueue.global().async { [weak self] in
+        Task { [weak self] in
             let source: Source
             let transactions: [TransactionItem]
             let hasMore: Bool
             var tokenSymbols: [String: String] = [:]
-            if case let .common(walletID) = AppGroupUserDefaults.Wallet.lastSelectedWallet,
-               let wallet = Web3WalletDAO.shared.wallet(id: walletID)
+            let rawValue = session.client.userDefaults.wallet[.lastSelectedWalletRawValue]
+            if case let .common(walletID) = Wallet.Identifier(rawValue: rawValue),
+               let wallet = try? await session.web3Store.wallets.wallet(id: walletID)
             {
-                let availability: Web3Wallet.Availability = if wallet.hasSecret() {
+                let supportedChainIDs = (try? await session.web3Store.addresses.chainIDs(walletID: wallet.walletID)) ?? []
+                let hasSecret = (try? await wallet.hasSecret(client: session.client)) ?? false
+                let availability: Web3Wallet.Availability = if hasSecret {
                     .always
                 } else {
                     Web3Wallet.Availability(
                         wallet: wallet,
                         importedSecret: nil,
-                        supportedChainIDs: Web3AddressDAO.shared.chainIDs(walletID: wallet.walletID)
+                        supportedChainIDs: supportedChainIDs
                     )
                 }
                 source = .common(wallet, availability)
-                let items = Web3TransactionDAO.shared.transactions(
+                let items = (try? await session.web3Store.transactions.transactions(
                     walletID: wallet.walletID,
+                    offset: nil,
                     filter: .init(addresses: [address]),
                     order: .newest,
                     limit: limit + 1
-                )
+                )) ?? []
                 hasMore = items.count > limit
                 let displayItems = items.prefix(limit)
                 var assetIDs: Set<String> = []
                 for item in displayItems {
                     assetIDs.formUnion(item.allAssetIDs)
                 }
-                tokenSymbols = Web3TokenDAO.shared.tokenSymbols(ids: assetIDs)
+                tokenSymbols = ((try? await session.web3Store.tokens.tokenSymbols(ids: Array(assetIDs))) ?? [:])
                     .mapValues { symbol in
                         TextTruncation.truncateTail(string: symbol, prefixCount: 8)
                     }
                 transactions = displayItems.map { .web3Transaction($0) }
             } else {
                 source = .privacy
-                let items = SafeSnapshotDAO.shared.snapshots(
-                    filter: .init(addresses: [address]),
-                    order: .newest,
-                    limit: limit + 1
-                )
+                let items = (try? await session.client.userStore { store in
+                    try await store.snapshotHistory(
+                        offset: nil,
+                        type: nil,
+                        assetIDs: [],
+                        userIDs: [],
+                        addresses: [address],
+                        startDate: nil,
+                        endDate: nil,
+                        order: .newest,
+                        limit: limit + 1,
+                    )
+                }) ?? []
                 hasMore = items.count > limit
                 transactions = items.prefix(limit).map { .snapshot($0) }
             }
-            DispatchQueue.main.async {
+            await MainActor.run {
                 guard let self else {
                     return
                 }
@@ -303,10 +318,11 @@ final class AddressViewController: UIViewController {
     private func showTransactionHistory() {
         switch source {
         case .privacy:
-            let history = MixinTransactionHistoryViewController(address: address)
+            let history = MixinTransactionHistoryViewController(session: session, address: address)
             navigationController?.pushViewController(history, animated: true)
         case let .common(wallet, availability):
             let history = Web3TransactionHistoryViewController(
+                session: session,
                 wallet: wallet,
                 address: address,
                 availability: availability,
@@ -431,14 +447,28 @@ extension AddressViewController: UICollectionViewDelegate {
         }
         switch transactionItems[indexPath.item] {
         case let .snapshot(snapshot):
-            if let viewController = SafeSnapshotViewController(snapshot: snapshot) {
-                navigationController?.pushViewController(viewController, animated: true)
+            let session = self.session
+            Task { [weak self] in
+                guard let token = try? await session.client.userStore({ try await $0.tokenItem(assetID: snapshot.snapshot.assetID) }) else {
+                    return
+                }
+                guard let viewController = try? await SafeSnapshotViewController(
+                    session: session,
+                    token: token,
+                    snapshot: snapshot,
+                ) else {
+                    return
+                }
+                await MainActor.run {
+                    self?.navigationController?.pushViewController(viewController, animated: true)
+                }
             }
         case let .web3Transaction(transaction):
             guard case let .common(wallet, availability) = source else {
                 return
             }
             let viewController = Web3TransactionViewController(
+                session: session,
                 wallet: wallet,
                 transaction: transaction,
                 availability: availability

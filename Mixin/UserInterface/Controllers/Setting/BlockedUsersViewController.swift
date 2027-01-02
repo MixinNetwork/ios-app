@@ -1,13 +1,28 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class BlockedUsersViewController: UIViewController {
     
     @IBOutlet weak var tableView: UITableView!
     
+    private let session: SignedInSession
     private let cellReuseId = "block"
     
+    private var eventTask: Task<Void, Never>?
     private var users = [UserItem]()
+    
+    init?(coder: NSCoder, session: SignedInSession) {
+        self.session = session
+        super.init(coder: coder)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Use instance(session:)")
+    }
+    
+    deinit {
+        eventTask?.cancel()
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -15,36 +30,52 @@ class BlockedUsersViewController: UIViewController {
         tableView.tableFooterView = UIView()
         tableView.dataSource = self
         tableView.delegate = self
-        UserAPI.syncBlockingUsers()
-        fetchBlockedUsers()
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(fetchBlockedUsers),
-                                               name: UserDAO.usersDidChangeNotification,
-                                               object: nil)
-    }
-    
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-    
-    @objc func fetchBlockedUsers() {
-        DispatchQueue.global().async { [weak self] in
-            let users = UserDAO.shared.getBlockUsers()
-            self?.users = users
-            DispatchQueue.main.async {
-                guard let weakSelf = self else {
-                    return
+        eventTask = Task { [weak self, client = session.client] in
+            for await event in await client.events() {
+                switch event {
+                case .usersUpdated:
+                    await self?.fetchBlockedUsers()
+                default:
+                    break
                 }
-                weakSelf.tableView.reloadData()
-                weakSelf.tableView.checkEmpty(dataCount: users.count,
-                                              text: R.string.localizable.no_blocked_users(),
-                                              photo: R.image.emptyIndicator.ic_blocked_users()!)
+            }
+        }
+        Task {
+            do {
+                let users = try await session.client.http.blockingUsers()
+                try Task.checkCancellation()
+                try await session.client.users.upsertProfiles(users)
+                await fetchBlockedUsers()
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
             }
         }
     }
     
-    class func instance() -> UIViewController {
-        R.storyboard.setting.block()!
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        Task { await fetchBlockedUsers() }
+    }
+    
+    class func instance(session: SignedInSession) -> BlockedUsersViewController {
+        R.storyboard.setting.block { coder in
+            BlockedUsersViewController(coder: coder, session: session)
+        }
+    }
+    
+    private func fetchBlockedUsers() async {
+        guard let users = try? await session.client.users.fetchBlockedUsers() else {
+            return
+        }
+        self.users = users
+        tableView.reloadData()
+        tableView.checkEmpty(
+            dataCount: users.count,
+            text: R.string.localizable.no_blocked_users(),
+            photo: R.image.emptyIndicator.ic_blocked_users()!,
+        )
     }
     
 }
@@ -63,9 +94,8 @@ extension BlockedUsersViewController: UITableViewDelegate, UITableViewDataSource
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let user = users[indexPath.row]
-        let vc = UserProfileViewController(user: user)
-        present(vc, animated: true, completion: nil)
+        let vc = UserProfileViewController(session: session, user: users[indexPath.row])
+        present(vc, animated: true)
     }
     
 }

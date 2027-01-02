@@ -1,5 +1,5 @@
-import Foundation
-import MixinServices
+import MixinClient
+import UIKit
 
 class SharedMediaAudioTableViewController: SharedMediaTableViewController {
     
@@ -11,10 +11,21 @@ class SharedMediaAudioTableViewController: SharedMediaTableViewController {
         }
     }
     
-    private let dataSource = SharedMediaDataSource<ItemType, SharedMediaGroupedByDateCategorizer<ItemType>>()
-    private let playingManager = SharedMediaAudioMessagePlayingManager()
+    private lazy var dataSource = SharedMediaDataSource<ItemType, SharedMediaGroupedByDateCategorizer<ItemType>>(client: client)
+    private let chatPlayer: AudioMessagePlayingManager
+    private let playingManager: SharedMediaAudioMessagePlayingManager
     
     private var playingIndexPath: IndexPath?
+    
+    init(client: MixinClient, chatPlayer: AudioMessagePlayingManager) {
+        self.chatPlayer = chatPlayer
+        self.playingManager = SharedMediaAudioMessagePlayingManager(client: client)
+        super.init(client: client)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -61,7 +72,7 @@ class SharedMediaAudioTableViewController: SharedMediaTableViewController {
         guard let indexPath = playingIndexPath else {
             return
         }
-        dataSource.item(at: indexPath)?.mediaStatus = .READ
+        dataSource.item(at: indexPath)?.mediaStatus = .read
         if let cell = tableView.cellForRow(at: indexPath) as? SharedMediaAudioCell {
             cell.updateUnreadStyle()
         }
@@ -71,17 +82,23 @@ class SharedMediaAudioTableViewController: SharedMediaTableViewController {
 
 extension SharedMediaAudioTableViewController: SharedMediaDataSourceDelegate {
     
-    func sharedMediaDataSource(_ dataSource: AnyObject, itemsForConversationId conversationId: String, location: ItemType?, count: Int) -> [ItemType] {
-        let messages = MessageDAO.shared.getMessages(conversationId: conversationId,
-                                                     categoryIn: [.SIGNAL_AUDIO, .PLAIN_AUDIO, .ENCRYPTED_AUDIO],
-                                                     earlierThan: location?.message,
-                                                     count: count)
-        return messages.map(SharedMediaAudio.init)
+    func sharedMediaDataSource(_ dataSource: AnyObject, itemsForConversationId conversationId: String, location: ItemType?, count: Int) async -> [ItemType] {
+        let client = self.dataSource.client
+        let anchorID = location?.messageId
+        let messages = (try? await client.messages.fetchItems(
+            conversationID: conversationId,
+            anchorID: anchorID,
+            older: true,
+            limit: count,
+            categories: ["SIGNAL_AUDIO", "PLAIN_AUDIO", "ENCRYPTED_AUDIO"],
+        ))?.reversed() ?? []
+        return messages.map { SharedMediaAudio(message: $0, userID: client.userID) }
     }
     
-    func sharedMediaDataSource(_ dataSource: AnyObject, itemForMessageId messageId: String) -> ItemType? {
-        if let msg = MessageDAO.shared.getFullMessage(messageId: messageId) {
-            return SharedMediaAudio(message: msg)
+    func sharedMediaDataSource(_ dataSource: AnyObject, itemForMessageId messageId: String) async -> ItemType? {
+        let client = self.dataSource.client
+        if let msg = try? await client.messages.fetchItem(id: messageId) {
+            return SharedMediaAudio(message: msg, userID: client.userID)
         } else {
             return nil
         }
@@ -137,9 +154,28 @@ extension SharedMediaAudioTableViewController: UITableViewDelegate {
             return
         }
         playingManager.register(cell: cell, forMessageId: item.messageId)
+        if let cell = cell as? SharedMediaAudioCell {
+            cell.transferObservation = nil
+            guard item.mediaStatus == .pending || item.mediaStatus == .canceled else {
+                return
+            }
+            let request = AttachmentTransferRequest(message: item.message, transcriptID: nil, userID: client.userID)
+            cell.transferObservation = client.attachmentTransfers.observe(
+                request,
+                automatic: false,
+            ) { [weak cell, id = item.messageId] state in
+                switch state {
+                case let .downloading(progress), let .uploading(progress):
+                    cell?.updateDownloadProgress(messageID: id, progress: progress)
+                default:
+                    break
+                }
+            }
+        }
     }
     
     func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? SharedMediaAudioCell)?.transferObservation = nil
         guard let cell = cell as? AudioCell, let item = dataSource.item(at: indexPath) else {
             return
         }
@@ -156,8 +192,8 @@ extension SharedMediaAudioTableViewController: UITableViewDelegate {
         guard let item = dataSource.item(at: indexPath) else {
             return
         }
-        if AudioMessagePlayingManager.shared.player?.status == .playing {
-            AudioMessagePlayingManager.shared.player?.pause()
+        if chatPlayer.player?.status == .playing {
+            chatPlayer.pause()
         }
         if playingManager.playingMessage?.messageId == item.messageId, playingManager.player?.status == .playing {
             playingIndexPath = nil
@@ -165,7 +201,7 @@ extension SharedMediaAudioTableViewController: UITableViewDelegate {
         } else {
             playingIndexPath = indexPath
             playingManager.play(message: item.message)
-            item.mediaStatus = .READ
+            item.mediaStatus = .read
             (tableView.cellForRow(at: indexPath) as? SharedMediaAudioCell)?.updateUnreadStyle()
         }
     }

@@ -14,6 +14,7 @@ class ClipSwitcherViewController: UIViewController {
     
     private(set) var isShowing = false
     
+    private let session: SignedInSession
     private let numberOfRows = 3
     private let numberOfColumns = 2
     
@@ -23,6 +24,15 @@ class ClipSwitcherViewController: UIViewController {
                 reloadData()
             }
         }
+    }
+    
+    init?(session: SignedInSession, coder: NSCoder) {
+        self.session = session
+        super.init(coder: coder)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Use init(session:coder:)")
     }
     
     override func viewDidLoad() {
@@ -180,13 +190,14 @@ extension ClipSwitcherViewController: UICollectionViewDelegate {
         guard let navigationController = UIApplication.shared.homeNavigationController else {
             return
         }
-        if let index = navigationController.viewControllers.lastIndex(of: clip.controller) {
-            if navigationController.viewControllers.last == clip.controller {
+        let controller = clip.controller(session: session)
+        if let index = navigationController.viewControllers.lastIndex(of: controller) {
+            if navigationController.viewControllers.last == controller {
                 hide()
             } else {
                 var viewControllers = navigationController.viewControllers
                 viewControllers.remove(at: index)
-                viewControllers.append(clip.controller)
+                viewControllers.append(controller)
                 navigationController.setViewControllers(viewControllers, animated: false)
                 hide()
             }
@@ -194,11 +205,11 @@ extension ClipSwitcherViewController: UICollectionViewDelegate {
             if let presented = UIApplication.shared.homeContainerViewController?.presentedViewController {
                 presented.dismiss(animated: true) {
                     self.hide()
-                    navigationController.pushViewController(clip.controller, animated: true)
+                    navigationController.pushViewController(controller, animated: true)
                 }
             } else {
                 hide()
-                navigationController.pushViewController(clip.controller, animated: true)
+                navigationController.pushViewController(controller, animated: true)
             }
         }
     }

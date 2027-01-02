@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct Web3LimitOrderRequest {
     
@@ -29,7 +29,7 @@ struct Web3LimitOrderRequest {
         self.receiveAssetID = receiveAssetID
         self.expectedReceiveAmount = TokenAmountFormatter.string(from: expectedReceiveAmount)
         self.receiveAssetDestination = receiveAssetDestination
-        self.expireAt = DateFormatter.iso8601Full.string(from: expireAt)
+        self.expireAt = expireAt.rfc3339String()
     }
     
 }

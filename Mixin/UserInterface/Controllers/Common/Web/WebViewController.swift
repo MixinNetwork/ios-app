@@ -1,7 +1,6 @@
 import UIKit
 import WebKit
 import Alamofire
-import MixinServices
 
 class WebViewController: UIViewController {
     
@@ -16,6 +15,8 @@ class WebViewController: UIViewController {
     
     @IBOutlet weak var showPageTitleConstraint: NSLayoutConstraint!
     
+    let session: SignedInSession
+    
     weak var webView: WKWebView!
     
     override var preferredStatusBarStyle: UIStatusBarStyle {
@@ -29,7 +30,8 @@ class WebViewController: UIViewController {
     private var statusBarStyle: UIStatusBarStyle = .default
     private var imageRequest: DataRequest?
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
         let nib = R.nib.webView
         super.init(nibName: nib.name, bundle: nib.bundle)
     }
@@ -183,7 +185,7 @@ class WebViewController: UIViewController {
                     title: R.string.localizable.scan_qr_code(),
                     style: .default,
                     handler: { (_) in
-                        UrlWindow.checkQrCodeDetection(string: string, clearNavigationStack: false)
+                        self.session.urlRouter.scan(string, clearsNavigationStack: false)
                     }
                 )
             )

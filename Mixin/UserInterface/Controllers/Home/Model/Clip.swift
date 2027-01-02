@@ -1,6 +1,6 @@
 import UIKit
 import WebKit
-import MixinServices
+import MixinClient
 
 final class Clip: Codable {
     
@@ -42,9 +42,10 @@ final class Clip: Codable {
         }
     }
     
-    var controller: MixinWebViewController {
+    @MainActor
+    func controller(session: SignedInSession) -> MixinWebViewController {
         let controller: MixinWebViewController = {
-            if let controller = controllerIfLoaded {
+            if let controller = controllerIfLoaded, controller.session === session {
                 return controller
             } else {
                 let context: MixinWebContext
@@ -62,7 +63,7 @@ final class Clip: Codable {
                         shareable: isShareable
                     )
                 }
-                return MixinWebViewController(context: context)
+                return MixinWebViewController(session: session, context: context)
             }
         }()
         controller.associatedClip = self
@@ -111,7 +112,7 @@ final class Clip: Codable {
                 try? FileManager.default.removeItem(at: url)
             }
         }
-        Queue.main.autoSync {
+        DispatchQueue.main.async { [controllerIfLoaded] in
             if let controller = controllerIfLoaded, controller.view.window == nil {
                 controller.removeAllMessageHandlers()
             }
@@ -194,6 +195,9 @@ extension Clip {
     }
     
     private func updateURLAndTitle() {
+        guard let controller = controllerIfLoaded else {
+            return
+        }
         var hasPropertyChange = false
         if let url = controller.webView.url, self.url != url {
             self.url = url

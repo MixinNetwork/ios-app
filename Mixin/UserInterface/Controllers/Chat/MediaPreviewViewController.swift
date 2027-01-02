@@ -1,8 +1,9 @@
 import AVFoundation
+import MixinReporting
 import UIKit
 import UniformTypeIdentifiers
 import SDWebImage
-import MixinServices
+import MixinFoundation
 
 final class MediaPreviewViewController: UIViewController {
     
@@ -291,10 +292,10 @@ extension MediaPreviewViewController {
                     try FileManager.default.copyItem(at: source, to: destination)
                     completion(destination)
                 } catch {
-                    reporter.report(error: Error.copyItem(error))
+                    ErrorReporting.report(error: Error.copyItem(error))
                 }
             } else {
-                reporter.report(error: Error.loadFileRepresentation(error))
+                ErrorReporting.report(error: Error.loadFileRepresentation(error))
             }
         }
     }
@@ -340,7 +341,7 @@ extension MediaPreviewViewController {
             make.edges.equalToSuperview()
         })
         self.playerView = playerView
-
+        
         let player = AVPlayer(playerItem: item)
         player.isMuted = mute
         playerView.layer.player = player

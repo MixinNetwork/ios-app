@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 enum Bitcoin {
     
@@ -168,7 +169,7 @@ enum Bitcoin {
         let changeOutput: Web3Output?
         if change > 0 {
             let amount = Decimal(change) * .satoshi
-            let now = Date().toUTCString()
+            let now = Date().rfc3339String()
             changeOutput = Web3Output(
                 id: Web3Output.bitcoinOutputID(txid: txid, vout: 1),
                 assetID: AssetID.btc,

@@ -1,6 +1,6 @@
 import UIKit
 import SafariServices
-import MixinServices
+import MixinClient
 
 final class InscriptionViewController: UIViewController {
     
@@ -25,6 +25,7 @@ final class InscriptionViewController: UIViewController {
         .lightContent
     }
     
+    private let session: SignedInSession
     private let output: Output?
     
     private lazy var traceID = UUID().uuidString.lowercased()
@@ -32,14 +33,16 @@ final class InscriptionViewController: UIViewController {
     private var rows: [Row] = [.content(nil)]
     private var inscription: InscriptionItem?
     
-    init(output: InscriptionOutput) {
+    init(session: SignedInSession, output: InscriptionOutput) {
+        self.session = session
         self.inscriptionHash = output.inscriptionHash
         self.output = output.output
         self.inscription = output.inscription
         super.init(nibName: nil, bundle: nil)
     }
     
-    init(inscription: InscriptionItem) {
+    init(session: SignedInSession, inscription: InscriptionItem) {
+        self.session = session
         self.inscriptionHash = inscription.inscriptionHash
         self.output = nil
         self.inscription = inscription
@@ -88,12 +91,13 @@ final class InscriptionViewController: UIViewController {
         tableView.dataSource = self
         tableView.delegate = self
         reloadData()
-        let job = RefreshInscriptionJob(inscriptionHash: inscriptionHash)
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(reloadFromNotification(_:)),
-                                               name: RefreshInscriptionJob.didFinishNotification,
-                                               object: job)
-        ConcurrentJobQueue.shared.addJob(job: job)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(reloadFromNotification(_:)),
+            name: RefreshInscriptionTask.didFinishNotification,
+            object: session.client,
+        )
+        session.managedTasks.submit(RefreshInscriptionTask(hash: inscriptionHash))
     }
     
     @objc private func goBack(_ sender: Any) {
@@ -127,7 +131,10 @@ final class InscriptionViewController: UIViewController {
     }
     
     @objc private func reloadFromNotification(_ notification: Notification) {
-        guard let inscription = notification.userInfo?[RefreshInscriptionJob.UserInfoKey.item] as? InscriptionItem else {
+        guard
+            let inscription = notification.userInfo?[RefreshInscriptionTask.UserInfoKey.item] as? InscriptionItem,
+            inscription.inscriptionHash == inscriptionHash
+        else {
             return
         }
         self.inscription = inscription
@@ -227,31 +234,49 @@ final class InscriptionViewController: UIViewController {
             let navigationController,
             let output,
             let item = inscription,
-            let token = TokenDAO.shared.tokenItem(kernelAssetID: output.asset),
-            let account = LoginManager.shared.account,
             let context = Payment.InscriptionContext.release(amount: .half, output: output, item: item)
         else {
             return
         }
-        let myself = UserItem.createUser(from: account)
-        let payment: Payment = .inscription(traceID: traceID, token: token, memo: "", context: context)
-        payment.checkPreconditions(
-            transferTo: .user(myself),
-            reference: nil,
-            on: navigationController
-        ) { reason in
-            switch reason {
-            case .userCancelled, .loggedOut:
-                break
-            case .description(let message):
-                showAutoHiddenHud(style: .error, text: message)
+        let session = self.session
+        let traceID = self.traceID
+        Task {
+            do {
+                guard let token = try await session.client.tokenItem(kernelAssetID: output.asset) else {
+                    return
+                }
+                let myself = try await session.client.localOrRemoteUser(id: session.client.userID)
+                let payment: Payment = .inscription(
+                    currency: session.client.fiatCurrency,
+                    traceID: traceID,
+                    token: token,
+                    memo: "",
+                    context: context,
+                )
+                payment.checkPreconditions(
+                    session: session,
+                    transferTo: .user(myself),
+                    reference: nil,
+                    on: navigationController,
+                ) { reason in
+                    switch reason {
+                    case .userCancelled, .loggedOut:
+                        break
+                    case .description(let message):
+                        showAutoHiddenHud(style: .error, text: message)
+                    }
+                } onSuccess: { operation, issues in
+                    let preview = TransferPreviewViewController(
+                        issues: issues,
+                        operation: operation,
+                        amountDisplay: .byToken,
+                        redirection: nil,
+                    )
+                    navigationController.present(preview, animated: true)
+                }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "InscriptionViewController")
             }
-        } onSuccess: { operation, issues in
-            let preview = TransferPreviewViewController(issues: issues,
-                                                        operation: operation,
-                                                        amountDisplay: .byToken,
-                                                        redirection: nil)
-            navigationController.present(preview, animated: true)
         }
     }
     
@@ -299,57 +324,50 @@ final class InscriptionViewController: UIViewController {
     }
     
     private func appendOwner(raw: String, userID: String) {
-        DispatchQueue.global().async { [weak self] in
-            let user: UserItem
-            if let item = UserDAO.shared.getUser(userId: userID) {
-                user = item
-            } else {
-                switch UserAPI.showUser(userId: userID) {
-                case .success(let response):
-                    user = UserItem.createUser(from: response)
-                    UserDAO.shared.updateUsers(users: [response])
-                case .failure:
-                    return
-                }
-            }
-            DispatchQueue.main.async {
+        Task { [weak self, session] in
+            do {
+                let user = try await session.client.localOrRemoteUser(id: userID)
                 guard let self, self.inscription?.owner == raw else {
                     return
                 }
                 self.appendOwner(row: .owners([user], threshold: nil))
+            } catch {
+                session.client.logs.reportWalletError(error, category: "InscriptionViewController")
             }
         }
     }
     
     private func appendOwner(raw: String, userIDs: [String], threshold: Int32) {
-        DispatchQueue.global().async { [weak self] in
-            var users: [String: UserItem] = UserDAO.shared
-                .getUsers(with: userIDs)
-                .reduce(into: [:]) { result, item in
-                    result[item.userId] = item
+        Task { [weak self, session] in
+            do {
+                let client = session.client
+                var users: [String: UserItem] = try await client.users
+                    .fetchItems(ids: userIDs)
+                    .reduce(into: [:]) { result, item in
+                        result[item.userId] = item
+                    }
+                let missingUserIDs = userIDs.filter { id in
+                    users[id] == nil
                 }
-            let missingUserIDs = userIDs.filter { id in
-                users[id] == nil
-            }
-            switch UserAPI.showUsers(userIds: missingUserIDs) {
-            case .success(let responses):
-                UserDAO.shared.updateUsers(users: responses)
-                for response in responses {
-                    let item: UserItem = .createUser(from: response)
-                    users[item.userId] = item
+                if !missingUserIDs.isEmpty {
+                    let responses = try await client.http.fetchUsers(ids: missingUserIDs)
+                    try Task.checkCancellation()
+                    try await client.users.upsertProfiles(responses)
+                    let fetchedItems = try await client.users.fetchItems(ids: missingUserIDs)
+                    for item in fetchedItems {
+                        users[item.userId] = item
+                    }
                 }
-            case .failure:
-                return
-            }
-            let items = userIDs.compactMap { id in users[id] }
-            guard items.count == userIDs.count else {
-                return
-            }
-            DispatchQueue.main.async {
+                let items = userIDs.compactMap { id in users[id] }
+                guard items.count == userIDs.count else {
+                    return
+                }
                 guard let self, self.inscription?.owner == raw else {
                     return
                 }
                 self.appendOwner(row: .owners(items, threshold: threshold))
+            } catch {
+                session.client.logs.reportWalletError(error, category: "InscriptionViewController")
             }
         }
     }
@@ -490,53 +508,77 @@ extension InscriptionViewController: InscriptionActionCellDelegate {
             let navigationController,
             let output,
             let item = inscription,
-            let token = TokenDAO.shared.tokenItem(kernelAssetID: output.asset),
             let context = Payment.InscriptionContext(operation: .transfer, output: output, item: item)
         else {
             return
         }
-        let payment: Payment = .inscription(traceID: traceID, token: token, memo: "", context: context)
-        let selector = TransferReceiverViewController()
-        selector.onSelect = { [weak selector] (user) in
-            cell.sendButton.isBusy = true
-            payment.checkPreconditions(
-                transferTo: .user(user),
-                reference: nil,
-                on: navigationController
-            ) { reason in
-                cell.sendButton.isBusy = false
-                switch reason {
-                case .userCancelled, .loggedOut:
-                    break
-                case .description(let message):
-                    showAutoHiddenHud(style: .error, text: message)
+        let session = self.session
+        let traceID = self.traceID
+        Task {
+            do {
+                guard let token = try await session.client.tokenItem(kernelAssetID: output.asset) else {
+                    return
                 }
-            } onSuccess: { operation, issues in
-                cell.sendButton.isBusy = false
-                let preview = TransferPreviewViewController(issues: issues,
-                                                            operation: operation,
-                                                            amountDisplay: .byToken,
-                                                            redirection: nil)
-                navigationController.present(preview, animated: true) {
-                    if navigationController.viewControllers.last == selector {
-                        navigationController.popViewController(animated: false)
+                let payment: Payment = .inscription(
+                    currency: session.client.fiatCurrency,
+                    traceID: traceID,
+                    token: token,
+                    memo: "",
+                    context: context,
+                )
+                let selector = TransferReceiverViewController(client: session.client)
+                selector.onSelect = { [weak selector] (user) in
+                    cell.sendButton.isBusy = true
+                    payment.checkPreconditions(
+                        session: session,
+                        transferTo: .user(user),
+                        reference: nil,
+                        on: navigationController,
+                    ) { reason in
+                        cell.sendButton.isBusy = false
+                        switch reason {
+                        case .userCancelled, .loggedOut:
+                            break
+                        case .description(let message):
+                            showAutoHiddenHud(style: .error, text: message)
+                        }
+                    } onSuccess: { operation, issues in
+                        cell.sendButton.isBusy = false
+                        let preview = TransferPreviewViewController(
+                            issues: issues,
+                            operation: operation,
+                            amountDisplay: .byToken,
+                            redirection: nil,
+                        )
+                        navigationController.present(preview, animated: true) {
+                            if navigationController.viewControllers.last == selector {
+                                navigationController.popViewController(animated: false)
+                            }
+                        }
                     }
                 }
+                navigationController.pushViewController(selector, animated: true)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "InscriptionViewController")
             }
         }
-        navigationController.pushViewController(selector, animated: true)
     }
     
     func inscriptionActionCellRequestToShare(_ cell: InscriptionActionCell) {
-        guard
-            let inscription,
-            let output,
-            let token = TokenDAO.shared.tokenItem(kernelAssetID: output.asset)
-        else {
+        guard let inscription, let output else {
             return
         }
-        let share = ShareInscriptionViewController(inscription: inscription, token: token)
-        present(share, animated: true)
+        Task { [weak self, session] in
+            do {
+                guard let token = try await session.client.tokenItem(kernelAssetID: output.asset) else {
+                    return
+                }
+                let share = ShareInscriptionViewController(inscription: inscription, token: token)
+                self?.present(share, animated: true)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "InscriptionViewController")
+            }
+        }
     }
     
 }
@@ -544,25 +586,24 @@ extension InscriptionViewController: InscriptionActionCellDelegate {
 extension InscriptionViewController: ImageCropViewControllerDelegate {
     
     func imageCropViewController(_ controller: ImageCropViewController, didCropImage croppedImage: UIImage) {
-        guard let navigationController else {
-            return
-        }
         guard let avatarBase64 = croppedImage.imageByScaling(to: .avatar)?.asBase64Avatar() else {
             alert(R.string.localizable.failed_to_compose_avatar())
             return
         }
+        let client = session.client
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        AccountAPI.update(fullName: nil, avatarBase64: avatarBase64, completion: { (result) in
-            switch result {
-            case let .success(account):
-                LoginManager.shared.setAccount(account)
+        Task {
+            do {
+                let account = try await client.http.updateProfile(fullName: nil, avatarBase64: avatarBase64)
+                try Task.checkCancellation()
+                _ = try await client.updateAccount(account)
                 hud.set(style: .notification, text: R.string.localizable.changed())
-            case let .failure(error):
+            } catch {
                 hud.set(style: .error, text: error.localizedDescription)
             }
             hud.scheduleAutoHidden()
-        })
+        }
     }
     
 }
@@ -570,7 +611,7 @@ extension InscriptionViewController: ImageCropViewControllerDelegate {
 extension InscriptionViewController: PaymentUserGroupCellDelegate {
     
     func paymentUserGroupCell(_ cell: PaymentUserGroupCell, didSelectMessengerUser item: UserItem) {
-        let profile = UserProfileViewController(user: item)
+        let profile = UserProfileViewController(session: session, user: item)
         present(profile, animated: true, completion: nil)
     }
     
@@ -623,7 +664,7 @@ extension InscriptionViewController {
         }
         
         deinit {
-            Logger.general.debug(category: "InscriptionPreview", message: "Deinitialized")
+            MixinLogger.debug(category: "InscriptionPreview", message: "Deinitialized")
         }
         
         override func viewDidLoad() {

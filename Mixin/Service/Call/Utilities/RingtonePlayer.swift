@@ -1,62 +1,56 @@
 import Foundation
 import AVFoundation.AVFAudio
 
-class RingtonePlayer {
+@MainActor
+final class RingtonePlayer {
     
     enum Ringtone {
         case incoming
         case outgoing
     }
     
-    private lazy var incomingPlayer: AVAudioPlayer? = {
-        guard let player = try? AVAudioPlayer(contentsOf: R.file.callCaf()!) else {
-            return nil
-        }
-        player.numberOfLoops = -1
-        player.volume = 1
-        incomingPlayerIfLoaded = player
-        return player
-    }()
-    
-    private lazy var outgoingPlayer: AVAudioPlayer? = {
-        guard let player = try? AVAudioPlayer(contentsOf: R.file.ringtone_outgoingCaf()!) else {
-            return nil
-        }
-        player.numberOfLoops = -1
-        player.volume = 1
-        outgoingPlayerIfLoaded = player
-        return player
-    }()
-    
-    private weak var incomingPlayerIfLoaded: AVAudioPlayer?
-    private weak var outgoingPlayerIfLoaded: AVAudioPlayer?
+    private var incomingPlayer: AVAudioPlayer?
+    private var outgoingPlayer: AVAudioPlayer?
     
     func play(ringtone: Ringtone) {
-        assert(Thread.isMainThread)
         stop()
         let audioSession = AudioSession.shared.avAudioSession
         let options: AVAudioSession.CategoryOptions = [
-            .duckOthers, .allowBluetoothHFP, .allowBluetoothA2DP, .allowAirPlay
+            .duckOthers, .allowBluetoothHFP, .allowBluetoothA2DP, .allowAirPlay,
         ]
         let player: AVAudioPlayer?
         switch ringtone {
         case .incoming:
             try? audioSession.setCategory(.playback, mode: .default, options: options)
+            if incomingPlayer == nil, let url = R.file.callCaf() {
+                incomingPlayer = makePlayer(contentsOf: url)
+            }
             player = incomingPlayer
         case .outgoing:
             try? audioSession.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+            if outgoingPlayer == nil, let url = R.file.ringtone_outgoingCaf() {
+                outgoingPlayer = makePlayer(contentsOf: url)
+            }
             player = outgoingPlayer
         }
-        if let player = player {
+        if let player {
             player.currentTime = 0
             player.play()
         }
     }
     
     func stop() {
-        assert(Thread.isMainThread)
-        incomingPlayerIfLoaded?.stop()
-        outgoingPlayerIfLoaded?.stop()
+        incomingPlayer?.stop()
+        outgoingPlayer?.stop()
+    }
+    
+    private func makePlayer(contentsOf url: URL) -> AVAudioPlayer? {
+        guard let player = try? AVAudioPlayer(contentsOf: url) else {
+            return nil
+        }
+        player.numberOfLoops = -1
+        player.volume = 1
+        return player
     }
     
 }

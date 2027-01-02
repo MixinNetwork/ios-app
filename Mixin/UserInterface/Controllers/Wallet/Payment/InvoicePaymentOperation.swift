@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 protocol InvoicePaymentOperationTransaction {
     
@@ -12,6 +12,7 @@ protocol InvoicePaymentOperation {
     
     associatedtype Transaction: InvoicePaymentOperationTransaction
     
+    var session: SignedInSession { get }
     var destination: Payment.TransferDestination { get }
     var transactions: [Transaction] { get }
     var memo: TransferExtra? { get }

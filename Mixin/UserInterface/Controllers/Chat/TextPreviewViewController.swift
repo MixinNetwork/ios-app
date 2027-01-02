@@ -1,5 +1,5 @@
+import MixinClient
 import UIKit
-import MixinServices
 
 protocol TextPreviewViewControllerDelegate: AnyObject {
     func textPreviewViewController(_ controller: TextPreviewViewController, didSelectURL url: URL)
@@ -18,9 +18,13 @@ final class TextPreviewViewController: UIViewController {
     
     weak var delegate: TextPreviewViewControllerDelegate?
     
+    private let client: MixinClient
     private let text: Text
     
-    init(text: Text) {
+    private var lifecycleTask: Task<Void, Never>?
+    
+    init(client: MixinClient, text: Text) {
+        self.client = client
         self.text = text
         let nib = R.nib.textPreviewView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -33,7 +37,7 @@ final class TextPreviewViewController: UIViewController {
     }
     
     deinit {
-        NotificationCenter.default.removeObserver(self)
+        lifecycleTask?.cancel()
     }
     
     override func viewDidLoad() {
@@ -67,12 +71,17 @@ final class TextPreviewViewController: UIViewController {
         )
         tapRecognizer.delegate = self
         textView.delegate = self
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(finishPreview(_:)),
-            name: LoginManager.didLogoutNotification,
-            object: nil,
-        )
+        lifecycleTask = Task { [weak self, client] in
+            for await event in await client.lifecycleEvents() {
+                guard !Task.isCancelled else {
+                    return
+                }
+                if case .invalidated = event {
+                    self?.finishPreview(event)
+                    return
+                }
+            }
+        }
     }
     
     override func viewSafeAreaInsetsDidChange() {

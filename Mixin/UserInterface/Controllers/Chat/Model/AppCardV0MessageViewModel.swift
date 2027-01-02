@@ -1,13 +1,13 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AppCardV0MessageViewModel: CardMessageViewModel, TitledCardContentWidthCalculable {
     
     let content: AppCardData.V0Content?
     
-    init(message: MessageItem, content: AppCardData.V0Content?) {
+    init(message: MessageItem, fonts: MessageFontSet.Snapshot, content: AppCardData.V0Content?) {
         self.content = content
-        super.init(message: message)
+        super.init(message: message, fonts: fonts)
     }
     
     override class var bubbleImageSet: BubbleImageSet.Type {
@@ -30,9 +30,9 @@ final class AppCardV0MessageViewModel: CardMessageViewModel, TitledCardContentWi
             (title, subtitle) = (nil, nil)
         }
         updateContentWidth(title: title,
-                           titleFont: MessageFontSet.cardTitle.scaled,
+                           titleFont: fonts.cardTitle,
                            subtitle: subtitle,
-                           subtitleFont: MessageFontSet.cardSubtitle.scaled)
+                           subtitleFont: fonts.cardSubtitle)
         super.layout(width: width, style: style)
     }
     

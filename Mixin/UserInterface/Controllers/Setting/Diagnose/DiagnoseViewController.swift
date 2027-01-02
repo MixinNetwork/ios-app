@@ -1,14 +1,17 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DiagnoseViewController: SettingsTableViewController {
     
-    private let dataSource = SettingsDataSource(sections: [
+    private lazy var dataSource = SettingsDataSource(sections: [
         SettingsSection(header: R.string.localizable.diagnose_warning_hint(), rows: [
             SettingsRow(title: R.string.localizable.database_access(), accessory: .disclosure),
         ]),
         SettingsSection(rows: [
-            SettingsRow(title: "Enable WebRTC Log", accessory: .switch(isOn: CallService.shared.isWebRTCLogEnabled)),
+            SettingsRow(
+                title: "Enable WebRTC Log",
+                accessory: .switch(isOn: AppDelegate.current.sessionHost.callHost.webRTCLogger.isEnabled),
+            ),
         ]),
         SettingsSection(rows: [
             SettingsRow(title: "Scan Attachments", accessory: .disclosure),
@@ -55,6 +58,17 @@ final class DiagnoseViewController: SettingsTableViewController {
         ]),
     ])
     
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         title = R.string.localizable.diagnose()
@@ -99,7 +113,7 @@ final class DiagnoseViewController: SettingsTableViewController {
         guard case let .switch(isOn, _) = row.accessory else {
             return
         }
-        CallService.shared.isWebRTCLogEnabled = isOn
+        session.calls.setWebRTCLogEnabled(isOn)
     }
     
     @objc private func webViewInspectableDidSwitch(_ notification: Notification) {
@@ -145,16 +159,23 @@ extension DiagnoseViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         switch (indexPath.section, indexPath.row) {
         case (0, 0):
-            navigationController?.pushViewController(DatabaseDiagnosticViewController(), animated: true)
+            navigationController?.pushViewController(DatabaseDiagnosticViewController(session: session), animated: true)
         case (1, 0):
             // Enable WebRTC Log
             break
         case (2, 0):
-            navigationController?.pushViewController(AttachmentDiagnosticViewController(), animated: true)
+            navigationController?.pushViewController(AttachmentDiagnosticViewController(client: session.client), animated: true)
         case (3, 0):
             let hud = Hud()
             hud.show(style: .busy, text: "")
-            ExpiredMessageManager.shared.isQueueAvailable { isAvailable in
+            Task {
+                let isAvailable: Bool
+                do {
+                    _ = try await session.client.expiredMessages.nextExpireAt()
+                    isAvailable = true
+                } catch {
+                    isAvailable = false
+                }
                 hud.set(style: isAvailable ? .notification : .error, text: "")
                 hud.scheduleAutoHidden()
             }
@@ -168,44 +189,48 @@ extension DiagnoseViewController: UITableViewDelegate {
         case (5, 0):
             NotificationManager.shared.registerForRemoteNotificationsIfAuthorized()
         case (6, 0):
-            navigationController?.pushViewController(UTXODiagnosticViewController(), animated: true)
+            navigationController?.pushViewController(UTXODiagnosticViewController(session: session), animated: true)
         case (7, 0):
-            navigationController?.pushViewController(Web3DiagnosticViewController(), animated: true)
+            navigationController?.pushViewController(Web3DiagnosticViewController(session: session), animated: true)
         case (8, 0):
             InscriptionContentSession.sessionConfiguration.urlCache?.removeAllCachedResponses()
             showAutoHiddenHud(style: .notification, text: R.string.localizable.successful())
         case (9, 0):
-            BadgeManager.shared.resetAll()
-            AppGroupUserDefaults.Wallet.hasViewedSafeWalletIntroduction = false
-            AppGroupUserDefaults.Wallet.hasViewedPrivacyWalletIntroduction = false
-            AppGroupUserDefaults.Wallet.hasViewedClassicWalletIntroduction = false
-            AppGroupUserDefaults.Wallet.perpsOpenPositionTakeProfitDismissalDate = .distantPast
-            AppGroupUserDefaults.Wallet.perpsOpenPositionStopLossDismissalDate = .distantPast
+            session.badges.resetAll()
+            session.client.userDefaults.wallet[.hasViewedSafeWalletIntroduction] = false
+            session.client.userDefaults.wallet[.hasViewedPrivacyWalletIntroduction] = false
+            session.client.userDefaults.wallet[.hasViewedClassicWalletIntroduction] = false
+            session.client.userDefaults.wallet[.perpsOpenPositionTakeProfitDismissalDate] = .distantPast
+            session.client.userDefaults.wallet[.perpsOpenPositionStopLossDismissalDate] = .distantPast
             showAutoHiddenHud(style: .notification, text: R.string.localizable.successful())
         case (10, 0):
-            AppGroupUserDefaults.appUpdateTipDismissalDate = nil
-            AppGroupUserDefaults.User.recoveryKitTipDismissalDate = nil
-            AppGroupUserDefaults.notificationTipDismissalDate = nil
-            AppGroupUserDefaults.appRatingRequestDate = nil
-            AppGroupUserDefaults.User.verifyPhoneTipDismissalDate = nil
-            AppGroupUserDefaults.Wallet.closedBannerIDs = []
+            session.client.userDefaults.global[.appUpdateTipDismissalDate] = nil
+            session.client.userDefaults.user[.recoveryKitTipDismissalDate] = nil
+            session.client.userDefaults.global[.notificationTipDismissalDate] = nil
+            session.client.userDefaults.global[.appRatingRequestDate] = nil
+            session.client.userDefaults.user[.verifyPhoneTipDismissalDate] = nil
+            session.client.userDefaults.wallet[.closedBannerIDs] = []
             showAutoHiddenHud(style: .notification, text: R.string.localizable.successful())
         case (11, _):
             // Inspect WebView or Sign Bot
             break
         case (12, 0):
-            PerpsOrderDAO.shared.deleteAll()
-            showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+            let perpsStore = session.perpsStore
+            Task { @MainActor in
+                try? await perpsStore.orders.deleteAll()
+                showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+            }
         case (13, 0):
-            navigationController?.pushViewController(MembershipDiagnoseViewController(), animated: true)
+            navigationController?.pushViewController(MembershipDiagnoseViewController(client: session.client), animated: true)
         case (14, 0):
-            MarketDAO.shared.deleteAll()
-            PerpsMarketDAO.shared.deleteAll()
-            PropertiesDAO.shared.removeValue(forKey: .globalMarket)
-            showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+            session.client.runTaskIgnoringLifecycleInterruption(category: "Diagnose") { [session] in
+                try await session.client.clearMarkets()
+                try? await session.perpsStore.markets.deleteAll()
+                showAutoHiddenHud(style: .notification, text: R.string.localizable.deleted())
+            }
 #if DEBUG
         default:
-            navigationController?.pushViewController(TIPDiagnosticViewController(), animated: true)
+            navigationController?.pushViewController(TIPDiagnosticViewController(session: session), animated: true)
 #else
         default:
             break

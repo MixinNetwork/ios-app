@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TokenCell: UICollectionViewCell {
     
@@ -43,11 +43,11 @@ final class TokenCell: UICollectionViewCell {
         assetIconView.prepareForReuse()
     }
     
-    func load(token: MixinTokenItem, availableForEarning: Bool) {
+    func load(token: MixinTokenItem, availableForEarning: Bool, currency: FiatCurrency) {
         assetIconView.setIcon(token: token)
         maliciousWarningImageView.isHidden = !token.isMalicious
         balanceLabel.text = if token.decimalBalance.isZero {
-            zeroWith2Fractions
+            0.formatted(.number.precision(.fractionLength(2)))
         } else {
             CurrencyFormatter.localizedString(
                 from: token.decimalBalance,
@@ -63,7 +63,7 @@ final class TokenCell: UICollectionViewCell {
             changeLabel.text = token.localizedUSDChange
             changeLabel.marketColor = .byValue(token.decimalUSDChange)
             changeLabel.alpha = 1
-            fiatMoneyPriceLabel.text = token.localizedFiatMoneyPrice
+            fiatMoneyPriceLabel.text = token.localizeFiatMoneyPrice(currency: currency)
             fiatMoneyPriceLabel.alpha = 1
             noFiatMoneyPriceIndicatorLabel.alpha = 0
         } else {
@@ -75,7 +75,7 @@ final class TokenCell: UICollectionViewCell {
         }
         if availableForEarning {
             let balance = NSMutableAttributedString(
-                string: token.estimatedFiatMoneyBalance + " • ",
+                string: token.estimateFiatMoneyBalance(currency: currency) + " • ",
                 attributes: fiatMoneyBalanceAttributes,
             )
             balance.append(
@@ -87,17 +87,17 @@ final class TokenCell: UICollectionViewCell {
             fiatMoneyBalanceLabel.attributedText = balance
         } else {
             fiatMoneyBalanceLabel.attributedText = NSAttributedString(
-                string: token.estimatedFiatMoneyBalance,
+                string: token.estimateFiatMoneyBalance(currency: currency),
                 attributes: fiatMoneyBalanceAttributes,
             )
         }
     }
     
-    func load(web3Token token: Web3TokenItem) {
+    func load(web3Token token: Web3TokenItem, currency: FiatCurrency) {
         assetIconView.setIcon(web3Token: token)
         maliciousWarningImageView.isHidden = !token.isMalicious
         balanceLabel.text = if token.decimalBalance.isZero {
-            zeroWith2Fractions
+            0.formatted(.number.precision(.fractionLength(2)))
         } else {
             CurrencyFormatter.localizedString(
                 from: token.decimalBalance,
@@ -113,7 +113,7 @@ final class TokenCell: UICollectionViewCell {
             changeLabel.text = token.localizedUSDChange
             changeLabel.marketColor = .byValue(token.decimalUSDChange)
             changeLabel.alpha = 1
-            fiatMoneyPriceLabel.text = token.localizedFiatMoneyPrice
+            fiatMoneyPriceLabel.text = token.localizeFiatMoneyPrice(currency: currency)
             fiatMoneyPriceLabel.alpha = 1
             noFiatMoneyPriceIndicatorLabel.alpha = 0
         } else {
@@ -123,7 +123,7 @@ final class TokenCell: UICollectionViewCell {
             fiatMoneyPriceLabel.alpha = 0
             noFiatMoneyPriceIndicatorLabel.alpha = 1
         }
-        fiatMoneyBalanceLabel.text = token.estimatedFiatMoneyBalance
+        fiatMoneyBalanceLabel.text = token.estimateFiatMoneyBalance(currency: currency)
     }
     
 }

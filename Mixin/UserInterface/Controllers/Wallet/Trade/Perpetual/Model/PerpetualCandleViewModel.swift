@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinFoundation
 
 // All prices are in local currency
 struct PerpetualCandleViewModel: Equatable {

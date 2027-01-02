@@ -1,6 +1,6 @@
 import Foundation
 import OrderedCollections
-import MixinServices
+import MixinFoundation
 
 struct WatchingAddresses {
     

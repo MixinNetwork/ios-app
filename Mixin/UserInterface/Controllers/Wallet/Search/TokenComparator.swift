@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 protocol ComparableToken: ValuableToken {
     var chainName: String? { get }

@@ -1,6 +1,5 @@
 import UIKit
-import GRDB
-import MixinServices
+import MixinClient
 import SnapKit
 
 final class SearchCategoryViewController: UIViewController, HomeSearchViewController {
@@ -34,15 +33,17 @@ final class SearchCategoryViewController: UIViewController, HomeSearchViewContro
     private let category: Category
     private let inheritedKeyword: String?
     private let searchBoxView = SearchBoxView()
-    private let queue = OperationQueue()
     
     private weak var tableView: UITableView!
     
     private var lastKeyword: String?
     private var models = [[Any]]()
-    private var snapshot: DatabaseSnapshot?
+    private var searchTask: Task<Void, Never>?
     
-    init(category: Category, keyword: String?) {
+    let session: SignedInSession
+    
+    init(session: SignedInSession, category: Category, keyword: String?) {
+        self.session = session
         self.category = category
         self.inheritedKeyword = keyword
         super.init(nibName: nil, bundle: nil)
@@ -53,7 +54,7 @@ final class SearchCategoryViewController: UIViewController, HomeSearchViewContro
     }
     
     deinit {
-        cancelOperation()
+        searchTask?.cancel()
     }
     
     override func viewDidLoad() {
@@ -83,7 +84,6 @@ final class SearchCategoryViewController: UIViewController, HomeSearchViewContro
         tableView.separatorStyle = .none
         tableView.rowHeight = 70
         
-        queue.maxConcurrentOperationCount = 1
         navigationItem.standardAppearance = .backgroundColored
         navigationItem.scrollEdgeAppearance = .backgroundColored
         navigationItem.compactAppearance = .backgroundColored
@@ -131,7 +131,7 @@ final class SearchCategoryViewController: UIViewController, HomeSearchViewContro
     }
     
     @objc func searchAction(_ sender: Any) {
-        cancelOperation()
+        searchTask?.cancel()
         guard let keyword = trimmedKeyword else {
             models = []
             tableView.reloadData()
@@ -140,62 +140,48 @@ final class SearchCategoryViewController: UIViewController, HomeSearchViewContro
             return
         }
         guard keyword != lastKeyword else {
+            searchBoxView.isBusy = false
             return
         }
         let category = self.category
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op, weak self] in
-            usleep(200 * 1000)
-            guard !op.isCancelled, self != nil else {
-                return
-            }
-            let models: [Any]
-            switch category {
-            case .asset:
-                models = TokenDAO.shared.search(
-                    keyword: keyword,
-                    includesZeroBalanceItems: false,
-                    sorting: true,
-                    limit: nil
-                ).map { token in
-                    AssetSearchResult(asset: token, keyword: keyword)
+        searchBoxView.isBusy = true
+        searchTask = Task { [weak self, client = session.client] in
+            defer {
+                if !Task.isCancelled {
+                    self?.searchBoxView.isBusy = false
                 }
-            case .user:
-                models = UserDAO.shared.getUsers(keyword: keyword, limit: nil)
-                    .map { UserSearchResult(user: $0, keyword: keyword) }
-            case .conversationsByName:
-                models = ConversationDAO.shared.getGroupOrStrangerConversation(withNameLike: keyword, limit: nil)
-                    .map { ConversationSearchResult(conversation: $0, keyword: keyword) }
-            case .conversationsByMessage:
-                self?.snapshot = try? UserDatabase.current.makeSnapshot()
-                if let snapshot = self?.snapshot {
-                    models = ConversationDAO.shared.getConversation(from: snapshot, with: keyword, limit: nil)
-                } else {
-                    models = []
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+                let models: [Any]
+                switch category {
+                case .asset:
+                    models = try await client.tokens.search(keyword: keyword, limit: nil)
+                        .map { AssetSearchResult(asset: $0, keyword: keyword) }
+                case .user:
+                    models = try await client.users.searchContacts(keyword: keyword, limit: nil)
+                        .map { UserSearchResult(user: $0, keyword: keyword) }
+                case .conversationsByName:
+                    models = try await client.conversations.search(keyword: keyword, limit: nil)
+                        .map { ConversationSearchResult(conversation: $0, keyword: keyword) }
+                case .conversationsByMessage:
+                    guard let self else {
+                        return
+                    }
+                    models = try await searchMessageConversations(keyword: keyword, limit: nil)
                 }
-                self?.snapshot = nil
-            }
-            guard !op.isCancelled, self != nil else {
-                return
-            }
-            DispatchQueue.main.sync {
-                guard !op.isCancelled, let weakSelf = self else {
+                guard let self, !Task.isCancelled else {
                     return
                 }
-                weakSelf.models = [models]
-                weakSelf.tableView.reloadData()
-                weakSelf.lastKeyword = keyword
-                weakSelf.searchBoxView.isBusy = false
+                self.models = [models]
+                tableView.reloadData()
+                lastKeyword = keyword
+            } catch {
+                if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.warning(category: "Search", message: "Search category: \(error)")
+                }
             }
         }
-        queue.addOperation(op)
-        searchBoxView.isBusy = true
-    }
-    
-    private func cancelOperation() {
-        snapshot?.interrupt()
-        snapshot = nil
-        queue.cancelAllOperations()
     }
     
 }
@@ -224,8 +210,8 @@ extension SearchCategoryViewController: UITableViewDataSource {
         switch category {
         case .asset:
             let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.asset, for: indexPath)!
-            let asset = (model as! AssetSearchResult).asset
-            cell.render(token: asset)
+            let result = model as! AssetSearchResult
+            cell.render(token: result.asset, attributedSymbol: nil, currency: session.client.fiatCurrency)
             return cell
         case .user, .conversationsByName, .conversationsByMessage:
             let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.peer, for: indexPath)!
@@ -248,8 +234,17 @@ extension SearchCategoryViewController: UITableViewDelegate {
         let model = models[indexPath.section][indexPath.row]
         switch category {
         case .asset:
-            let asset = (model as! AssetSearchResult).asset
-            pushTokenViewController(token: asset, source: "more_search")
+            let assetID = (model as! AssetSearchResult).asset.assetID
+            let session = self.session
+            Task { @MainActor [weak self] in
+                guard let token = try? await session.client.tokenItem(assetID: assetID),
+                      let navigationController = self?.navigationController
+                else {
+                    return
+                }
+                let viewController = MixinTokenViewController(session: session, token: token)
+                navigationController.pushViewController(viewController, animated: true)
+            }
         case .user, .conversationsByName, .conversationsByMessage:
             pushViewController(keyword: trimmedKeyword, result: model as! SearchResult)
         }

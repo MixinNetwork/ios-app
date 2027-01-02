@@ -1,26 +1,43 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class WalletContainerViewController: UIViewController {
     
     private weak var viewController: UIViewController?
     
+    private let session: SignedInSession
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         
-        switch AppGroupUserDefaults.Wallet.lastSelectedWallet {
+        let selection = session.client.userDefaults.wallet[.lastSelectedWalletRawValue]
+        switch Wallet.Identifier(rawValue: selection) {
         case .common(let id):
-            if let wallet = Web3WalletDAO.shared.wallet(id: id) {
-                load(child: CommonWalletViewController(wallet: wallet))
-            } else {
-                fallthrough
+            Task {
+                do {
+                    if let wallet = try await session.web3Store.wallets.wallet(id: id) {
+                        load(child: CommonWalletViewController(session: session, wallet: wallet))
+                    } else {
+                        load(child: PrivacyWalletViewController(session: session))
+                    }
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "WalletContainerViewController")
+                    load(child: PrivacyWalletViewController(session: session))
+                }
             }
-        case .privacy, .safe:
-            load(child: PrivacyWalletViewController())
+        case .privacy, .safe, .none:
+            load(child: PrivacyWalletViewController(session: session))
         }
-        
-        let job = ReloadMarketAlertsJob()
-        ConcurrentJobQueue.shared.addJob(job: job)
+        session.managedTasks.submit(ReloadMarketAlertsTask())
     }
     
     func switchToWalletSummary(animated: Bool) {
@@ -29,7 +46,7 @@ final class WalletContainerViewController: UIViewController {
         }
         wallet.onTitleChange = nil
         self.viewController = nil
-        let summary = WalletSummaryViewController()
+        let summary = WalletSummaryViewController(session: session)
         
         wallet.willMove(toParent: nil)
         addChild(summary)
@@ -61,15 +78,15 @@ final class WalletContainerViewController: UIViewController {
         guard let summary = viewController as? WalletSummaryViewController else {
             return
         }
-        AppGroupUserDefaults.Wallet.lastSelectedWallet = wallet.identifier
+        session.client.userDefaults.wallet[.lastSelectedWalletRawValue] = wallet.identifier.rawValue
         
         self.viewController = nil
         let viewController: WalletViewController
         switch wallet {
         case .privacy, .safe:
-            viewController = PrivacyWalletViewController()
+            viewController = PrivacyWalletViewController(session: session)
         case .common(let wallet):
-            viewController = CommonWalletViewController(wallet: wallet)
+            viewController = CommonWalletViewController(session: session, wallet: wallet)
         }
         summary.willMove(toParent: nil)
         addChild(viewController)

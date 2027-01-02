@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MessagingEngine
+import MixinClient
 
 class PinMessageViewModel: MessageViewModel {
     
@@ -18,16 +19,16 @@ class PinMessageViewModel: MessageViewModel {
     let text: String
     let isPinnedText: Bool
     
-    override init(message: MessageItem) {
+    init(message: MessageItem, fonts: MessageFontSet.Snapshot, userID: String?) {
         isPinnedText = TransferPinAction.isPinnedText(item: message)
-        text = TransferPinAction.pinMessage(item: message)
-        super.init(message: message)
+        text = TransferPinAction.pinMessage(item: message, currentUserID: userID)
+        super.init(message: message, fonts: fonts)
         backgroundImage = R.image.ic_chat_bubble_system()
     }
     
     override func layout(width: CGFloat, style: MessageViewModel.Style) {
         super.layout(width: width, style: style)
-        cellHeight = MessageFontSet.systemMessage.scaled.lineHeight
+        cellHeight = fonts.systemMessage.lineHeight
             + LabelInsets.vertical
             + bottomSeparatorHeight
     }

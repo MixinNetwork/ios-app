@@ -1,36 +1,47 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 protocol AttachmentLoadingViewModel: AnyObject {
     var transcriptId: String? { get set }
-    var isLoading: Bool { get set }
     var progress: Double? { get set }
     var showPlayIconOnMediaStatusDone: Bool { get }
     var operationButtonStyle: NetworkOperationButton.Style { get set }
-    var shouldUpload: Bool { get } // false if should download
-    var automaticallyLoadsAttachment: Bool { get }
     var mediaStatus: String? { get set }
     var sizeRepresentation: String { get }
-    var shouldAutoDownload: Bool { get }
-    func beginAttachmentLoading(isTriggeredByUser: Bool)
-    func cancelAttachmentLoading(isTriggeredByUser: Bool)
-    func shouldBeginAttachmentLoading(isTriggeredByUser: Bool) -> Bool
-    func updateMediaStatus(message: MessageItem, status: MediaStatus)
+    func cancelAttachmentLoading()
 }
 
 extension AttachmentLoadingViewModel where Self: MessageViewModel {
-
-    func updateMediaStatus(message: MessageItem, status: MediaStatus) {
-        guard message.mediaStatus != status.rawValue else {
+    
+    var transferRequest: AttachmentTransferRequest? {
+        guard let client else {
+            return nil
+        }
+        return AttachmentTransferRequest(message: message, transcriptID: transcriptId, userID: client.userID)
+    }
+    
+    func beginAttachmentLoading() {
+        guard let client, let request = transferRequest,
+              request.canStart(userInitiated: true, automaticDownloadAllowed: false) else {
             return
         }
-        if let tid = transcriptId {
-            TranscriptMessageDAO.shared.updateMediaStatus(status, transcriptId: tid, messageId: message.messageId)
-        } else {
-            MessageDAO.shared.updateMediaStatus(messageId: message.messageId, status: status, conversationId: message.conversationId)
+        progress = 0
+        mediaStatus = MediaStatus.pending.rawValue
+        client.runTaskIgnoringLifecycleInterruption(category: "Chat") {
+            try await client.attachmentTransfers.resume(request)
         }
     }
-
+    
+    func cancelAttachmentLoading() {
+        guard let client, let request = transferRequest, request.status == .pending else {
+            return
+        }
+        mediaStatus = MediaStatus.canceled.rawValue
+        client.runTaskIgnoringLifecycleInterruption(category: "Chat") {
+            try await client.attachmentTransfers.cancel(request.id)
+        }
+    }
+    
 }
 
 enum ProgressUnit {
@@ -54,23 +65,14 @@ enum ProgressUnit {
 
 extension AttachmentLoadingViewModel where Self: MessageViewModel {
     
-    var shouldUpload: Bool {
-        let hasMediaUrl = message.mediaUrl != nil
-        let hasLocalIdentifier = message.mediaLocalIdentifier != nil
-        return (message.userId == myUserId)
-            && (hasMediaUrl || hasLocalIdentifier)
-            && (transcriptId == nil)
-    }
-    
     var mediaStatus: String? {
         get {
             return message.mediaStatus
         }
         set {
             message.mediaStatus = newValue
-            if newValue != MediaStatus.PENDING.rawValue {
+            if newValue != MediaStatus.pending.rawValue {
                 progress = nil
-                isLoading = false
             }
             updateOperationButtonStyle()
         }
@@ -88,23 +90,24 @@ extension AttachmentLoadingViewModel where Self: MessageViewModel {
     }
     
     func updateOperationButtonStyle() {
+        let shouldUpload = transferRequest?.isUpload == true
         if let mediaStatus = mediaStatus {
             switch mediaStatus {
-            case MediaStatus.PENDING.rawValue:
-                if isLoading || shouldUpload {
-                    operationButtonStyle = .busy(progress: 0)
+            case MediaStatus.pending.rawValue:
+                if progress != nil || shouldUpload {
+                    operationButtonStyle = .busy(progress: progress ?? 0)
                 } else {
                     fallthrough
                 }
-            case MediaStatus.CANCELED.rawValue:
+            case MediaStatus.canceled.rawValue:
                 if shouldUpload {
                     operationButtonStyle = .upload
                 } else {
                     operationButtonStyle = .download
                 }
-            case MediaStatus.DONE.rawValue, MediaStatus.READ.rawValue:
+            case MediaStatus.done.rawValue, MediaStatus.read.rawValue:
                 operationButtonStyle = .finished(showPlayIcon: showPlayIconOnMediaStatusDone)
-            case MediaStatus.EXPIRED.rawValue:
+            case MediaStatus.expired.rawValue:
                 operationButtonStyle = .expired
             default:
                 break
@@ -112,12 +115,6 @@ extension AttachmentLoadingViewModel where Self: MessageViewModel {
         } else {
             operationButtonStyle = .finished(showPlayIcon: showPlayIconOnMediaStatusDone)
         }
-    }
-    
-    func shouldBeginAttachmentLoading(isTriggeredByUser: Bool) -> Bool {
-        let mediaStatusIsPendingOrCancelled = message.mediaStatus == MediaStatus.PENDING.rawValue || message.mediaStatus == MediaStatus.CANCELED.rawValue
-        return (message.mediaStatus == MediaStatus.PENDING.rawValue && shouldAutoDownload)
-            || (mediaStatusIsPendingOrCancelled && isTriggeredByUser)
     }
     
     private func sizeRepresentation(ofSizeInBytes size: Int64, unit: ProgressUnit) -> String {

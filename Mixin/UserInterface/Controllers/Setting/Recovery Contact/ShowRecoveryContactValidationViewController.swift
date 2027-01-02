@@ -1,13 +1,7 @@
+import MixinClient
 import UIKit
-import MixinServices
 
 class ShowRecoveryContactValidationViewController: PINValidationViewController {
-    
-    convenience init() {
-        self.init(nib: R.nib.pinValidationView)
-        transitioningDelegate = presentationManager
-        modalPresentationStyle = .custom
-    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -15,19 +9,19 @@ class ShowRecoveryContactValidationViewController: PINValidationViewController {
     }
     
     override func validate(pin: String) {
-        EmergencyAPI.show(pin: pin) { [weak self](result) in
-            guard let weakSelf = self else {
-                return
-            }
-            weakSelf.loadingIndicator.stopAnimating()
-            switch result {
-            case .success(let user):
-                weakSelf.dismiss(animated: true, completion: {
-                    let vc = RecoveryContactViewController(user: user)
+        let client = session.client
+        Task {
+            do {
+                let user = try await session.tip.encrypt(pin: pin, body: .readEmergencyContact()) { encryptedPIN, _ in
+                    try await client.http.emergencyContact(encryptedPIN: encryptedPIN)
+                }
+                loadingIndicator.stopAnimating()
+                dismiss(animated: true) { [session] in
+                    let vc = RecoveryContactViewController(session: session, user: user)
                     UIApplication.shared.homeNavigationController?.pushViewController(vc, animated: true)
-                })
-            case .failure(let error):
-                weakSelf.handle(error: error)
+                }
+            } catch {
+                await showFailure(error)
             }
         }
     }

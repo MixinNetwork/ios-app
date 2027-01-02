@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinStorage
+import MixinClient
 
 class SharedMediaPostTableViewController: SharedMediaTableViewController {
     
@@ -11,7 +12,17 @@ class SharedMediaPostTableViewController: SharedMediaTableViewController {
         }
     }
     
-    private let dataSource = SharedMediaDataSource<ItemType, SharedMediaCategorizer<ItemType>>()
+    private let session: SignedInSession
+    private lazy var dataSource = SharedMediaDataSource<ItemType, SharedMediaCategorizer<ItemType>>(client: client)
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(client: session.client)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -28,28 +39,38 @@ class SharedMediaPostTableViewController: SharedMediaTableViewController {
 
 extension SharedMediaPostTableViewController: SharedMediaDataSourceDelegate {
     
-    func sharedMediaDataSource(_ dataSource: AnyObject, itemsForConversationId conversationId: String, location: ItemType?, count: Int) -> [ItemType] {
-        let messages = MessageDAO.shared.getMessages(conversationId: conversationId,
-                                                     categoryIn: [.SIGNAL_POST, .PLAIN_POST, .ENCRYPTED_POST],
-                                                     earlierThan: location?.message,
-                                                     count: count)
-        let items = messages.map { PostMessageViewModel(message: $0) }
-        let layoutWidth = Queue.main.autoSync {
-            tableView.bounds.width
-                - SharedMediaPostCell.backgroundHorizontalMargin * 2
-                - SharedMediaPostCell.labelHorizontalMargin * 2
+    func sharedMediaDataSource(_ dataSource: AnyObject, itemsForConversationId conversationId: String, location: ItemType?, count: Int) async -> [ItemType] {
+        let client = self.dataSource.client
+        let anchorID = location?.messageId
+        let messages = (try? await client.messages.fetchItems(
+            conversationID: conversationId,
+            anchorID: anchorID,
+            older: true,
+            limit: count,
+            categories: ["SIGNAL_POST", "PLAIN_POST", "ENCRYPTED_POST"],
+        ))?.reversed() ?? []
+        let items = messages.map { message in
+            let model = PostMessageViewModel(message: message, fonts: session.messageFonts.current)
+            model.client = client
+            return model
         }
+        let layoutWidth = tableView.bounds.width
+            - SharedMediaPostCell.backgroundHorizontalMargin * 2
+            - SharedMediaPostCell.labelHorizontalMargin * 2
         for item in items {
             item.layout(width: layoutWidth, style: [])
         }
         return items
     }
     
-    func sharedMediaDataSource(_ dataSource: AnyObject, itemForMessageId messageId: String) -> ItemType? {
-        guard let msg = MessageDAO.shared.getFullMessage(messageId: messageId) else {
+    func sharedMediaDataSource(_ dataSource: AnyObject, itemForMessageId messageId: String) async -> ItemType? {
+        let client = self.dataSource.client
+        guard let msg = try? await client.messages.fetchItem(id: messageId) else {
             return nil
         }
-        return PostMessageViewModel(message: msg)
+        let model = PostMessageViewModel(message: msg, fonts: session.messageFonts.current)
+        model.client = client
+        return model
     }
     
     func sharedMediaDataSourceDidReload(_ dataSource: AnyObject) {
@@ -107,9 +128,9 @@ extension SharedMediaPostTableViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        if let container = parent?.parent, let viewModel = dataSource.item(at: indexPath) {
-            let message = Message.createMessage(message: viewModel.message)
-            let post = PostWebViewController(message: message)
+        if let viewModel = dataSource.item(at: indexPath) {
+            let message = Message(item: viewModel.message)
+            let post = PostWebViewController(session: session, message: message)
             navigationController?.pushViewController(post, animated: true)
         }
     }

@@ -1,5 +1,6 @@
-import Foundation
-import MixinServices
+import UIKit
+import MixinFoundation
+import MixinClient
 
 class CacheableAssetFileManager {
     

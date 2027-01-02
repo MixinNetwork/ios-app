@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 class TokenViewController<Token: HideableToken & ValuableToken & MaliciousDistinguishable, Transaction>: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, AssetChangeAccountRecoveryChecking {
     
@@ -23,11 +24,15 @@ class TokenViewController<Token: HideableToken & ValuableToken & MaliciousDistin
     private var transactionSections: [TransactionSection] = []
     private var performSendOnAppear: Bool
     
+    let session: SignedInSession
+    
     init(
+        session: SignedInSession,
         token: Token,
         market: Market? = nil,
         performSendOnAppear: Bool = false
     ) {
+        self.session = session
         self.token = token
         self.market = if let market {
             .some(market)
@@ -350,33 +355,53 @@ class TokenViewController<Token: HideableToken & ValuableToken & MaliciousDistin
             object: nil
         )
         
-        DispatchQueue.global().async { [id=token.assetID, weak self] in
-            if let market = MarketDAO.shared.market(assetID: id) {
-                DispatchQueue.main.sync {
-                    self?.reloadMarket(result: .some(market))
-                }
-            }
-            if let storage = MarketDAO.shared.priceHistory(assetID: id, period: .day),
-               let points = PriceHistory(storage: storage)?.chartViewPoints()
-            {
-                DispatchQueue.main.sync {
+        reloadMarket(nil)
+        Task { [id = token.assetID, session, weak self] in
+            do {
+                let client = session.client
+                let storage: PriceHistoryStorage? = try await client.priceHistory(
+                    assetID: id,
+                    period: PriceHistoryPeriod.day.rawValue,
+                )
+                if let storage, let points = PriceHistory(storage: storage)?.chartViewPoints() {
                     self?.reloadChart(points)
                 }
-            }
-            self?.loadMarketsFromRemote(assetID: id)
-            RouteAPI.priceHistory(id: id, period: .day, queue: .global()) { result in
-                switch result {
-                case .success(let price):
-                    if let storage = price.asStorage() {
-                        MarketDAO.shared.savePriceHistory(storage)
+                let history = try await session.route.markets.priceHistory(id: id, period: .day)
+                if let updated = history.asStorage() {
+                    try await client.write { db in
+                        try updated.save(db)
                     }
-                    let prices = price.chartViewPoints()
-                    DispatchQueue.main.async {
-                        self?.reloadChart(prices)
-                    }
-                case .failure(let error):
-                    Logger.general.debug(category: "TokenView", message: "\(error)")
                 }
+                self?.reloadChart(history.chartViewPoints())
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TokenViewController")
+            }
+        }
+        Task { [session, id = token.assetID, weak self] in
+            do {
+                while self != nil && !Task.isCancelled {
+                    do {
+                        let market = try await session.route.markets.market(id: id)
+                        let record = try UserStore.MarketRecord(
+                            record: market,
+                            coinID: market.coinID,
+                            assetIDs: market.assetIDs ?? [],
+                        )
+                        try await session.client.saveMarkets([record], list: .other, createdAt: Date().rfc3339String())
+                        self?.reloadMarket(result: .some(market))
+                        return
+                    } catch BotAPIError.response(.notFound) {
+                        self?.reloadMarket(result: .invalid)
+                        return
+                    } catch {
+                        guard !MixinClientError.isLifecycleInterruption(error) else {
+                            return
+                        }
+                        try await Task.sleep(for: .seconds(3))
+                    }
+                }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TokenViewController")
             }
         }
     }
@@ -508,9 +533,9 @@ class TokenViewController<Token: HideableToken & ValuableToken & MaliciousDistin
                     for: indexPath,
                 )!
                 if let market = market.value {
-                    cell.priceLabel.text = market.localizedPrice
+                    cell.priceLabel.text = market.localizedPrice(currency: session.client.fiatCurrency)
                 } else {
-                    cell.priceLabel.text = token.localizedFiatMoneyPrice
+                    cell.priceLabel.text = token.localizeFiatMoneyPrice(currency: session.client.fiatCurrency)
                 }
                 if let points = chartPoints, points.count >= 2 {
                     let firstValue = points[0].value
@@ -700,13 +725,15 @@ class TokenViewController<Token: HideableToken & ValuableToken & MaliciousDistin
         present(sheet, animated: true, completion: nil)
     }
     
-    @objc private func reloadMarket(_ notification: Notification) {
-        DispatchQueue.global().async { [id=token.assetID, weak self] in
-            guard let market = MarketDAO.shared.market(assetID: id) else {
-                return
-            }
-            DispatchQueue.main.async {
-                self?.reloadMarket(result: .some(market))
+    @objc private func reloadMarket(_ notification: Notification?) {
+        Task { [id = token.assetID, session, weak self] in
+            do {
+                let market: FavorableMarket? = try await session.client.readChat { try $0.market(assetID: id) }
+                if let market {
+                    self?.reloadMarket(result: .some(market))
+                }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TokenViewController")
             }
         }
     }
@@ -809,25 +836,5 @@ extension TokenViewController {
         }
     }
     
-    private func loadMarketsFromRemote(assetID: String) {
-        RouteAPI.markets(id: assetID, queue: .global()) { [weak self] result in
-            switch result {
-            case .success(let market):
-                if let market = MarketDAO.shared.save(market: market) {
-                    DispatchQueue.main.async {
-                        self?.reloadMarket(result: .some(market))
-                    }
-                }
-            case .failure(.response(.notFound)):
-                DispatchQueue.main.async {
-                    self?.reloadMarket(result: .invalid)
-                }
-            case .failure:
-                DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [weak self] in
-                    self?.loadMarketsFromRemote(assetID: assetID)
-                }
-            }
-        }
-    }
-    
+
 }

@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 extension Web3Wallet {
     
@@ -41,14 +41,18 @@ extension Web3Wallet {
         
     }
     
-    func hasSecret() -> Bool {
+    func hasSecret(client: MixinClient) async throws -> Bool {
         switch category.knownCase {
         case .classic:
             true
         case .importedMnemonic:
-            AppGroupKeychain.importedMnemonics(walletID: walletID) != nil
+            try await client.secrets { [walletID] store in
+                try store.importedMnemonics(walletID: walletID) != nil
+            }
         case .importedPrivateKey:
-            AppGroupKeychain.importedPrivateKey(walletID: walletID) != nil
+            try await client.secrets { [walletID] store in
+                try store.importedPrivateKey(walletID: walletID) != nil
+            }
         case .watchAddress, .none:
             false
         }

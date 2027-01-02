@@ -1,21 +1,22 @@
 import Foundation
-import CallKit
+import os
 import WebRTC
-import MixinServices
+import MixinClient
 
-class GroupCall: Call {
+@MainActor
+final class GroupCall: Call {
     
     enum Subscription: Equatable {
         
         case myself
         case user(String)
         
-        var userId: String {
+        func userID(currentUserID: String) -> String {
             switch self {
             case .myself:
-                return myUserId
-            case .user(let id):
-                return id
+                currentUserID
+            case let .user(id):
+                id
             }
         }
         
@@ -24,127 +25,162 @@ class GroupCall: Call {
     static let maxNumberOfMembers = 256
     static let maxNumberOfKrakenRetries: UInt = 30
     
+    private static let nonRetryableErrors: [APIResponseError] = [
+        .peerNotFound, .peerClosed, .trackNotFound, .roomFull, .invalidTransition,
+    ]
+    
     let conversation: ConversationItem
     let conversationName: String
     let membersDataSource: GroupCallMembersDataSource
     
-    private let retryInterval: DispatchTimeInterval = .seconds(3)
+    private let retryInterval: Duration = .seconds(3)
+    private let krakenRetryDelay: Duration = .seconds(2)
+    private let krakenRPCTimeout: Duration = .seconds(10)
+    private let terminalSignalBudget: Duration = .seconds(5)
+    private let terminalSignalRetryDelay: Duration = .milliseconds(500)
     private let speakingStatusPollingInterval: TimeInterval = 0.6
-    private let messenger = KrakenMessageRetriever()
+    private let membersManager: GroupCallMembersManager
+    private let cachedDecryptorKeys = OSAllocatedUnfairLock<[String: Data]>(initialState: [:])
     
     private var frameKey: Data?
-    private var trackId: String?
+    private var frameKeyInitTask: Task<Void, Never>?
+    private var trackID: String?
     private var pendingInvitees: [UserItem] // Invite and clear after first connection
-    private var pendingCandidates: [String] = []
-    private var inviteeTimers: Set<Timer> = []
-    private var endCallCompletions: [() -> Void] = []
+    private var pendingCandidates: [String] = [] // Plain JSON strings; KrakenRequest base64-encodes on wire
+    private var connectionGeneration: UInt = 0
+    private var connectTask: Task<Void, any Error>?
+    private var signalingTailTask: Task<Void, Never>?
+    private var rebuildTask: Task<Void, Never>?
+    private var connectionTasks: [UUID: Task<Void, Never>] = [:]
+    private var callTasks: [UUID: Task<Void, Never>] = [:]
     
     private var inviters: [UserItem] {
         didSet {
-            assert(queue.isCurrent)
-            guard self.internalState == .incoming, !inviters.isEmpty else {
+            guard state == .incoming, !inviters.isEmpty else {
                 return
             }
-            let name = Self.localizedInvitationName(inviters: inviters)
-            DispatchQueue.main.sync {
-                self.localizedName = name
-            }
+            localizedName = Self.localizedInvitationName(inviters: inviters)
         }
     }
     
     private weak var speakingTimer: Timer?
     
-    override var cxHandle: CXHandle {
-        CXHandle(type: .generic, value: conversationId)
-    }
-    
-    init(conversation: ConversationItem, isOutgoing: Bool, inviters: [UserItem], invitees: [UserItem]) {
+    init(
+        uuid: UUID,
+        client: MixinClient,
+        membersManager: GroupCallMembersManager,
+        conversation: ConversationItem,
+        currentUser: UserItem?,
+        isOutgoing: Bool,
+        inviters: [UserItem],
+        invitees: [UserItem],
+    ) {
         let conversationName = conversation.getConversationName()
-        let localizedName: String = isOutgoing ? conversationName : Self.localizedInvitationName(inviters: inviters)
+        let localizedName: String = if isOutgoing {
+            conversationName
+        } else if inviters.isEmpty {
+            conversationName
+        } else {
+            Self.localizedInvitationName(inviters: inviters)
+        }
         
+        self.membersManager = membersManager
         self.conversation = conversation
         self.conversationName = conversationName
-        self.membersDataSource = GroupCallMembersDataSource(conversationId: conversation.conversationId,
-                                                            inviters: inviters,
-                                                            invitees: invitees)
+        self.membersDataSource = GroupCallMembersDataSource(
+            client: client,
+            membersManager: membersManager,
+            conversationID: conversation.conversationId,
+            currentUser: currentUser,
+            inviters: inviters,
+            invitees: invitees,
+        )
         self.inviters = inviters
         self.pendingInvitees = invitees
-        super.init(uuid: UUID(),
-                   conversationId: conversation.conversationId,
-                   isOutgoing: isOutgoing,
-                   state: isOutgoing ? .outgoing : .incoming,
-                   localizedName: localizedName)
+        super.init(
+            uuid: uuid,
+            conversationID: conversation.conversationId,
+            client: client,
+            isOutgoing: isOutgoing,
+            state: isOutgoing ? .outgoing : .incoming,
+            localizedName: localizedName,
+        )
         
-        self.messenger.delegate = self
-        self.rtcClient.delegate = self
-        Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Initialized with cid: \(conversation.conversationId)")
-        self.initializeFrameKey()
+        rtcClient.setDelegate(self)
+        log(.info, "Initialized with cid: \(conversation.conversationId)")
+        initializeFrameKey()
     }
     
-    override func end(reason: EndedReason, by side: EndedSide, completion: (() -> Void)? = nil) {
-        queue.async {
-            guard self.internalState != .disconnecting else {
-                if let completion = completion {
-                    self.endCallCompletions.append(completion)
-                }
-                return
-            }
-            self.internalState = .disconnecting
-            Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] End with reason: \(reason), side: \(side)")
-            DispatchQueue.main.sync {
-                self.invalidateUnansweredTimer()
-                for timer in self.inviteeTimers {
-                    timer.invalidate()
-                }
-                self.rtcClient.close(permanently: true)
-            }
-            if side == .local {
-                switch reason {
-                case .declined:
-                    for userId in self.inviters.map(\.userId) {
-                        let decline = KrakenRequest(callUUID: self.uuid,
-                                                    conversationId: self.conversationId,
-                                                    trackId: self.trackId,
-                                                    action: .decline(recipientId: userId),
-                                                    retryOnFailure: true)
-                        self.messenger.request(decline)
-                    }
-                case .cancelled:
-                    let message = Message.createKrakenMessage(conversationId: self.conversationId,
-                                                              userId: myUserId,
-                                                              category: .KRAKEN_CANCEL,
-                                                              createdAt: Date().toUTCString())
-                    MessageDAO.shared.insertMessage(message: message, messageSource: MessageDAO.LocalMessageSource.groupCall)
-                    let cancel = KrakenRequest(callUUID: self.uuid,
-                                               conversationId: self.conversationId,
-                                               trackId: self.trackId,
-                                               action: .cancel,
-                                               retryOnFailure: true)
-                    self.messenger.request(cancel)
-                default:
-                    let end = KrakenRequest(callUUID: self.uuid,
-                                            conversationId: self.conversationId,
-                                            trackId: self.trackId,
-                                            action: .end,
-                                            retryOnFailure: true)
-                    self.messenger.request(end)
-                }
-            }
-            let userInfo: [String: Any] = [
-                Self.UserInfoKey.endedReason: reason,
-                Self.UserInfoKey.endedSide: side
-            ]
-            DispatchQueue.main.sync {
-                NotificationCenter.default.post(name: Self.didEndNotification,
-                                                object: self,
-                                                userInfo: userInfo)
-            }
-            
-            for completion in self.endCallCompletions {
-                completion()
-            }
-            completion?()
+    override func connect() async throws {
+        try await connect(isRestarting: false)
+    }
+    
+    override func willEnd() {
+        endSpeakingStatusPolling()
+        frameKeyInitTask?.cancel()
+        frameKeyInitTask = nil
+        rebuildTask?.cancel()
+        rebuildTask = nil
+        cancelConnectionTasks()
+        for task in callTasks.values {
+            task.cancel()
         }
+        callTasks.removeAll()
+    }
+    
+    override func performEnd(
+        reason: EndedReason,
+        by side: EndedSide,
+        sendSignal: Bool,
+        recordHistory: Bool,
+    ) async {
+        let currentTrackID = trackID
+        let currentInviterIDs = inviters.map(\.userId)
+        if side == .local && sendSignal {
+            let deadline = ContinuousClock.now.advanced(by: terminalSignalBudget)
+            switch reason {
+            case .declined:
+                await withTaskGroup(of: Void.self) { group in
+                    for userID in currentInviterIDs {
+                        let decline = KrakenRequest(
+                            callUUID: uuid,
+                            conversationID: conversationId,
+                            trackID: currentTrackID,
+                            action: .decline(recipientID: userID),
+                        )
+                        group.addTask {
+                            await self.sendTerminalKrakenRequest(decline, deadline: deadline)
+                        }
+                    }
+                }
+            case .cancelled:
+                if recordHistory {
+                    let draft = LocalCallHistoryDraft.groupCall(
+                        conversationID: conversationId,
+                        userID: client.userID,
+                        category: .krakenCancel,
+                        createdAt: Date().rfc3339String(),
+                    )
+                    _ = try? await client.recordCallHistoryMessage(draft)
+                }
+                let cancel = KrakenRequest(
+                    callUUID: uuid,
+                    conversationID: conversationId,
+                    trackID: currentTrackID,
+                    action: .cancel,
+                )
+                await sendTerminalKrakenRequest(cancel, deadline: deadline)
+            default:
+                let end = KrakenRequest(
+                    callUUID: uuid,
+                    conversationID: conversationId,
+                    trackID: currentTrackID,
+                    action: .end,
+                )
+                await sendTerminalKrakenRequest(end, deadline: deadline)
+            }
+        }
+        log(.info, "End completed")
     }
     
     override func scheduleUnansweredTimer() {
@@ -152,40 +188,54 @@ class GroupCall: Call {
         assert(!isOutgoing, "Do not schedule unanswered timer for outgoing group calls. Invitees should have their own timers")
     }
     
-    func appendInviter(with userId: String) {
-        queue.async {
-            guard self.internalState != .disconnecting else {
+    func appendInviter(with userID: String) {
+        guard state != .disconnecting else {
+            return
+        }
+        guard !inviters.contains(where: { $0.userId == userID }) else {
+            return
+        }
+        trackCallTask { [weak self] in
+            guard let self else {
                 return
             }
-            guard !self.inviters.contains(where: { $0.userId == userId }) else {
+            guard let inviter = try? await self.client.users.fetchItem(id: userID) else {
                 return
             }
-            guard let inviter = UserDAO.shared.getUser(userId: userId) else {
+            guard !Task.isCancelled, self.state != .disconnecting else {
+                return
+            }
+            guard !self.inviters.contains(where: { $0.userId == userID }) else {
                 return
             }
             self.inviters.append(inviter)
         }
     }
     
-    func reportCancel(fromUserWith userId: String, createdAt: String) {
-        queue.async {
-            guard self.internalState != .disconnecting else {
-                return
+    func reportCancel(fromUserWith userID: String, createdAt: String) {
+        guard state != .disconnecting else {
+            return
+        }
+        if let index = inviters.firstIndex(where: { $0.userId == userID }) {
+            inviters.remove(at: index)
+            if state == .incoming && inviters.isEmpty {
+                end(
+                    reason: .cancelled,
+                    by: .remote,
+                    sendSignal: false,
+                    recordHistory: true,
+                )
             }
-            if let index = self.inviters.firstIndex(where: { $0.userId == userId }) {
-                self.inviters.remove(at: index)
-                if self.internalState == .incoming && self.inviters.isEmpty {
-                    self.end(reason: .cancelled, by: .remote)
-                }
-            } else {
-                DispatchQueue.main.sync {
-                    self.membersDataSource.reportStopInviting(with: userId)
-                }
-                let message = Message.createKrakenMessage(conversationId: self.conversationId,
-                                                          userId: userId,
-                                                          category: .KRAKEN_CANCEL,
-                                                          createdAt: createdAt)
-                MessageDAO.shared.insertMessage(message: message, messageSource: MessageDAO.LocalMessageSource.groupCall)
+        } else {
+            membersDataSource.reportStopInviting(with: userID)
+            let draft = LocalCallHistoryDraft.groupCall(
+                conversationID: conversationId,
+                userID: userID,
+                category: .krakenCancel,
+                createdAt: createdAt,
+            )
+            Task { [client] in
+                _ = try? await client.recordCallHistoryMessage(draft)
             }
         }
     }
@@ -194,84 +244,140 @@ class GroupCall: Call {
         guard !members.isEmpty else {
             return
         }
-        queue.autoAsync {
-            guard let trackId = self.trackId else {
-                assertionFailure()
+        trackCallTask { [weak self] in
+            guard let self else {
                 return
             }
-            let inCallMemberIds = CallService.shared.membersManager.requestMemberIds(forConversationWith: self.conversationId)
+            let inCallMemberIDs = await self.membersManager.requestMemberIDs(forConversationWith: self.conversationId)
+            guard !Task.isCancelled, self.state != .disconnecting else {
+                return
+            }
+            guard let trackID = self.trackID else {
+                self.log(.warning, "Skipping invite without active trackID")
+                return
+            }
             let filteredMembers = members.filter { item in
-                !inCallMemberIds.contains(item.userId)
+                !inCallMemberIDs.contains(item.userId)
             }
             guard !filteredMembers.isEmpty else {
                 return
             }
-            let userIds = filteredMembers.map(\.userId)
-            Logger.call.info(category: "GroupCall", message: "Inviting: \(filteredMembers.map(\.fullName))")
-            DispatchQueue.main.sync {
-                self.membersDataSource.reportInviting(with: filteredMembers)
-                let timer = Timer.scheduledTimer(timeInterval: Call.timeoutInterval,
-                                                 target: self,
-                                                 selector: #selector(self.invitingTimedOut(_:)),
-                                                 userInfo: userIds,
-                                                 repeats: false)
-                self.inviteeTimers.insert(timer)
+            let userIDs = filteredMembers.map(\.userId)
+            self.log(.info, "Inviting: \(filteredMembers.map(\.fullName))")
+            self.membersDataSource.reportInviting(with: filteredMembers)
+            self.trackCallTask { [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(Call.timeoutInterval))
+                } catch {
+                    return
+                }
+                guard let self, self.state != .disconnecting else {
+                    return
+                }
+                for userID in userIDs {
+                    self.membersDataSource.reportStopInviting(with: userID)
+                }
             }
-            let invitation = KrakenRequest(callUUID: self.uuid,
-                                           conversationId: self.conversationId,
-                                           trackId: trackId,
-                                           action: .invite(recipients: userIds),
-                                           retryOnFailure: true)
-            self.messenger.request(invitation)
+            let invitation = KrakenRequest(
+                callUUID: self.uuid,
+                conversationID: self.conversationId,
+                trackID: trackID,
+                action: .invite(recipientIDs: userIDs),
+            )
+            _ = await self.sendKrakenRequestWithRetry(invitation)
         }
     }
     
-    func reportDecline(fromUserWith userId: String, createdAt: String) {
-        queue.async {
-            guard self.internalState != .disconnecting else {
-                return
-            }
-            DispatchQueue.main.sync {
-                self.membersDataSource.reportStopInviting(with: userId)
-            }
-            let message = Message.createKrakenMessage(conversationId: self.conversationId,
-                                                      userId: userId,
-                                                      category: .KRAKEN_DECLINE,
-                                                      createdAt: createdAt)
-            MessageDAO.shared.insertMessage(message: message, messageSource: MessageDAO.LocalMessageSource.groupCall)
+    func reportDecline(fromUserWith userID: String, createdAt: String) {
+        guard state != .disconnecting else {
+            return
+        }
+        membersDataSource.reportStopInviting(with: userID)
+        let draft = LocalCallHistoryDraft.groupCall(
+            conversationID: conversationId,
+            userID: userID,
+            category: .krakenDecline,
+            createdAt: createdAt,
+        )
+        Task { [client] in
+            _ = try? await client.recordCallHistoryMessage(draft)
         }
     }
     
-    func reportEnd(fromUserWith userId: String) {
-        queue.async {
-            guard self.internalState != .disconnecting else {
+    func reportEnd(fromUserWith userID: String) {
+        guard state != .disconnecting else {
+            return
+        }
+        membersDataSource.removeMember(with: userID, onlyIfNotConnected: false)
+    }
+    
+    func handleSenderKeyChanged(userID: String, sessionID: String) {
+        guard state != .disconnecting else {
+            return
+        }
+        trackCallTask { [weak self] in
+            guard let self else {
                 return
             }
-            DispatchQueue.main.sync {
-                self.membersDataSource.removeMember(with: userId, onlyIfNotConnected: false)
+            self.log(.info, "Updating sender key for uid: \(userID.isEmpty ? "(null)" : userID), sid: \(sessionID.isEmpty ? "(null)" : sessionID)")
+            if !userID.isEmpty, userID != self.client.userID {
+                if !sessionID.isEmpty {
+                    let decryptorKey = await self.loadFrameKey(userID: userID, sessionID: sessionID)
+                    self.updateDecryptorKeyCache(decryptorKey, userID: userID, sessionID: sessionID)
+                    guard !Task.isCancelled, self.state != .disconnecting else {
+                        return
+                    }
+                    if let isTrackEnabled = self.rtcClient.setFrameDecryptorKey(
+                        decryptorKey,
+                        forReceiverWith: userID,
+                        sessionID: sessionID,
+                    ) {
+                        self.membersDataSource.setMember(with: userID, isTrackDisabled: !isTrackEnabled)
+                    }
+                } else {
+                    try? await self.client.ensureSenderKeysDistributed(
+                        conversationID: self.conversationId,
+                        deadline: nil,
+                    )
+                }
+            } else {
+                try? await self.client.ensureSenderKeysDistributed(
+                    conversationID: self.conversationId,
+                    deadline: nil,
+                )
+                guard !Task.isCancelled, self.state != .disconnecting else {
+                    return
+                }
+                self.frameKey = await self.loadFrameKey(userID: self.client.userID, sessionID: nil)
+                if let key = self.frameKey {
+                    self.rtcClient.setFrameEncryptorKey(key)
+                } else {
+                    self.log(.error, "SignalProtocol reports no sender key")
+                }
             }
         }
     }
     
 }
 
+// MARK: - Speaking Status Polling
 extension GroupCall {
     
     func beginSpeakingStatusPolling() {
-        assert(Thread.isMainThread)
         guard speakingTimer == nil else {
             return
         }
-        let timer = Timer.scheduledTimer(withTimeInterval: speakingStatusPollingInterval, repeats: true, block: { [weak self] _ in
-            self?.rtcClient.audioLevels(completion: { levels in
-                self?.membersDataSource.updateMembers(with: levels)
-            })
-        })
+        let timer = Timer.scheduledTimer(withTimeInterval: speakingStatusPollingInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.rtcClient.audioLevels { [weak self] levels in
+                    self?.membersDataSource.updateMembers(with: levels)
+                }
+            }
+        }
         speakingTimer = timer
     }
     
     func endSpeakingStatusPolling() {
-        assert(Thread.isMainThread)
         speakingTimer?.invalidate()
         speakingTimer = nil
         membersDataSource.updateMembers(with: [:])
@@ -279,367 +385,399 @@ extension GroupCall {
     
 }
 
+// MARK: - Connection & Kraken Signaling
 extension GroupCall {
     
-    @objc private func senderKeyDidChange(_ notification: Notification) {
-        guard
-            let userInfo = notification.userInfo,
-            let conversationId = userInfo[ReceiveMessageService.UserInfoKey.conversationId] as? String,
-            self.conversationId == conversationId
-        else {
-            return
+    func connect(isRestarting: Bool) async throws {
+        guard state != .disconnecting else {
+            throw CallError.invalidState(description: "Connecting a disconnecting group call")
         }
-        let userId = userInfo[ReceiveMessageService.UserInfoKey.userId] as? String
-        let sessionId = userInfo[ReceiveMessageService.UserInfoKey.sessionId] as? String
-        queue.async {
-            Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Updating sender key for uid: \(userId ?? "(null)"), sid: \(sessionId ?? "(null)")")
-            if let userId = userId, !userId.isEmpty {
-                if let sessionId = sessionId, !sessionId.isEmpty {
-                    let frameKey = SignalProtocol.shared.getSenderKeyPublic(groupId: conversationId, userId: userId, sessionId: sessionId)?.dropFirst()
-                    self.rtcClient.setFrameDecryptorKey(frameKey, forReceiverWith: userId, sessionId: sessionId) { (isTrackEnabled) in
-                        self.membersDataSource.setMember(with: userId, isTrackDisabled: !isTrackEnabled)
+        state = isRestarting ? .restarting : .connecting
+        invalidateUnansweredTimer()
+        localizedName = conversationName
+        membersDataSource.setMember(with: client.userID, isConnected: false)
+        
+        connectTask?.cancel()
+        let task = Task<Void, any Error> { @MainActor [weak self] in
+            guard let self else {
+                throw CallError.invalidState(description: "Call deallocated")
+            }
+            if let initTask = self.frameKeyInitTask {
+                await initTask.value
+            }
+            guard !Task.isCancelled, self.state != .disconnecting else {
+                throw CallError.invalidState(description: "Cancelled before offer")
+            }
+            let sdp: String
+            do {
+                sdp = try await self.rtcClient.offer(key: self.frameKey, restartIce: isRestarting)
+            } catch {
+                self.log(.error, "Failed to make offer: \(error)")
+                throw error
+            }
+            guard !Task.isCancelled, self.state != .disconnecting else {
+                throw CallError.invalidState(description: "Cancelled after offer")
+            }
+            let publish = KrakenRequest(
+                callUUID: self.uuid,
+                conversationID: self.conversationId,
+                trackID: self.trackID,
+                action: isRestarting ? .restart(sdp: sdp) : .publish(sdp: sdp),
+            )
+            switch await self.requestKrakenSDP(publish) {
+            case let .failure(error):
+                switch error {
+                case .peerNotFound, .trackNotFound:
+                    self.log(.warning, "Failed to publish: \(error)")
+                    if self.rebuildTask != nil {
+                        throw error
                     }
-                } else {
-                    try? ReceiveMessageService.shared.checkSessionSenderKey(conversationId: conversationId)
+                    self.rebuild()
+                case .peerClosed:
+                    if self.rebuildTask != nil {
+                        throw error
+                    }
+                    self.rebuild()
+                default:
+                    self.log(.error, "Failed to publish: \(error)")
+                    throw error
                 }
-            } else {
-                try? ReceiveMessageService.shared.checkSessionSenderKey(conversationId: conversationId)
-                self.frameKey = SignalProtocol.shared.getSenderKeyPublic(groupId: conversationId, userId: myUserId)?.dropFirst()
-                if let key = self.frameKey {
-                    self.rtcClient.setFrameEncryptorKey(key)
-                } else {
-                    Logger.call.error(category: "GroupCall", message: "[\(self.uuidString)] SignalProtocol reports no sender key")
+            case let .success((trackID, remoteSDP)):
+                guard !Task.isCancelled, self.state != .disconnecting else {
+                    throw CallError.invalidState(description: "Disconnected after publish")
                 }
-            }
-        }
-    }
-    
-    @objc private func invitingTimedOut(_ timer: Timer) {
-        guard let userIds = timer.userInfo as? [String] else {
-            return
-        }
-        userIds.forEach(membersDataSource.reportStopInviting(with:))
-        inviteeTimers.remove(timer)
-    }
-    
-}
-
-extension GroupCall {
-    
-    func connect(isRestarting: Bool, completion: @escaping Call.Completion) {
-        Queue.main.autoSync {
-            // The call starts to connect from now, but the `state` property is updated in self.queue right
-            // after internalState is updated. Therefore, if any UI components access `state` synchornouly
-            // after connect, it will find an `incoming` as state.
-            // For correct UI display, change `state` here first
-            if self.state != .disconnecting {
-                self.state = isRestarting ? .restarting : .connecting
-            }
-            invalidateUnansweredTimer()
-            self.localizedName = self.conversationName
-        }
-        queue.autoAsync {
-            guard self.internalState != .disconnecting else {
-                return
-            }
-            self.internalState = isRestarting ? .restarting : .connecting
-            DispatchQueue.main.async {
-                self.membersDataSource.setMember(with: myUserId, isConnected: false)
-            }
-            self.rtcClient.offer(key: self.frameKey, restartIce: isRestarting) { result in
-                switch result {
-                case .failure(let error):
-                    Logger.call.error(category: "GroupCall", message: "[\(self.uuidString)] Failed to make offer: \(error)")
-                    completion(error)
-                case .success(let sdp):
-                    Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Will fetch track ID")
-                    let trackId = self.queue.sync { self.trackId }
-                    Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Track ID ready")
-                    let publish = KrakenRequest(callUUID: self.uuid,
-                                                conversationId: self.conversationId,
-                                                trackId: trackId,
-                                                action: isRestarting ? .restart(sdp: sdp) : .publish(sdp: sdp),
-                                                retryOnFailure: true)
-                    switch self.request(publish) {
-                    case let .failure(error):
-                        switch error {
-                        case .peerNotFound, .trackNotFound:
-                            // These two errors are not likely to show up here. However, rebuild it is always safe
-                            Logger.call.warn(category: "GroupCall", message: "[\(self.uuidString)] Failed to publish: \(error)")
-                            fallthrough
-                        case .peerClosed:
-                            self.rebuild()
-                            completion(nil)
-                        default:
-                            Logger.call.error(category: "GroupCall", message: "[\(self.uuidString)] Failed to publish: \(error)")
-                            completion(error)
-                        }
-                    case let .success((trackId, sdp)):
-                        self.queue.async {
-                            Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Got track id from publish response")
-                            self.trackId = trackId
-                            self.rtcClient.setRemoteSDP(sdp) { error in
-                                if let error = error {
-                                    Logger.call.error(category: "GroupCall", message: "[\(self.uuidString)] Failed to set remote SDP: \(error)")
-                                    completion(error)
-                                } else {
-                                    completion(nil)
-                                    Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] SDP from publish response is set")
-                                    self.subscribe(to: .myself)
-                                }
-                            }
-                            for candidate in self.pendingCandidates {
-                                let trickle = KrakenRequest(callUUID: self.uuid,
-                                                            conversationId: self.conversationId,
-                                                            trackId: trackId,
-                                                            action: .trickle(candidate: candidate),
-                                                            retryOnFailure: true)
-                                self.messenger.request(trickle)
-                                Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Request \(trickle.debugDescription)")
-                            }
-                            self.pendingCandidates = []
-                            self.invite(members: self.pendingInvitees)
-                            self.pendingInvitees = []
-                        }
+                self.log(.info, "Got track id from publish response")
+                self.trackID = trackID
+                let sdpError: (any Error)?
+                do {
+                    try await self.rtcClient.setRemoteSDP(remoteSDP)
+                    self.log(.info, "SDP from publish response is set")
+                    self.subscribe(to: .myself)
+                    sdpError = nil
+                } catch {
+                    self.log(.error, "Failed to set remote SDP: \(error)")
+                    sdpError = error
+                }
+                let candidates = self.pendingCandidates
+                self.pendingCandidates = []
+                for candidate in candidates {
+                    let trickle = KrakenRequest(
+                        callUUID: self.uuid,
+                        conversationID: self.conversationId,
+                        trackID: trackID,
+                        action: .trickle(candidate: candidate),
+                    )
+                    self.log(.info, "Request \(trickle.action.debugDescription)")
+                    self.trackConnectionTask { [weak self] in
+                        _ = await self?.sendKrakenRequestWithRetry(trickle)
                     }
                 }
+                let invitees = self.pendingInvitees
+                self.pendingInvitees = []
+                self.invite(members: invitees)
+                if let sdpError {
+                    throw sdpError
+                }
             }
         }
+        connectTask = task
+        defer {
+            if connectTask == task {
+                connectTask = nil
+            }
+        }
+        try await task.value
     }
     
     func subscribe(to subscription: Subscription) {
-        queue.async {
-            if case let .user(userId) = subscription, let item = UserDAO.shared.getUser(userId: userId) {
-                let member = GroupCallMembersDataSource.Member(item: item, status: nil, isConnected: false)
-                DispatchQueue.main.async {
-                    self.membersDataSource.addMember(member, onConflict: .discard)
-                }
-            }
-            guard (self.trackId != nil && self.internalState != .restarting) || subscription == .myself else {
-                Logger.call.warn(category: "GroupCall", message: "[\(self.uuidString)] Not subscribing: \(subscription), trackId: \(self.trackId ?? "(null)"), internalState: \(self.internalState)")
+        guard state != .disconnecting else {
+            return
+        }
+        let generation = connectionGeneration
+        enqueueSignalingStep(generation: generation) { [weak self] in
+            guard let self else {
                 return
             }
-            let subscribe = KrakenRequest(callUUID: self.uuid,
-                                          conversationId: self.conversationId,
-                                          trackId: self.trackId,
-                                          action: .subscribe,
-                                          retryOnFailure: true)
-            switch self.request(subscribe) {
+            await self.performSubscribe(to: subscription, generation: generation)
+        }
+    }
+    
+    private func performSubscribe(to subscription: Subscription, generation: UInt) async {
+        guard isCurrentConnection(generation) else {
+            return
+        }
+        if case let .user(userID) = subscription,
+           let item = try? await client.users.fetchItem(id: userID)
+        {
+            guard isCurrentConnection(generation) else {
+                return
+            }
+            membersDataSource.addMember(item)
+        }
+        let targetUserID = subscription.userID(currentUserID: client.userID)
+        while isCurrentConnection(generation) {
+            guard (trackID != nil && state != .restarting) || subscription == .myself else {
+                log(.warning, "Not subscribing: \(subscription), trackID: \(trackID ?? "(null)"), state: \(state)")
+                return
+            }
+            let subscribe = KrakenRequest(
+                callUUID: uuid,
+                conversationID: conversationId,
+                trackID: trackID,
+                action: .subscribe,
+            )
+            switch await requestKrakenSDP(subscribe) {
             case let .success((_, sdp)) where sdp.type == .offer:
-                self.rtcClient.setRemoteSDP(sdp) { error in
-                    if let error = error {
-                        Logger.call.error(category: "GroupCall", message: "[\(self.uuidString)] Faild to set sdp from subscribe response: \(error)")
-                        self.queue.asyncAfter(deadline: .now() + self.retryInterval) {
-                            self.subscribe(to: subscription)
-                        }
-                    } else {
-                        Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] SDP from subscribe response is set")
-                        let userId = subscription.userId
-                        DispatchQueue.main.async {
-                            self.membersDataSource.setMember(with: userId, isConnected: true)
-                        }
-                        self.answer(userId: userId)
+                do {
+                    try await rtcClient.setRemoteSDP(sdp)
+                    guard isCurrentConnection(generation) else {
+                        return
+                    }
+                    log(.info, "SDP from subscribe response is set")
+                    membersDataSource.setMember(with: targetUserID, isConnected: true)
+                    await performAnswer(generation: generation)
+                    return
+                } catch {
+                    log(.error, "Failed to set sdp from subscribe response: \(error)")
+                    do {
+                        try await Task.sleep(for: retryInterval)
+                    } catch {
+                        return
                     }
                 }
             case .success, .failure(.invalidJSEP):
-                DispatchQueue.main.async {
-                    self.membersDataSource.setMember(with: subscription.userId, isConnected: true)
-                }
-                Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Subscribe responded with a non-offer sdp")
-            case .failure(let error):
-                switch error {
-                case .invalidKrakenResponse:
-                    Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Invalid subscribe response. Drop it")
-                case .peerClosed, .invalidTransition:
-                    Logger.call.warn(category: "GroupCall", message: "[\(self.uuidString)] Subscribe responded with \(error)")
-                    self.rebuild()
-                case .peerNotFound, .trackNotFound:
-                    Logger.call.warn(category: "GroupCall", message: "[\(self.uuidString)] Subscribe responded with \(error)")
-                default:
-                    Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] subscribing result reports \(error)")
-                    self.end(reason: .failed, by: .local)
-                }
-            }
-        }
-    }
-    
-    private func answer(userId: String) {
-        rtcClient.answer { (result) in
-            switch result {
-            case .success(let sdpJson):
-                let answer = KrakenRequest(callUUID: self.uuid,
-                                           conversationId: self.conversationId,
-                                           trackId: self.trackId,
-                                           action: .answer(sdp: sdpJson),
-                                           retryOnFailure: true)
-                self.messenger.request(answer)
-                Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Request \(answer.debugDescription)")
-            case .failure(let error):
-                Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Failed to generate answer: \(error)")
-                self.queue.asyncAfter(deadline: .now() + self.retryInterval) {
-                    guard self.state != .disconnecting else {
-                        return
-                    }
-                    self.answer(userId: userId)
-                }
-            }
-        }
-    }
-    
-    // Group call is rebuilt when a request is responded with 5002002 peerClosed
-    private func rebuild() {
-        queue.async {
-            guard self.internalState != .disconnecting else {
-                return
-            }
-            Logger.call.error(category: "GroupCall", message: "[\(self.uuidString)] Rebuilding")
-            self.internalState = .restarting
-            DispatchQueue.main.sync {
-                self.rtcClient.close(permanently: false)
-            }
-            self.trackId = nil
-            self.pendingCandidates = []
-            self.connect(isRestarting: false) { error in
-                guard let error = error else {
+                guard isCurrentConnection(generation) else {
                     return
                 }
-                Logger.call.error(category: "GroupCall", message: "[\(self.uuidString)] Failed to rebuild call: \(error)")
-                self.rebuild()
+                membersDataSource.setMember(with: targetUserID, isConnected: true)
+                log(.info, "Subscribe responded with a non-offer sdp")
+                return
+            case let .failure(error):
+                guard isCurrentConnection(generation) else {
+                    return
+                }
+                switch error {
+                case .invalidKrakenResponse:
+                    log(.info, "Invalid subscribe response. Drop it")
+                case .peerClosed, .invalidTransition:
+                    log(.warning, "Subscribe responded with \(error)")
+                    rebuild()
+                case .peerNotFound, .trackNotFound:
+                    log(.warning, "Subscribe responded with \(error)")
+                default:
+                    log(.info, "Subscribing result reports \(error)")
+                    fail()
+                }
+                return
+            }
+        }
+    }
+    
+    private func performAnswer(generation: UInt) async {
+        while isCurrentConnection(generation) {
+            do {
+                let sdpJSON = try await rtcClient.answer()
+                guard isCurrentConnection(generation) else {
+                    return
+                }
+                let answer = KrakenRequest(
+                    callUUID: uuid,
+                    conversationID: conversationId,
+                    trackID: trackID,
+                    action: .answer(sdp: sdpJSON),
+                )
+                log(.info, "Request \(answer.action.debugDescription)")
+                _ = await sendKrakenRequestWithRetry(answer)
+                return
+            } catch {
+                log(.info, "Failed to generate answer: \(error)")
+                do {
+                    try await Task.sleep(for: retryInterval)
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+    
+    // Group call is rebuilt when a request responds with 5002002 peerClosed.
+    private func rebuild() {
+        guard state != .disconnecting, rebuildTask == nil else {
+            return
+        }
+        rebuildTask = Task { @MainActor [weak self] in
+            defer {
+                self?.rebuildTask = nil
+            }
+            guard let self else {
+                return
+            }
+            var attempt: UInt = 0
+            while !Task.isCancelled && self.state != .disconnecting {
+                self.log(.error, "Rebuilding (attempt \(attempt + 1))")
+                self.state = .restarting
+                self.cancelConnectionTasks()
+                self.rtcClient.close(permanently: false)
+                self.trackID = nil
+                self.pendingCandidates = []
+                do {
+                    try await self.connect(isRestarting: false)
+                    return
+                } catch {
+                    guard !Task.isCancelled, self.state != .disconnecting else {
+                        return
+                    }
+                    self.log(.error, "Failed to rebuild call: \(error)")
+                    if case CallError.roomFull = error {
+                        self.fail()
+                        return
+                    }
+                    attempt += 1
+                    guard attempt < Self.maxNumberOfKrakenRetries else {
+                        self.log(.error, "Giving up rebuilding after \(attempt) attempts")
+                        self.fail()
+                        return
+                    }
+                    do {
+                        try await Task.sleep(for: self.retryInterval)
+                    } catch {
+                        return
+                    }
+                }
             }
         }
     }
     
 }
 
-extension GroupCall: KrakenMessageRetrieverDelegate {
-    
-    func krakenMessageRetriever(
-        _ retriever: KrakenMessageRetriever,
-        shouldRetryRequest request: KrakenRequest,
-        error: Swift.Error,
-        numberOfRetries: UInt
-    ) -> Bool {
-        guard LoginManager.shared.isLoggedIn else {
-            return false
-        }
-        guard internalState != .disconnecting else {
-            Logger.call.info(category: "GroupCall", message: "Call is disconnecting, give up kraken request")
-            return false
-        }
-        switch error {
-        case MixinAPIResponseError.unauthorized:
-            Logger.call.info(category: "GroupCall", message: "Got 401 when requesting: \(request.debugDescription)")
-            self.end(reason: .failed, by: .local)
-            return false
-        case MixinAPIResponseError.peerNotFound, MixinAPIResponseError.peerClosed, MixinAPIResponseError.trackNotFound, MixinAPIResponseError.roomFull, MixinAPIResponseError.invalidTransition:
-            return false
-        default:
-            let shouldRetry = numberOfRetries < Self.maxNumberOfKrakenRetries
-            Logger.call.info(category: "GroupCall", message: "got error: \(error), numberOfRetries: \(numberOfRetries), returns shouldRetry: \(shouldRetry)")
-            return shouldRetry
-        }
-    }
-    
-}
-
+// MARK: - WebRTCClientDelegate
 extension GroupCall: WebRTCClientDelegate {
     
     func webRTCClient(_ client: WebRTCClient, didGenerateLocalCandidate candidate: RTCIceCandidate) {
-        guard let json = candidate.jsonString?.base64Encoded() else {
+        guard let json = candidate.jsonString else {
             return
         }
-        queue.async {
-            if let trackId = self.trackId, self.internalState != .restarting {
-                let trickle = KrakenRequest(callUUID: self.uuid,
-                                            conversationId: self.conversationId,
-                                            trackId: trackId,
-                                            action: .trickle(candidate: json),
-                                            retryOnFailure: true)
-                self.messenger.request(trickle) // FIXME: Handle errors
-                Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Request \(trickle.debugDescription)")
-            } else {
-                self.pendingCandidates.append(json)
+        if let trackID = trackID, state != .restarting {
+            let trickle = KrakenRequest(
+                callUUID: uuid,
+                conversationID: conversationId,
+                trackID: trackID,
+                action: .trickle(candidate: json),
+            )
+            log(.info, "Request \(trickle.action.debugDescription)")
+            trackConnectionTask { [weak self] in
+                _ = await self?.sendKrakenRequestWithRetry(trickle)
             }
+        } else {
+            pendingCandidates.append(json)
         }
     }
     
     func webRTCClientDidConnected(_ client: WebRTCClient) {
-        queue.async {
-            guard self.internalState != .disconnecting else {
-                Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] WebRTCClient reports connected on disconnecting state. Ignore it")
-                return
-            }
-            DispatchQueue.main.sync {
-                self.membersDataSource.setMember(with: myUserId, isConnected: true)
-                if self.connectedDate == nil {
-                    self.connectedDate = Date()
-                }
-            }
-            self.internalState = .connected
+        guard state != .disconnecting else {
+            log(.info, "WebRTCClient reports connected on disconnecting state. Ignore it")
+            return
         }
-    }
-    
-    func webRTCClientDidDisconnected(_ client: WebRTCClient) {
-        
+        membersDataSource.setMember(with: self.client.userID, isConnected: true)
+        if connectedDate == nil {
+            connectedDate = Date()
+        }
+        state = .connected
     }
     
     func webRTCClient(_ client: WebRTCClient, didChangeIceConnectionStateTo newState: RTCIceConnectionState) {
-        let stateDescription: String
-        switch newState {
+        let stateDescription: String = switch newState {
         case .new:
-            stateDescription = "new"
+            "new"
         case .checking:
-            stateDescription = "checking"
+            "checking"
         case .connected:
-            stateDescription = "connected"
+            "connected"
         case .completed:
-            stateDescription = "completed"
+            "completed"
         case .failed:
-            stateDescription = "failed"
+            "failed"
         case .disconnected:
-            stateDescription = "disconnected"
+            "disconnected"
         case .closed:
-            stateDescription = "closed"
+            "closed"
         case .count:
-            stateDescription = "count"
+            "count"
         @unknown default:
-            stateDescription = "\(newState.rawValue)"
+            "\(newState.rawValue)"
         }
-        Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] ICE connection state: \(stateDescription)")
-        queue.async {
-            guard self.internalState == .connected, newState == .failed else {
+        log(.info, "ICE connection state: \(stateDescription)")
+        guard state == .connected, newState == .failed else {
+            return
+        }
+        log(.warning, "Restarting call because ICE connection failed")
+        state = .restarting
+        trackConnectionTask { [weak self] in
+            guard let self else {
                 return
             }
-            Logger.call.warn(category: "GroupCall", message: "[\(self.uuidString)] Restarting call because ICE connection failed")
-            self.internalState = .restarting
-            self.connect(isRestarting: true) { error in
-                guard let error = error else {
+            do {
+                try await self.connect(isRestarting: true)
+            } catch {
+                guard !Task.isCancelled, self.state != .disconnecting else {
                     return
                 }
-                Logger.call.error(category: "GroupCall", message: "[\(self.uuidString)] Failed to restart: \(error)")
+                self.log(.error, "Failed to restart: \(error)")
                 self.rebuild()
             }
         }
     }
     
-    func webRTCClient(_ client: WebRTCClient, senderPublicKeyForUserWith userId: String, sessionId: String) -> Data? {
-        SignalProtocol.shared.getSenderKeyPublic(groupId: conversationId, userId: userId, sessionId: sessionId)?.dropFirst()
+    nonisolated func webRTCClient(
+        _ client: WebRTCClient,
+        cachedSenderPublicKeyForUserWith userID: String,
+        sessionID: String,
+    ) -> Data? {
+        let key = StreamId(userId: userID, sessionId: sessionID).rawValue
+        return cachedDecryptorKeys.withLock { $0[key] }
     }
     
-    func webRTCClient(_ client: WebRTCClient, didAddReceiverWith streamId: StreamId, trackDisabled: Bool) {
-        DispatchQueue.main.async {
-            CallService.shared.membersManager.addMember(with: streamId.userId, toConversationWith: self.conversationId)
-            self.membersDataSource.setMember(with: streamId.userId, isConnected: true)
-            self.membersDataSource.setMember(with: streamId.userId, isTrackDisabled: trackDisabled)
+    func webRTCClient(_ client: WebRTCClient, didAddReceiverWith streamID: StreamId, needsDecryptorKey: Bool) {
+        membersManager.addMember(with: streamID.userId, toConversationWith: conversationId)
+        membersDataSource.setMember(with: streamID.userId, isConnected: true)
+        guard needsDecryptorKey else {
+            membersDataSource.setMember(with: streamID.userId, isTrackDisabled: false)
+            return
         }
-        if trackDisabled {
-            Logger.call.warn(category: "GroupCall", message: "[\(self.uuidString)] Request resend key for track disabled stream: \(streamId)")
-            ReceiveMessageService.shared.requestResendKey(conversationId: conversationId, recipientId: streamId.userId, messageId: nil, sessionId: streamId.sessionId)
+        let generation = connectionGeneration
+        trackConnectionTask { [weak self] in
+            guard let self, self.isCurrentConnection(generation) else {
+                return
+            }
+            let frameKey = await self.loadFrameKey(userID: streamID.userId, sessionID: streamID.sessionId)
+            self.updateDecryptorKeyCache(frameKey, userID: streamID.userId, sessionID: streamID.sessionId)
+            guard self.isCurrentConnection(generation) else {
+                return
+            }
+            if let frameKey {
+                if let isTrackEnabled = self.rtcClient.setFrameDecryptorKey(
+                    frameKey,
+                    forReceiverWith: streamID.userId,
+                    sessionID: streamID.sessionId,
+                ) {
+                    self.membersDataSource.setMember(with: streamID.userId, isTrackDisabled: !isTrackEnabled)
+                }
+            } else {
+                self.membersDataSource.setMember(with: streamID.userId, isTrackDisabled: true)
+                self.log(.warning, "Request resend key for track disabled stream: \(streamID)")
+                try? await self.client.requestResendSenderKey(
+                    conversationID: self.conversationId,
+                    recipientID: streamID.userId,
+                    messageID: nil,
+                    sessionID: streamID.sessionId,
+                )
+            }
         }
     }
     
 }
 
+// MARK: - Private Helpers
 extension GroupCall {
     
     private static func localizedInvitationName(inviters: [UserItem]) -> String {
@@ -648,52 +786,225 @@ extension GroupCall {
     }
     
     private func initializeFrameKey() {
-        Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Initializing frame key")
-        queue.async {
-            let cid = self.conversationId
-            try? ReceiveMessageService.shared.checkSessionSenderKey(conversationId: cid)
-            self.frameKey = SignalProtocol.shared.getSenderKeyPublic(groupId: cid, userId: myUserId)?.dropFirst()
-            Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Frame key initialized: \(self.frameKey?.count ?? -1)")
-            NotificationCenter.default.addObserver(self,
-                                                   selector: #selector(self.senderKeyDidChange(_:)),
-                                                   name: ReceiveMessageService.senderKeyDidChangeNotification,
-                                                   object: nil)
+        log(.info, "Initializing frame key")
+        frameKeyInitTask = Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+            try? await self.client.ensureSenderKeysDistributed(
+                conversationID: self.conversationId,
+                deadline: nil,
+            )
+            guard !Task.isCancelled, self.state != .disconnecting else {
+                return
+            }
+            self.frameKey = await self.loadFrameKey(userID: self.client.userID, sessionID: nil)
+            self.log(.info, "Frame key initialized: \(self.frameKey?.count ?? -1)")
         }
     }
     
-    private func request(_ request: KrakenRequest) -> Result<(trackId: String, sdp: RTCSessionDescription), CallError> {
-        Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] Request \(request.debugDescription)")
-        switch messenger.request(request) {
-        case .success(let data):
-            guard let responseData = Data(base64URLEncoded: data.dataBase64) else {
-                Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] invalid response data: \(data.dataBase64)")
+    private func loadFrameKey(userID: String, sessionID: String?) async -> Data? {
+        let publicKey = try? await client.senderKeyPublic(
+            conversationID: conversationId,
+            userID: userID,
+            sessionID: sessionID,
+        )
+        // The first byte is key type
+        return publicKey.map { Data($0.dropFirst()) }
+    }
+    
+    private func updateDecryptorKeyCache(_ key: Data?, userID: String, sessionID: String) {
+        let cacheKey = StreamId(userId: userID, sessionId: sessionID).rawValue
+        cachedDecryptorKeys.withLock { cache in
+            cache[cacheKey] = key
+        }
+    }
+    
+    private func isCurrentConnection(_ generation: UInt) -> Bool {
+        !Task.isCancelled && state != .disconnecting && connectionGeneration == generation
+    }
+    
+    private func cancelConnectionTasks() {
+        connectionGeneration &+= 1
+        connectTask?.cancel()
+        connectTask = nil
+        signalingTailTask?.cancel()
+        signalingTailTask = nil
+        for task in connectionTasks.values {
+            task.cancel()
+        }
+        connectionTasks.removeAll()
+    }
+    
+    private func enqueueSignalingStep(
+        generation: UInt,
+        operation: @escaping @MainActor () async -> Void,
+    ) {
+        let previous = signalingTailTask
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, self.isCurrentConnection(generation) else {
+                return
+            }
+            await operation()
+        }
+        signalingTailTask = task
+    }
+    
+    private func trackConnectionTask(_ operation: @escaping @MainActor () async -> Void) {
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            defer {
+                self?.connectionTasks.removeValue(forKey: id)
+            }
+            await operation()
+        }
+        connectionTasks[id] = task
+    }
+    
+    private func trackCallTask(_ operation: @escaping @MainActor () async -> Void) {
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            defer {
+                self?.callTasks.removeValue(forKey: id)
+            }
+            await operation()
+        }
+        callTasks[id] = task
+    }
+    
+    private func sendTerminalKrakenRequest(
+        _ request: KrakenRequest,
+        deadline: ContinuousClock.Instant,
+    ) async {
+        while !Task.isCancelled {
+            let now = ContinuousClock.now
+            guard now < deadline else {
+                log(.warning, "Terminal request \(request.action.debugDescription) timed out")
+                return
+            }
+            let remaining = now.duration(to: deadline)
+            let timeout = min(remaining, krakenRPCTimeout)
+            do {
+                _ = try await client.sendKrakenRequest(request, timeout: timeout)
+                return
+            } catch {
+                if MixinClientError.isLifecycleInterruption(error) {
+                    return
+                }
+                if let apiError = extractAPIResponseError(from: error),
+                   apiError == .unauthorized || Self.nonRetryableErrors.contains(apiError)
+                {
+                    return
+                }
+                let nextRemaining = ContinuousClock.now.duration(to: deadline)
+                guard nextRemaining > .zero else {
+                    return
+                }
+                do {
+                    try await Task.sleep(for: min(terminalSignalRetryDelay, nextRemaining))
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+    
+    private func requestKrakenSDP(
+        _ request: KrakenRequest,
+    ) async -> Result<(trackID: String, sdp: RTCSessionDescription), CallError> {
+        log(.info, "Request \(request.action.debugDescription)")
+        switch await sendKrakenRequestWithRetry(request) {
+        case let .success(data):
+            guard let publishResponse = KrakenPublishResponse.decode(from: data) else {
+                log(.info, "Invalid KrakenPublishResponse: \(data.dataBase64)")
                 return .failure(.invalidKrakenResponse)
             }
-            guard let data = try? JSONDecoder.default.decode(KrakenPublishResponse.self, from: responseData) else {
-                let response = String(data: responseData, encoding: .utf8) ?? (responseData as NSData).debugDescription
-                Logger.call.info(category: "GroupCall", message: "[\(self.uuidString)] invalid KrakenPublishResponse: \(response)")
-                return .failure(.invalidKrakenResponse)
-            }
-            if let sdpString = data.jsep.base64Decoded(), let sdp = RTCSessionDescription(jsonString: sdpString) {
-                return .success((data.trackId, sdp))
+            if let sdpString = publishResponse.decodedSDP,
+               let sdp = RTCSessionDescription(jsonString: sdpString)
+            {
+                return .success((publishResponse.trackID, sdp))
             } else {
                 return .failure(.invalidJSEP)
             }
         case let .failure(error):
-            switch error {
-            case MixinAPIResponseError.roomFull:
-                return .failure(.roomFull)
-            case MixinAPIResponseError.peerNotFound:
-                return .failure(.peerNotFound)
-            case MixinAPIResponseError.peerClosed:
-                return .failure(.peerClosed)
-            case MixinAPIResponseError.trackNotFound:
-                return .failure(.trackNotFound)
-            case MixinAPIResponseError.invalidTransition:
-                return .failure(.invalidTransition)
-            default:
-                return .failure(.networkFailure)
+            return .failure(mapKrakenError(error))
+        }
+    }
+    
+    private func sendKrakenRequestWithRetry(
+        _ request: KrakenRequest,
+    ) async -> Result<BlazeMessageData, MixinClientError> {
+        var attempt: UInt = 0
+        while !Task.isCancelled && state != .disconnecting {
+            do {
+                let data = try await client.sendKrakenRequest(request, timeout: krakenRPCTimeout)
+                return .success(data)
+            } catch {
+                if MixinClientError.isLifecycleInterruption(error) || state == .disconnecting {
+                    return .failure(error)
+                }
+                if let apiError = extractAPIResponseError(from: error) {
+                    if apiError == .unauthorized {
+                        log(.info, "Got 401 when requesting: \(request.action.debugDescription)")
+                        end(
+                            reason: .failed,
+                            by: .local,
+                            sendSignal: false,
+                            recordHistory: true,
+                        )
+                        return .failure(error)
+                    }
+                    if Self.nonRetryableErrors.contains(apiError) {
+                        return .failure(error)
+                    }
+                }
+                guard attempt < Self.maxNumberOfKrakenRetries else {
+                    log(.info, "Giving up kraken request after \(attempt) retries: \(error)")
+                    return .failure(error)
+                }
+                attempt += 1
+                log(.info, "Got error: \(error), retry \(attempt)/\(Self.maxNumberOfKrakenRetries)")
+                do {
+                    try await Task.sleep(for: krakenRetryDelay)
+                } catch {
+                    return .failure(.lifecycleInterrupted)
+                }
             }
+        }
+        return .failure(.lifecycleInterrupted)
+    }
+    
+    private func extractAPIResponseError(from error: MixinClientError) -> APIResponseError? {
+        switch error {
+        case let .messaging(.webSocket(.response(apiError))):
+            apiError
+        case let .messaging(.http(.response(apiError))):
+            apiError
+        case let .http(.response(apiError)):
+            apiError
+        default:
+            nil
+        }
+    }
+    
+    private func mapKrakenError(_ error: MixinClientError) -> CallError {
+        guard let apiError = extractAPIResponseError(from: error) else {
+            return .networkFailure
+        }
+        return switch apiError {
+        case .roomFull:
+            .roomFull
+        case .peerNotFound:
+            .peerNotFound
+        case .peerClosed:
+            .peerClosed
+        case .trackNotFound:
+            .trackNotFound
+        case .invalidTransition:
+            .invalidTransition
+        default:
+            .networkFailure
         }
     }
     

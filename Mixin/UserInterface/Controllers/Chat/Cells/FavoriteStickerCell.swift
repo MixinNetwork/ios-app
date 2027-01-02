@@ -1,5 +1,5 @@
+import MixinStorage
 import UIKit
-import MixinServices
 
 class FavoriteStickerCell: UICollectionViewCell {
     

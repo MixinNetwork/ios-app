@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol TradeOrderTokenFilterPickerViewControllerDelegate: AnyObject {
     
@@ -16,9 +16,9 @@ final class TradeOrderTokenFilterPickerViewController: TransactionHistoryTokenFi
     
     private let wallets: [Wallet]
     
-    init(wallets: [Wallet], selectedTokens: [TradeOrder.Token]) {
+    init(session: SignedInSession, wallets: [Wallet], selectedTokens: [TradeOrder.Token]) {
         self.wallets = wallets
-        super.init(selectedTokens: selectedTokens)
+        super.init(session: session, selectedTokens: selectedTokens)
     }
     
     required init?(coder: NSCoder) {
@@ -29,17 +29,16 @@ final class TradeOrderTokenFilterPickerViewController: TransactionHistoryTokenFi
         super.viewDidLoad()
         tableView.dataSource = self
         collectionView.dataSource = self
-        queue.addOperation { [wallets] in
-            let walletIDs = wallets.map(\.tradingWalletID)
-            let assetIDs = Web3OrderDAO.shared.assetIDs(walletIDs: walletIDs)
-            let tokens = assetIDs.compactMap { assetID in
-                TokenDAO.shared.tradeOrderToken(id: assetID)
-                ?? Web3TokenDAO.shared.tradeOrderToken(id: assetID)
-            }
-            DispatchQueue.main.sync {
-                self.tokens = tokens
-                self.tableView.reloadData()
-                self.reloadTableViewSelections()
+        Task { [session] in
+            do {
+                let walletIDs = wallets.map { $0.tradingWalletID(userID: session.client.userID) }
+                let assetIDs = try await session.web3Store.orders.assetIDs(walletIDs: walletIDs)
+                let tokens = try await TradeOrderTokenLoader(session: session).tradeOrderTokens(assetIDs: Set(assetIDs))
+                self.tokens = assetIDs.compactMap { tokens[$0] }
+                tableView.reloadData()
+                reloadTableViewSelections()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradeOrderTokenFilterPickerViewController")
             }
         }
     }

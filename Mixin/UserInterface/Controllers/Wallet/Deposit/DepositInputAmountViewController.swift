@@ -1,9 +1,10 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DepositInputAmountViewController: InputAmountViewController {
     
     // All the precisions used here are MixinToken.internalPrecision, because whether it is an on-chain transfer or an internal transfer, the amount a user receives has at most 8 decimal places.
+    
     
     let token: ValuableToken & OnChainToken
     
@@ -22,12 +23,12 @@ final class DepositInputAmountViewController: InputAmountViewController {
     
     private let link: DepositLink
     
-    init(link: DepositLink, token: ValuableToken & OnChainToken) {
+    init(session: SignedInSession, link: DepositLink, token: ValuableToken & OnChainToken) {
         let accumulator = DecimalAccumulator(precision: MixinToken.internalPrecision)
         self.link = link
         self.token = token
         self.amountIntent = .byToken
-        super.init(accumulator: accumulator)
+        super.init(session: session, accumulator: accumulator)
     }
     
     required init?(coder: NSCoder) {
@@ -64,7 +65,7 @@ final class DepositInputAmountViewController: InputAmountViewController {
     }
     
     override func reloadViews(inputAmount: Decimal) {
-        let price = token.decimalUSDPrice * Currency.current.decimalRate
+        let price = token.decimalUSDPrice * session.client.fiatCurrency.decimalRate
         
         var inputAmountString = inputAmount.formatted(amountStyle)
         switch amountIntent {
@@ -75,7 +76,7 @@ final class DepositInputAmountViewController: InputAmountViewController {
                 from: fiatMoneyAmount,
                 format: .fiatMoneyPrecision,
                 sign: .never,
-                symbol: .currencyCode
+                symbol: .custom(session.client.fiatCurrency.code)
             )
             inputAmountString.append(" " + token.symbol)
         case .byFiatMoney:
@@ -89,7 +90,7 @@ final class DepositInputAmountViewController: InputAmountViewController {
                 sign: .never,
                 symbol: .custom(token.symbol)
             )
-            inputAmountString.append(" " + Currency.current.code)
+            inputAmountString.append(" " + session.client.fiatCurrency.code)
         }
         
         amountLabel.text = inputAmountString
@@ -134,33 +135,30 @@ final class DepositInputAmountViewController: InputAmountViewController {
             let amountString = TokenAmountFormatter.string(from: amount)
             Task { [token] in
                 do {
-                    let entries = try await SafeAPI.depositEntries(
+                    let entries = try await session.client.http.depositEntries(
                         assetID: token.assetID,
                         chainID: token.chainID,
                         amount: amountString
                     )
                     let entry = entries.first(where: \.isPrimary) ?? entries.first
                     guard let entry else {
-                        throw MixinAPIResponseError.withdrawSuspended
+                        throw HTTPClient.HTTPClientError.response(.withdrawSuspended)
                     }
-                    await MainActor.run {
-                        self.reviewButton.isBusy = false
-                        let linkWithAmount: DepositLink? = .native(
-                            address: entry.destination,
-                            token: token,
-                            limitation: .init(minimum: entry.minimum, maximum: entry.maximum),
-                            amount: amount
-                        )
-                        if let linkWithAmount {
-                            let preview = DepositLinkPreviewViewController(link: linkWithAmount)
-                            self.navigationController?.pushViewController(preview, animated: true)
-                        }
+                    self.reviewButton.isBusy = false
+                    let linkWithAmount: DepositLink? = .native(
+                        session: session,
+                        address: entry.destination,
+                        token: token,
+                        limitation: .init(minimum: entry.minimum, maximum: entry.maximum),
+                        amount: amount
+                    )
+                    if let linkWithAmount {
+                        let preview = DepositLinkPreviewViewController(session: session, link: linkWithAmount)
+                        self.navigationController?.pushViewController(preview, animated: true)
                     }
                 } catch {
-                    await MainActor.run {
-                        self.reviewButton.isBusy = false
-                        self.insufficientBalanceLabel.text = error.localizedDescription
-                    }
+                    self.reviewButton.isBusy = false
+                    self.insufficientBalanceLabel.text = error.localizedDescription
                 }
             }
         default:
@@ -170,17 +168,18 @@ final class DepositInputAmountViewController: InputAmountViewController {
                     account: context.account,
                     specification: .init(token: token, amount: tokenAmount)
                 )
-                let preview = DepositLinkPreviewViewController(link: linkWithAmount)
+                let preview = DepositLinkPreviewViewController(session: session, link: linkWithAmount)
                 navigationController?.pushViewController(preview, animated: true)
             case .native(let context):
                 let linkWithAmount: DepositLink? = .native(
+                    session: session,
                     address: context.address,
                     token: context.token,
                     limitation: context.limitation,
                     amount: tokenAmount
                 )
                 if let linkWithAmount {
-                    let preview = DepositLinkPreviewViewController(link: linkWithAmount)
+                    let preview = DepositLinkPreviewViewController(session: session, link: linkWithAmount)
                     navigationController?.pushViewController(preview, animated: true)
                 }
             }

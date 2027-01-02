@@ -1,7 +1,5 @@
 import UIKit
-import Alamofire
-import GRDB
-import MixinServices
+import MixinClient
 
 final class HomeAggregatedSearchViewController: UIViewController, HomeSearchViewController, SearchNavigationAnimating {
     
@@ -16,7 +14,7 @@ final class HomeAggregatedSearchViewController: UIViewController, HomeSearchView
     
     private let resultLimit = 3
     
-    private var queue = OperationQueue()
+    private var searchTask: Task<Void, Never>?
     private var quickAccess: QuickAccessSearchResult?
     private var maoUser: MAONameSearchResult?
     private var assets = [AssetSearchResult]()
@@ -25,24 +23,44 @@ final class HomeAggregatedSearchViewController: UIViewController, HomeSearchView
     private var conversationsByMessage = [SearchResult]()
     private var lastKeyword: String?
     private var recentAppsViewController: RecentAppsViewController?
-    private var snapshot: DatabaseSnapshot?
     
-    private weak var maoNameSearchRequest: Request?
+    private var maoNameSearchRequest: Task<Void, Never>?
     
     deinit {
-        NotificationCenter.default.removeObserver(self)
+        searchTask?.cancel()
+        maoNameSearchRequest?.cancel()
+    }
+    
+    let session: SignedInSession
+    
+    init?(session: SignedInSession, coder: NSCoder) {
+        self.session = session
+        super.init(coder: coder)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Use init(session:coder:)")
+    }
+    
+    func openRecentApp(_ user: UserItem) {
+        let conversation = ConversationViewController.instance(session: session, ownerUser: user)
+        searchTextField.resignFirstResponder()
+        homeNavigationController?.pushViewController(conversation, animated: true)
+        conversation.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.homeViewController?.dismissSearch()
+        }
     }
     
     override func prepare(for segue: UIStoryboardSegue, sender: Any?) {
         super.prepare(for: segue, sender: sender)
         if let vc = segue.destination as? RecentAppsViewController {
+            vc.client = session.client
             recentAppsViewController = vc
         }
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        queue.maxConcurrentOperationCount = 1
         navigationItem.standardAppearance = .backgroundColored
         navigationItem.scrollEdgeAppearance = .backgroundColored
         navigationItem.compactAppearance = .backgroundColored
@@ -125,119 +143,72 @@ final class HomeAggregatedSearchViewController: UIViewController, HomeSearchView
         cancelOperation()
         quickAccess?.cancelPreviousPerformRequest()
         maoNameSearchRequest?.cancel()
+        lastKeyword = nil
         let limit = self.resultLimit + 1 // Query 1 more object to see if there's more objects than the limit
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op] in
-            Thread.sleep(forTimeInterval: 0.5)
-            guard !op.isCancelled else {
-                return
-            }
-            
-            let quickAccess = QuickAccessSearchResult(keyword: keyword)
-            let assets = TokenDAO.shared.search(
-                keyword: keyword,
-                includesZeroBalanceItems: false,
-                sorting: true,
-                limit: limit
-            ).map { token in
-                AssetSearchResult(asset: token, keyword: keyword)
-            }
-            guard !op.isCancelled else {
-                return
-            }
-            
-            switch quickAccess?.content {
-            case .number:
-                break
-            case .link, .none:
-                let name = if keyword.hasSuffix(".mao") {
-                    String(keyword[keyword.startIndex..<keyword.index(keyword.endIndex, offsetBy: -4)])
-                } else {
-                    keyword
+        searchTask = Task { [weak self, client = session.client] in
+            defer {
+                if !Task.isCancelled {
+                    self?.searchBoxView.isBusy = false
                 }
-                let range = NSRange(name.startIndex..<name.endIndex, in: name)
-                if let regex = try? NSRegularExpression(pattern: #"^[^\sA-Z]{1,128}$"#),
-                   regex.firstMatch(in: name, range: range) != nil,
-                   let encodedKeyword = keyword.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-                   !op.isCancelled
-                {
-                    DispatchQueue.main.sync {
-                        self.maoNameSearchRequest = UserAPI.search(keyword: encodedKeyword) { [weak self] result in
-                            switch result {
-                            case .failure(let error):
-                                Logger.general.debug(category: "Search", message: "\(error)")
-                            case .success(let response):
-                                guard let self, self.trimmedKeyword == keyword else {
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+                let quickAccess = QuickAccessSearchResult(keyword: keyword)
+                let assets = try await client.tokens.search(keyword: keyword, limit: limit)
+                    .map { AssetSearchResult(asset: $0, keyword: keyword) }
+                try Task.checkCancellation()
+                switch quickAccess?.content {
+                case .number:
+                    break
+                case .link, .none:
+                    let name = keyword.hasSuffix(".mao") ? String(keyword.dropLast(4)) : keyword
+                    if name.range(of: #"^[^\sA-Z]{1,128}$"#, options: .regularExpression) != nil,
+                       let encoded = keyword.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+                        self?.maoNameSearchRequest = Task { [weak self] in
+                            do {
+                                let response = try await client.http.searchUser(keyword: encoded)
+                                guard let self, !Task.isCancelled, trimmedKeyword == keyword else {
                                     return
                                 }
-                                self.maoUser = MAONameSearchResult(keyword: keyword, name: name, response: response)
-                                var sections = IndexSet(integer: Section.maoUser.rawValue)
-                                let firstNotEmptySectionAfterMAOUser = Section.allCases.filter { section in
-                                    section.rawValue > Section.maoUser.rawValue
-                                }.first { section in
-                                    !self.isEmptySection(section)
-                                }
-                                if let section = firstNotEmptySectionAfterMAOUser {
-                                    // Update the header
-                                    sections.insert(section.rawValue)
-                                }
+                                maoUser = MAONameSearchResult(keyword: keyword, name: name, response: response)
                                 UIView.performWithoutAnimation {
-                                    self.tableView.reloadSections(sections, with: .none)
+                                    self.tableView.reloadData()
                                 }
+                            } catch {
+                                // A local search need not resolve to a MAO name.
                             }
                         }
                     }
                 }
-            }
-            
-            let users = UserDAO.shared.getUsers(keyword: keyword, limit: limit)
-                .map { UserSearchResult(user: $0, keyword: keyword) }
-            guard !op.isCancelled else {
-                return
-            }
-
-            let conversationsByName = ConversationDAO.shared.getGroupOrStrangerConversation(withNameLike: keyword, limit: limit)
-                .map { ConversationSearchResult(conversation: $0, keyword: keyword) }
-            guard !op.isCancelled else {
-                return
-            }
-            DispatchQueue.main.sync {
+                let users = try await client.users.searchContacts(keyword: keyword, limit: limit)
+                try Task.checkCancellation()
+                let conversations = try await client.conversations.search(keyword: keyword, limit: limit)
+                guard let self, !Task.isCancelled, trimmedKeyword == keyword else {
+                    return
+                }
                 self.quickAccess = quickAccess
-                if self.maoUser?.keyword != keyword {
-                    self.maoUser = nil
+                if maoUser?.keyword != keyword {
+                    maoUser = nil
                 }
                 self.assets = assets
-                self.users = users
-                self.conversationsByName = conversationsByName
-                self.conversationsByMessage = []
-                self.tableView.reloadData()
-                self.showSearchResults()
-                self.lastKeyword = keyword
-            }
-            
-            let conversationsByMessage: [MessagesWithinConversationSearchResult]
-            self.snapshot = try? UserDatabase.current.makeSnapshot()
-            if let snapshot = self.snapshot {
-                conversationsByMessage = ConversationDAO.shared.getConversation(from: snapshot, with: keyword, limit: limit)
-            } else {
+                self.users = users.map { UserSearchResult(user: $0, keyword: keyword) }
+                conversationsByName = conversations.map { ConversationSearchResult(conversation: $0, keyword: keyword) }
                 conversationsByMessage = []
-            }
-            self.snapshot = nil
-            
-            guard !op.isCancelled else {
-                return
-            }
-            DispatchQueue.main.sync {
-                self.conversationsByMessage = conversationsByMessage
+                tableView.reloadData()
+                showSearchResults()
+                let results = try await searchMessageConversations(keyword: keyword, limit: limit)
+                try Task.checkCancellation()
+                conversationsByMessage = results
+                lastKeyword = keyword
                 UIView.performWithoutAnimation {
                     self.tableView.reloadSections(Section.conversation.indexSet, with: .none)
                 }
-                if !op.isCancelled {
-                    self.searchBoxView.isBusy = false
+            } catch {
+                if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.warning(category: "Search", message: "Search conversations: \(error)")
                 }
             }
         }
-        queue.addOperation(op)
         searchBoxView.isBusy = true
     }
     
@@ -277,7 +248,11 @@ extension HomeAggregatedSearchViewController: UITableViewDataSource {
         case .asset:
             let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.asset, for: indexPath)!
             let result = assets[indexPath.row]
-            cell.render(token: result.asset, attributedSymbol: result.attributedSymbol)
+            cell.render(
+                token: result.asset,
+                attributedSymbol: result.attributedSymbol,
+                currency: session.client.fiatCurrency,
+            )
             return cell
         case .user:
             let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.peer, for: indexPath)!
@@ -376,25 +351,33 @@ extension HomeAggregatedSearchViewController: UITableViewDelegate {
         searchTextField.resignFirstResponder()
         switch Section(rawValue: indexPath.section)! {
         case .quickAccess:
-            quickAccess?.performQuickAccess() { [weak self] item in
+            quickAccess?.performQuickAccess(session: session) { [weak self] item in
                 guard let item else {
                     return
                 }
-                let profile = UserProfileViewController(user: item)
-                self?.present(profile, animated: true)
+                guard let self else {
+                    return
+                }
+                let profile = UserProfileViewController(session: session, user: item)
+                present(profile, animated: true)
             }
         case .maoUser:
             if let maoUser, let app = maoUser.app {
                 let web = MixinWebViewController(
+                    session: session,
                     context: .init(conversationID: "", app: app, isAppVerified: maoUser.user.isVerified)
                 )
                 homeNavigationController?.pushViewController(web, animated: true)
             } else if let user = maoUser?.user, user.isCreatedByMessenger {
-                let vc = ConversationViewController.instance(ownerUser: user)
+                let vc = ConversationViewController.instance(session: session, ownerUser: user)
                 homeNavigationController?.pushViewController(vc, animated: true)
             }
         case .asset:
-            pushTokenViewController(token: assets[indexPath.row].asset, source: "chat_search")
+            let viewController = MixinTokenViewController(
+                session: session,
+                token: assets[indexPath.row].asset,
+            )
+            homeNavigationController?.pushViewController(viewController, animated: true)
         case .user:
             pushViewController(keyword: trimmedKeyword, result: users[indexPath.row])
         case .group:
@@ -427,6 +410,7 @@ extension HomeAggregatedSearchViewController: SearchHeaderViewDelegate {
             category = .conversationsByMessage
         }
         let searchCategory = SearchCategoryViewController(
+            session: session,
             category: category,
             keyword: searchTextField.text
         )
@@ -473,9 +457,8 @@ extension HomeAggregatedSearchViewController {
     }
     
     private func cancelOperation() {
-        snapshot?.interrupt()
-        snapshot = nil
-        queue.cancelAllOperations()
+        searchTask?.cancel()
+        quickAccess?.cancelPreviousPerformRequest()
     }
     
     private func showSearchResults() {

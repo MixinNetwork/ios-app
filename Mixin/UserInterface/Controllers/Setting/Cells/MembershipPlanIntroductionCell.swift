@@ -1,6 +1,6 @@
+import MixinClient
 import UIKit
 import SDWebImage
-import MixinServices
 
 final class MembershipPlanIntroductionCell: UICollectionViewCell {
     

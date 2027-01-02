@@ -1,12 +1,15 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class DeleteWalletViewController: UIViewController {
+    
+    let session: SignedInSession
     
     private let wallet: Web3Wallet
     private let onDeleted: () -> Void
     
-    init(wallet: Web3Wallet, onDeleted: @escaping () -> Void) {
+    init(session: SignedInSession, wallet: Web3Wallet, onDeleted: @escaping () -> Void) {
+        self.session = session
         self.wallet = wallet
         self.onDeleted = onDeleted
         super.init(nibName: nil, bundle: nil)
@@ -68,44 +71,48 @@ extension DeleteWalletViewController: AuthenticationIntent {
         didInput pin: String,
         completion: @escaping @MainActor (AuthenticationViewController.AuthenticationResult) -> Void
     ) {
-        AccountAPI.verify(pin: pin) { [wallet, onDeleted] result in
-            switch result {
-            case .success:
-                let walletID = wallet.walletID
-                RouteAPI.deleteWallet(id: walletID) { result in
-                    switch result {
-                    case .success:
-                        let jobIDs = [
-                            SyncWeb3AddressJob.jobID(walletID: walletID),
-                            SyncWeb3TransactionJob.jobID(walletID: walletID),
-                            ReviewPendingWeb3RawTransactionJob.jobID(walletID: walletID),
-                            ReviewPendingWeb3TransactionJob.jobID(walletID: walletID),
-                            RefreshWeb3WalletTokenJob.jobID(walletID: walletID),
-                            SyncWeb3OrdersJob.jobID(walletID: walletID)
-                        ]
-                        for id in jobIDs {
-                            ConcurrentJobQueue.shared.cancelJob(jobId: id)
-                        }
-                        Web3WalletDAO.shared.deleteWallet(id: walletID)
-                        switch wallet.category.knownCase {
-                        case .importedMnemonic:
-                            AppGroupKeychain.deleteImportedMnemonics(walletID: walletID)
-                        case .importedPrivateKey:
-                            AppGroupKeychain.deleteImportedPrivateKey(walletID: walletID)
-                        case .classic, .watchAddress, .none:
-                            break
-                        }
-                        completion(.success)
-                        controller.presentingViewController?.dismiss(animated: true) {
-                            onDeleted()
-                        }
-                    case .failure(let error):
-                        completion(.failure(error: error, retry: .inputPINAgain))
-                    }
-                }
-            case .failure(let error):
+        Task { [session, wallet, onDeleted] in
+            let walletID = wallet.walletID
+            do {
+                try await session.tip.verifyPIN(pin)
+                try await session.route.web3.deleteWallet(id: walletID)
+            } catch {
                 completion(.failure(error: error, retry: .inputPINAgain))
+                return
             }
+            
+            // The wallet no longer exists on the server. Inputting PIN again won't help with local failures
+            let queue = session.client.managedTaskQueue
+            await queue.cancel(key: ReviewPendingWeb3TransactionTask(walletID: walletID).key)
+            await queue.cancel(key: ReviewPendingWeb3RawTransactionTask(walletID: walletID).key)
+            await queue.cancel(key: SyncWeb3TransactionTask(walletID: walletID).key)
+            await queue.cancel(key: RefreshWeb3WalletTokenTask(walletID: walletID).key)
+            await queue.cancel(key: SyncWeb3OutputTask(walletID: walletID, assetID: AssetID.btc).key)
+            await queue.cancel(key: SyncWeb3OutputTask(walletID: walletID, assetID: AssetID.pearl).key)
+            await queue.cancel(key: SyncWeb3OrdersTask(walletID: walletID, refreshOpen: true).key)
+            do {
+                try await session.web3Store.wallets.deleteWallet(id: walletID)
+            } catch {
+                session.client.logs.web3.error(category: "DeleteWallet", message: "Failed to delete local wallet: \(error)")
+            }
+            do {
+                switch wallet.category.knownCase {
+                case .importedMnemonic:
+                    try await session.client.secrets { [walletID] store in
+                        try store.setImportedMnemonics(nil, forWalletID: walletID)
+                    }
+                case .importedPrivateKey:
+                    try await session.client.secrets { [walletID] store in
+                        try store.setImportedPrivateKey(nil, forWalletID: walletID)
+                    }
+                case .classic, .watchAddress, .none:
+                    break
+                }
+            } catch {
+                session.client.logs.web3.error(category: "DeleteWallet", message: "Failed to delete wallet secret: \(error)")
+            }
+            completion(.success)
+            controller.presentingViewController?.dismiss(animated: true, completion: onDeleted)
         }
     }
     

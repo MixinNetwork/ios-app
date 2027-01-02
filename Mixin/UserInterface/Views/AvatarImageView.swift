@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class AvatarImageView: UIView {
     
@@ -81,28 +81,26 @@ class AvatarImageView: UIView {
     func setGroupImage(with iconUrl: String) {
         titleLabel.text = nil
         let placeholder = R.image.ic_conversation_group()
-        switch Conversation.groupIconType(iconURL: iconUrl) {
-        case .none:
-            imageView.image = placeholder
-        case .remote:
-            let url = URL(string: iconUrl)
-            imageView.sd_setImage(with: url, placeholderImage: placeholder, options: .lowPriority)
-        case .localGenerated:
-            let url = AppGroupContainer.groupIconsUrl.appendingPathComponent(iconUrl)
-            imageView.sd_setImage(with: url, placeholderImage: placeholder, context: localImageContext)
+        let url: URL?
+        if iconUrl.isEmpty {
+            url = nil
+        } else if let remoteURL = URL(string: iconUrl), remoteURL.scheme != nil {
+            imageView.sd_setImage(with: remoteURL, placeholderImage: placeholder, options: .lowPriority)
+            return
+        } else if iconUrl == (iconUrl as NSString).lastPathComponent, iconUrl != ".." {
+            url = AppDelegate.current.sessionHost.signedInClient?.groupIconsURL.appendingPathComponent(iconUrl)
+        } else {
+            url = nil
         }
+        imageView.sd_setImage(with: url, placeholderImage: placeholder, context: localImageContext)
     }
     
-    func setImage(user: ParticipantUser) {
-        setImage(with: user.userAvatarUrl, userId: user.userId, name: user.userFullName)
-    }
-    
-    func setImage(with user: Account) {
-        setImage(with: user.avatarURL, userId: user.userID, name: user.fullName)
+    func setImage(with account: Account) {
+        setImage(with: account.avatarURL, userId: account.userID, name: account.fullName)
     }
     
     func setImage(with user: User) {
-        setImage(with: user.avatarUrl ?? "", userId: user.userId, name: user.fullName ?? "")
+        setImage(with: user.avatarURL ?? "", userId: user.userID, name: user.fullName ?? "")
     }
     
     func setImage(with user: UserItem) {
@@ -110,7 +108,7 @@ class AvatarImageView: UIView {
     }
     
     func setImage(user: UserResponse) {
-        setImage(with: user.avatarUrl, userId: user.userId, name: user.fullName)
+        setImage(with: user.avatarURL, userId: user.userID, name: user.fullName)
     }
     
     func setImage(app: App) {

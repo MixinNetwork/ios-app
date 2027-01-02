@@ -1,6 +1,7 @@
 import UIKit
-import MixinServices
+import MixinClient
 
+@MainActor
 protocol PaymentUserGroupCellDelegate: AnyObject {
     func paymentUserGroupCell(_ cell: PaymentUserGroupCell, didSelectMessengerUser item: UserItem)
 }

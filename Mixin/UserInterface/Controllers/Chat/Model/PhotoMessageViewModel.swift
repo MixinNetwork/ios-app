@@ -1,10 +1,11 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 class PhotoMessageViewModel: PhotoRepresentableMessageViewModel, AttachmentLoadingViewModel {
     
-    class var captionFont: UIFont {
-        MessageFontSet.normalContent.scaled
+    var captionFont: UIFont {
+        fonts.normalContent
     }
     
     class var captionTextColor: UIColor {
@@ -12,24 +13,7 @@ class PhotoMessageViewModel: PhotoRepresentableMessageViewModel, AttachmentLoadi
     }
     
     var transcriptId: String?
-    var isLoading = false
     var progress: Double?
-    var downloadIsTriggeredByUser = false
-    
-    var shouldAutoDownload: Bool {
-        switch AppGroupUserDefaults.User.autoDownloadPhotos {
-        case .never:
-            return false
-        case .wifi:
-            return ReachabilityManger.shared.isReachableOnEthernetOrWiFi
-        case .wifiAndCellular:
-            return true
-        }
-    }
-    
-    var automaticallyLoadsAttachment: Bool {
-        return !shouldUpload && shouldAutoDownload
-    }
     
     var showPlayIconOnMediaStatusDone: Bool {
         return false
@@ -38,9 +22,9 @@ class PhotoMessageViewModel: PhotoRepresentableMessageViewModel, AttachmentLoadi
     var attachmentURL: URL? {
         if let mediaUrl = message.mediaUrl, !mediaUrl.isEmpty {
             if let tid = transcriptId {
-                return AttachmentContainer.url(transcriptId: tid, filename: mediaUrl)
+                return client?.attachments.transcriptFileURL(transcriptID: tid, filename: mediaUrl)
             } else if !mediaUrl.hasPrefix("http") {
-                return AttachmentContainer.url(for: .photos, filename: mediaUrl)
+                return client?.attachments.fileURL(for: .photos, filename: mediaUrl)
             } else {
                 return nil
             }
@@ -87,7 +71,7 @@ class PhotoMessageViewModel: PhotoRepresentableMessageViewModel, AttachmentLoadi
     
     var captionAttributedString: NSAttributedString {
         let str = NSMutableAttributedString(string: captionRawContent)
-        str.setAttributes([.font: Self.captionFont, .foregroundColor: Self.captionTextColor],
+        str.setAttributes([.font: captionFont, .foregroundColor: Self.captionTextColor],
                           range: NSRange(location: 0, length: str.length))
         for linkRange in captionLinkRanges {
             str.addAttribute(.link, value: linkRange.url, range: linkRange.range)
@@ -96,8 +80,8 @@ class PhotoMessageViewModel: PhotoRepresentableMessageViewModel, AttachmentLoadi
         return NSAttributedString(attributedString: str)
     }
     
-    override init(message: MessageItem) {
-        super.init(message: message)
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
+        super.init(message: message, fonts: fonts)
         updateOperationButtonStyle()
         layoutPosition = imageWithRatioMaybeAnArticle(contentRatio) ? .relativeOffset(0) : .center
     }
@@ -140,7 +124,7 @@ class PhotoMessageViewModel: PhotoRepresentableMessageViewModel, AttachmentLoadi
                 var descent: CGFloat = 0
                 var leading: CGFloat = 0
                 let lineWidth = ceil(CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading) - CTLineGetTrailingWhitespaceWidth(line)))
-                let lineHeight = max(Self.captionFont.lineHeight, ascent + descent + leading)
+                let lineHeight = max(captionFont.lineHeight, ascent + descent + leading)
                 
                 size.height += lineHeight
                 size.width = max(size.width, lineWidth)
@@ -335,51 +319,5 @@ class PhotoMessageViewModel: PhotoRepresentableMessageViewModel, AttachmentLoadi
         return ranges
     }
     
-    func beginAttachmentLoading(isTriggeredByUser: Bool) {
-        downloadIsTriggeredByUser = isTriggeredByUser
-        defer {
-            updateOperationButtonStyle()
-        }
-        guard shouldBeginAttachmentLoading(isTriggeredByUser: isTriggeredByUser) else {
-            return
-        }
-        updateMediaStatus(message: message, status: .PENDING)
-        let message = Message.createMessage(message: self.message)
-        if shouldUpload {
-            if transcriptId != nil {
-                assertionFailure()
-            } else {
-                let job = ImageUploadJob(message: message)
-                UploaderQueue.shared.addJob(job: job)
-            }
-        } else {
-            let job = AttachmentDownloadJob(transcriptId: transcriptId, messageId: message.messageId)
-            ConcurrentJobQueue.shared.addJob(job: job)
-        }
-        isLoading = true
-    }
-    
-    func cancelAttachmentLoading(isTriggeredByUser: Bool) {
-        guard mediaStatus == MediaStatus.PENDING.rawValue else {
-            return
-        }
-        guard isTriggeredByUser || (!downloadIsTriggeredByUser && !shouldUpload) else {
-            return
-        }
-        if shouldUpload {
-            if transcriptId != nil {
-                assertionFailure()
-            } else {
-                let id = ImageUploadJob.jobId(messageId: message.messageId)
-                UploaderQueue.shared.cancelJob(jobId: id)
-            }
-        } else {
-            let id = AttachmentDownloadJob.jobId(transcriptId: transcriptId, messageId: message.messageId)
-            ConcurrentJobQueue.shared.cancelJob(jobId: id)
-        }
-        if isTriggeredByUser {
-            updateMediaStatus(message: message, status: .CANCELED)
-        }
-    }
     
 }

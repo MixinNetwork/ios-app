@@ -1,9 +1,20 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class MixinAuthorizationsViewController: AuthorizationsViewController<MixinAuthorizationsContentViewController> {
     
+    let session: SignedInSession
+    
     private var isDataLoaded = false
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -13,9 +24,9 @@ class MixinAuthorizationsViewController: AuthorizationsViewController<MixinAutho
     }
     
     override func reloadData() {
-        AuthorizeAPI.authorizations { [weak self] (result) in
-            switch result {
-            case let .success(response):
+        Task { [weak self, client = session.client] in
+            do {
+                let response = try await client.http.authorizations(appID: nil)
                 if let self = self {
                     self.contentViewController.authorizations = response
                     self.networkIndicatorView.stopAnimating()
@@ -27,7 +38,7 @@ class MixinAuthorizationsViewController: AuthorizationsViewController<MixinAutho
                     self.isDataLoaded = true
                     self.search(self.searchBoxView.textField)
                 }
-            case let .failure(error):
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 import MapKit
 
 class LocationMessageViewModel: ImageMessageViewModel {
@@ -25,9 +25,9 @@ class LocationMessageViewModel: ImageMessageViewModel {
     var labelsLeadingConstant: CGFloat = 20
     var maskFrame: CGRect = .zero
     
-    override init(message: MessageItem) {
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
         hasAddress = message.location?.address != nil
-        super.init(message: message)
+        super.init(message: message, fonts: fonts)
     }
     
     override func layout(width: CGFloat, style: MessageViewModel.Style) {

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class GroupCallConfirmationViewController: CallViewController {
     
@@ -9,9 +9,9 @@ class GroupCallConfirmationViewController: CallViewController {
         R.string.localizable.title_participants_count(members.count)
     }
     
-    init(conversation: ConversationItem, service: CallService) {
+    init(conversation: ConversationItem, presenter: CallPresenter) {
         self.conversation = conversation
-        super.init(service: service)
+        super.init(presenter: presenter)
     }
     
     required init?(coder: NSCoder) {
@@ -35,39 +35,49 @@ class GroupCallConfirmationViewController: CallViewController {
     }
     
     override func minimizeAction(_ sender: Any) {
-        hideContentView {
-            self.service.removeViewControllerAsContainersChildIfNeeded(self)
+        hideContentView { [weak self] in
+            guard let self else {
+                return
+            }
+            self.presenter?.removeViewControllerAsContainersChildIfNeeded(self)
         }
     }
     
     override func acceptAction(_ sender: Any) {
-        service.makeGroupCall(conversation: conversation, invitees: [])
+        presenter?.makeGroupCall(conversation: conversation, invitees: [])
     }
     
     override func learnMoreAboutEncryption() {
         guard let navigationController = UIApplication.shared.homeNavigationController else {
             return
         }
-        hideContentView {
-            self.service.removeViewControllerAsContainersChildIfNeeded(self)
+        hideContentView { [weak self] in
+            guard let self else {
+                return
+            }
+            self.presenter?.removeViewControllerAsContainersChildIfNeeded(self)
             navigationController.pushWebViewController(
                 context: .init(conversationID: "", initialURL: .aboutEncryption)
             )
         }
     }
     
-    func loadMembers(with userIds: [String]) {
-        DispatchQueue.global().async {
-            let members = UserDAO.shared.getUsers(with: userIds)
-            DispatchQueue.main.async {
-                self.members = members
-                if self.isViewLoaded {
-                    self.membersCollectionView.reloadData()
-                    self.membersCountLabel.text = R.string.localizable.title_participants_count(members.count)
-                    self.view.setNeedsLayout()
-                    self.view.layoutIfNeeded()
-                    self.updateMembersCountLabel()
-                }
+    func loadMembers(with userIDs: [String]) {
+        guard let client = presenter?.client else {
+            return
+        }
+        Task { @MainActor [weak self] in
+            let members = (try? await client.users.fetchItems(ids: userIDs)) ?? []
+            guard let self else {
+                return
+            }
+            self.members = members
+            if self.isViewLoaded {
+                self.membersCollectionView.reloadData()
+                self.membersCountLabel.text = R.string.localizable.title_participants_count(members.count)
+                self.view.setNeedsLayout()
+                self.view.layoutIfNeeded()
+                self.updateMembersCountLabel()
             }
         }
     }

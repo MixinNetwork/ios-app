@@ -1,6 +1,6 @@
+import MixinFoundation
 import UIKit
 import SDWebImage
-import MixinServices
 
 class SharedMediaCell: UICollectionViewCell {
     

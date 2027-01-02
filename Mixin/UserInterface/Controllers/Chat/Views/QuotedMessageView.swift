@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 class QuotedMessageView: UIView {
     
@@ -24,7 +23,6 @@ class QuotedMessageView: UIView {
         backgroundImageView.image = R.image.bg_chat_quote()
         addSubview(backgroundImageView)
         
-        titleLabel.font = MessageFontSet.quoteTitle.scaled
         titleLabel.adjustsFontForContentSizeCategory = true
         addSubview(titleLabel)
         
@@ -52,6 +50,7 @@ class QuotedMessageView: UIView {
         titleLabel.frame = viewModel.titleFrame
         iconImageView.frame = viewModel.iconFrame
         subtitleLabel.frame = viewModel.subtitleFrame
+        titleLabel.font = viewModel.titleFont
         subtitleLabel.font = viewModel.subtitleFont
         imageView.frame = viewModel.imageFrame
         avatarImageView.frame = viewModel.imageFrame
@@ -83,7 +82,7 @@ class QuotedMessageView: UIView {
             case let .liveCover(url), let .purgableSticker(url):
                 imageView.sd_setImage(with: url, placeholderImage: nil, options: .decodeFirstFrameOnly)
             case let .persistentSticker(url):
-                imageView.sd_setImage(with: url, placeholderImage: nil, options: .decodeFirstFrameOnly, context: persistentStickerContext)
+                imageView.sd_setImage(with: url, placeholderImage: nil, options: .decodeFirstFrameOnly, context: [.customManager: StickerStore.manager])
             case let .user(url, userId, name):
                 avatarImageView.setImage(with: url, userId: userId, name: name)
             case let .thumbnail(thumbnail):

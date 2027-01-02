@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class ConversationCircleEditorViewController: UITableViewController {
     
@@ -20,18 +20,37 @@ class ConversationCircleEditorViewController: UITableViewController {
         return view
     }()
     
-    private var conversationId = ""
-    private var ownerId: String?
-    private var subordinateCircles: [CircleItem] = []
-    private var otherCircles: [CircleItem] = []
+    private let client: MixinClient
+    private let conversationID: String
+    private let ownerID: String?
     
-    class func instance(name: String, conversationId: String, ownerId: String?, subordinateCircles: [CircleItem]) -> UIViewController {
-        let vc = ConversationCircleEditorViewController(style: .grouped)
-        vc.conversationId = conversationId
-        vc.ownerId = ownerId
-        vc.subordinateCircles = subordinateCircles
-        vc.title = R.string.localizable.circle_title(name)
-        return vc
+    private var subordinateCircles: [UserStore.Circles.Summary]
+    private var otherCircles: [UserStore.Circles.Summary] = []
+    private var loadTask: Task<Void, Never>?
+    private var eventsTask: Task<Void, Never>?
+    
+    init(
+        client: MixinClient,
+        name: String,
+        conversationID: String,
+        ownerID: String?,
+        subordinateCircles: [UserStore.Circles.Summary],
+    ) {
+        self.client = client
+        self.conversationID = conversationID
+        self.ownerID = ownerID
+        self.subordinateCircles = subordinateCircles
+        super.init(style: .grouped)
+        title = R.string.localizable.circle_title(name)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
+    deinit {
+        loadTask?.cancel()
+        eventsTask?.cancel()
     }
     
     override func viewDidLoad() {
@@ -52,29 +71,39 @@ class ConversationCircleEditorViewController: UITableViewController {
         tableView.register(R.nib.circleCell)
         tableView.register(ConversationCircleEditorFooterView.self,
                            forHeaderFooterViewReuseIdentifier: footerReuseId)
+        eventsTask = Task { [weak self, events = client.eventsSync()] in
+            for await event in events {
+                switch event {
+                case .circleUpdated, .circleDeleted, .circleConversationsChanged:
+                    self?.reloadData()
+                default:
+                    break
+                }
+            }
+        }
         reloadData()
-        NotificationCenter.default.addObserver(self, selector: #selector(reloadData), name: CircleConversationDAO.circleConversationsDidChangeNotification, object: nil)
     }
     
-    @objc func reloadData() {
-        let conversationId = self.conversationId
-        let userId = self.ownerId
-        DispatchQueue.global().async { [weak self] in
-            let allCircles = CircleDAO.shared.circles()
-            let subordinateCircles = CircleDAO.shared.circles(of: conversationId, userId: userId)
-            let otherCircles = allCircles.filter({ !subordinateCircles.contains($0) })
-            DispatchQueue.main.async {
-                guard let self = self else {
+    private func reloadData() {
+        loadTask?.cancel()
+        loadTask = Task { [weak self, client, conversationID, ownerID] in
+            do {
+                let circles = try await client.circles.summaries(conversationID: conversationID, userID: ownerID)
+                guard let self, !Task.isCancelled else {
                     return
                 }
-                self.subordinateCircles = subordinateCircles
-                self.otherCircles = otherCircles
-                self.tableView.tableFooterView = nil
-                self.tableView.reloadData()
-                self.tableView.layoutIfNeeded()
-                if allCircles.isEmpty {
-                    self.hintFooterView.frame.size.height = 300
-                    self.tableView.tableFooterView = self.hintFooterView
+                subordinateCircles = circles.filter(\.containsConversation)
+                otherCircles = circles.filter { !$0.containsConversation }
+                tableView.tableFooterView = nil
+                tableView.reloadData()
+                tableView.layoutIfNeeded()
+                if circles.isEmpty {
+                    hintFooterView.frame.size.height = 300
+                    tableView.tableFooterView = hintFooterView
+                }
+            } catch {
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
         }
@@ -94,43 +123,46 @@ class ConversationCircleEditorViewController: UITableViewController {
     private func performAddCircle(name: String) {
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        CircleAPI.create(name: name) { (result) in
-            switch result {
-            case .success(let circle):
-                DispatchQueue.global().async {
-                    CircleDAO.shared.save(circle: circle)
-                    self.addThisConversationIntoCircle(circleId: circle.circleId, hud: hud)
-                }
-            case .failure(let error):
+        Task {
+            do {
+                let response = try await client.http.createCircle(name: name)
+                try Task.checkCancellation()
+                let circle = Circle(circleID: response.circleID, name: response.name, createdAt: response.createdAt)
+                try await client.circles.save(circle)
+                await updateMembership(circleID: circle.circleID, adding: true, hud: hud)
+            } catch {
                 hud.set(style: .error, text: error.localizedDescription)
                 hud.scheduleAutoHidden()
             }
         }
     }
     
-    private func addThisConversationIntoCircle(circleId: String, hud: Hud) {
-        let completion = { [weak self] (result: MixinAPI.Result<[CircleConversation]>) in
-            switch result {
-            case .success(let objects):
-                DispatchQueue.global().async {
-                    CircleConversationDAO.shared.save(circleId: circleId, objects: objects)
-                    DispatchQueue.main.sync {
-                        self?.reloadData()
-                        hud.set(style: .notification, text: R.string.localizable.saved())
-                        hud.scheduleAutoHidden()
-                    }
-                }
-            case .failure(let error):
-                hud.set(style: .error, text: error.localizedDescription)
-                hud.scheduleAutoHidden()
+    private func updateMembership(circleID: String, adding: Bool, hud: Hud) async {
+        do {
+            let memberships = try await client.http.updateCircleMembership(
+                circleID: circleID,
+                conversationID: conversationID,
+                userID: ownerID,
+                adding: adding,
+            )
+            try Task.checkCancellation()
+            if adding {
+                try await client.circles.saveMemberships(
+                    memberships.map { ($0.circleID, $0.conversationID, $0.userID, $0.createdAt) },
+                )
+            } else {
+                try await client.circles.removeMembership(
+                    circleID: circleID,
+                    conversationID: conversationID,
+                    userID: ownerID,
+                )
             }
+            reloadData()
+            hud.set(style: .notification, text: R.string.localizable.saved())
+        } catch {
+            hud.set(style: .error, text: error.localizedDescription)
         }
-        let requests = [ConversationCircleRequest(action: .ADD, circleId: circleId)]
-        if let userId = ownerId {
-            CircleAPI.updateCircles(forUserWith: userId, requests: requests, completion: completion)
-        } else {
-            CircleAPI.updateCircles(forConversationWith: conversationId, requests: requests, completion: completion)
-        }
+        hud.scheduleAutoHidden()
     }
     
 }
@@ -147,7 +179,7 @@ extension ConversationCircleEditorViewController {
     
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.circle, for: indexPath)!
-        let circle: CircleItem
+        let circle: UserStore.Circles.Summary
         if indexPath.section == 0 {
             circle = subordinateCircles[indexPath.row]
             cell.circleEditingStyle = .delete
@@ -155,7 +187,7 @@ extension ConversationCircleEditorViewController {
             circle = otherCircles[indexPath.row]
             cell.circleEditingStyle = .insert
         }
-        cell.setImagePatternColor(id: circle.circleId)
+        cell.setImagePatternColor(id: circle.circleID)
         cell.titleLabel.text = circle.name
         cell.subtitleLabel.text = R.string.localizable.circle_subtitle_count(circle.conversationCount)
         cell.delegate = self
@@ -204,67 +236,12 @@ extension ConversationCircleEditorViewController: CircleCellDelegate {
         guard let indexPath = tableView.indexPath(for: cell) else {
             return
         }
-        let conversationId = self.conversationId
+        let adding = indexPath.section != 0
+        let circle = adding ? otherCircles[indexPath.row] : subordinateCircles[indexPath.row]
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        let completion: (MixinAPI.Result<[CircleConversation]>) -> Void
-        let requests: [ConversationCircleRequest]
-        
-        if indexPath.section == 0 {
-            let circle = subordinateCircles[indexPath.row]
-            requests = [ConversationCircleRequest(action: .REMOVE, circleId: circle.circleId)]
-            completion = { (result) in
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        CircleConversationDAO.shared.delete(circleId: circle.circleId,
-                                                            conversationId: conversationId)
-                        DispatchQueue.main.sync {
-                            hud.set(style: .notification, text: R.string.localizable.saved())
-                            hud.scheduleAutoHidden()
-                            if let index = self.subordinateCircles.firstIndex(where: { $0.circleId == circle.circleId }) {
-                                let circle = self.subordinateCircles.remove(at: index)
-                                circle.conversationCount -= 1
-                                self.otherCircles.insert(circle, at: 0)
-                            }
-                            self.tableView.reloadData()
-                        }
-                    }
-                case .failure(let error):
-                    hud.set(style: .error, text: error.localizedDescription)
-                    hud.scheduleAutoHidden()
-                }
-            }
-        } else {
-            let circle = otherCircles[indexPath.row]
-            requests = [ConversationCircleRequest(action: .ADD, circleId: circle.circleId)]
-            completion = { (result) in
-                switch result {
-                case .success(let objects):
-                    DispatchQueue.global().async {
-                        CircleConversationDAO.shared.save(circleId: circle.circleId, objects: objects)
-                        DispatchQueue.main.sync {
-                            hud.set(style: .notification, text: R.string.localizable.saved())
-                            hud.scheduleAutoHidden()
-                            if let index = self.otherCircles.firstIndex(where: { $0.circleId == circle.circleId }) {
-                                let circle = self.otherCircles.remove(at: index)
-                                circle.conversationCount += 1
-                                self.subordinateCircles.append(circle)
-                            }
-                            self.tableView.reloadData()
-                        }
-                    }
-                case .failure(let error):
-                    hud.set(style: .error, text: error.localizedDescription)
-                    hud.scheduleAutoHidden()
-                }
-            }
-        }
-        
-        if let userId = ownerId {
-            CircleAPI.updateCircles(forUserWith: userId, requests: requests, completion: completion)
-        } else {
-            CircleAPI.updateCircles(forConversationWith: conversationId, requests: requests, completion: completion)
+        Task {
+            await updateMembership(circleID: circle.circleID, adding: adding, hud: hud)
         }
     }
     

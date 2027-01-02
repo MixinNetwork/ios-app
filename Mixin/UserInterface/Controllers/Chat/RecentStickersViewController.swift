@@ -1,5 +1,5 @@
+import MixinStorage
 import UIKit
-import MixinServices
 
 class RecentStickersViewController: StickersViewController {
     
@@ -42,7 +42,7 @@ class RecentStickersViewController: StickersViewController {
     }
     
     private func insert(sticker: StickerItem) {
-        if let index = stickers.firstIndex(where: { $0.stickerId == sticker.stickerId }) {
+        if let index = stickers.firstIndex(where: { $0.stickerID == sticker.stickerID }) {
             collectionView.performBatchUpdates({
                 stickers.remove(at: index)
                 stickers.insert(sticker, at: 0)

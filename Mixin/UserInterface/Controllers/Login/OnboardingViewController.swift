@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 final class OnboardingViewController: UIViewController {
     
@@ -11,6 +12,7 @@ final class OnboardingViewController: UIViewController {
     
     @IBOutlet weak var actionsBottomConstraint: NSLayoutConstraint!
     
+    private let client: OnboardingClient
     private let banners: [Banner] = [
         Banner(
             image: R.image.onboarding_mixin()!,
@@ -49,8 +51,8 @@ final class OnboardingViewController: UIViewController {
     
     private weak var bannerAutoScrollingTimer: Timer?
     
-    init() {
-        Logger.redirectLogsToLogin = true
+    init(client: OnboardingClient) {
+        self.client = client
         let nib = R.nib.onboardingView
         super.init(nibName: nib.name, bundle: nib.bundle)
     }
@@ -115,7 +117,10 @@ final class OnboardingViewController: UIViewController {
         collectionView.delegate = self
         collectionView.reloadData()
         
-        Logger.login.info(category: "Onboarding", message: "App \(Bundle.main.fullVersion) onboards, device: \(Device.current.machineName) \(ProcessInfo.processInfo.operatingSystemVersionString), id: \(Device.current.id)")
+        client.logs.login.info(
+            category: "Onboarding",
+            message: "App \(Bundle.main.fullVersion) onboards, device: \(Device.current.machineName) \(ProcessInfo.processInfo.operatingSystemVersionString)",
+        )
     }
     
     override func viewWillAppear(_ animated: Bool) {
@@ -139,16 +144,16 @@ final class OnboardingViewController: UIViewController {
     }
     
     @IBAction func signUp(_ sender: Any) {
-        AppsFlyerService.shared.configure()
-        let intro = CreateAccountIntroductionViewController(signUpSource: "landing")
+        AppsFlyerService.shared.configure(logger: client.logs.general)
+        let intro = CreateAccountIntroductionViewController(client: client, signUpSource: "landing")
         present(intro, animated: true)
     }
     
     @IBAction func signIn(_ sender: Any) {
-        AppsFlyerService.shared.configure()
-        let methods = SignInMethodSelectorViewController()
+        AppsFlyerService.shared.configure(logger: client.logs.general)
+        let methods = SignInMethodSelectorViewController(client: client)
         navigationController?.pushViewController(methods, animated: true)
-        Logger.login.info(category: "Onboarding", message: "Sign in")
+        client.logs.login.info(category: "Onboarding", message: "Sign in")
     }
     
 }

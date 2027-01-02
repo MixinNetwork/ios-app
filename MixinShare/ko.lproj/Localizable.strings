@@ -1,7 +1,11 @@
 
 "action_cancel" = "취소";
+"done" = "완료";
+"sending" = "보내는 중";
 
 "chat_forward_chats" = "채팅";
 "chat_forward_contacts" = "연락처";
 
 "search_placeholder_contact" = "Mixin ID, 이름, 전화번호";
+
+"open_main_app_to_finish_sharing" = "Mixin을 열어 공유를 완료하세요.";

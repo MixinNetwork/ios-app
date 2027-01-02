@@ -1,8 +1,10 @@
 import Foundation
-import MixinServices
+import MixinClient
 
+@MainActor
 final class PrivacyWalletPendingDepositObserver {
     
+    @MainActor
     protocol Delegate: AnyObject {
         
         func privacyWalletPendingDepositObserver(
@@ -15,10 +17,11 @@ final class PrivacyWalletPendingDepositObserver {
     
     weak var delegate: Delegate?
     
-    private let delegationQueue: DispatchQueue
+    private let client: MixinClient
+    private var reloadTask: Task<Void, Never>?
     
-    init(delegationQueue: DispatchQueue) {
-        self.delegationQueue = delegationQueue
+    init(client: MixinClient) {
+        self.client = client
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadPendingDeposits),
@@ -27,55 +30,51 @@ final class PrivacyWalletPendingDepositObserver {
         )
     }
     
+    deinit {
+        reloadTask?.cancel()
+    }
+    
     @objc func reloadPendingDeposits() {
-        DispatchQueue.global().async { [weak self, delegationQueue] in
-            let snapshots = SafeSnapshotDAO.shared.snapshots(assetID: nil, pending: true, limit: nil)
-            let assetIDs = Set(snapshots.map(\.assetID))
-            let tokens = TokenDAO.shared.tokens(with: assetIDs)
-            delegationQueue.async {
-                guard let self else {
-                    return
+        reloadTask?.cancel()
+        reloadTask = Task { [weak self, client] in
+            do {
+                let cached = try await client.pendingSnapshots()
+                let cachedTokens = try await client.tokens(with: Set(cached.map(\.assetID)))
+                try Task.checkCancellation()
+                if let self {
+                    self.delegate?.privacyWalletPendingDepositObserver(self, didUpdateWith: cachedTokens, snapshots: cached)
                 }
-                self.delegate?.privacyWalletPendingDepositObserver(
-                    self,
-                    didUpdateWith: tokens,
-                    snapshots: snapshots
+                let deposits = try await client.http.safePendingDeposits(assetID: nil)
+                try Task.checkCancellation()
+                let snapshots = try await client.pendingSnapshots(
+                    from: deposits,
+                    token: nil,
+                    userID: client.userID,
                 )
-            }
-            SafeAPI.allDeposits(queue: .global()) { result in
-                guard case .success(let deposits) = result else {
-                    return
-                }
-                let myDeposits = DepositFilter.myDeposits(from: deposits)
-                let assetIDs = Set(myDeposits.map(\.assetID))
-                
-                var tokens = TokenDAO.shared.tokens(with: assetIDs)
-                let missingAssetIDs = TokenDAO.shared.inexistAssetIDs(in: assetIDs)
-                if !missingAssetIDs.isEmpty {
-                    switch SafeAPI.assets(ids: missingAssetIDs) {
-                    case .failure(let error):
-                        Logger.general.debug(category: "Wallet", message: "\(error)")
-                    case .success(let missingTokens):
-                        TokenDAO.shared.save(assets: missingTokens)
-                        tokens.append(contentsOf: missingTokens)
+                let ids = Set(snapshots.map(\.assetID))
+                let missing = try await client.missingAssetIDs(in: ids)
+                if !missing.isEmpty {
+                    do {
+                        let tokens = try await client.http.safeTokens(ids: missing)
+                        try await client.tokens.save(tokens)
+                    } catch {
+                        guard !MixinClientError.isLifecycleInterruption(error) else {
+                            return
+                        }
                     }
                 }
-                
-                SafeSnapshotDAO.shared.replaceAllPendingSnapshots(with: myDeposits)
-                let newSnapshots = myDeposits.map(SafeSnapshot.init(pendingDeposit:))
-                if snapshots.isEmpty && newSnapshots.isEmpty {
+                try Task.checkCancellation()
+                try await client.replaceSnapshots(pendingFor: nil, with: snapshots)
+                guard !cached.isEmpty || !snapshots.isEmpty else {
                     return
                 }
-                delegationQueue.async {
-                    guard let self else {
-                        return
-                    }
-                    self.delegate?.privacyWalletPendingDepositObserver(
-                        self,
-                        didUpdateWith: tokens,
-                        snapshots: newSnapshots
-                    )
+                let tokens = try await client.tokens(with: ids)
+                try Task.checkCancellation()
+                if let self {
+                    self.delegate?.privacyWalletPendingDepositObserver(self, didUpdateWith: tokens, snapshots: snapshots)
                 }
+            } catch {
+                client.logs.reportWalletError(error, category: "PrivacyWalletPendingDepositObserver")
             }
         }
     }

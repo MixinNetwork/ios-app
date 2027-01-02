@@ -1,7 +1,8 @@
 import UIKit
-import MixinServices
 
 class StickersAlbumPreviewViewController: ResizablePopupViewController {
+    
+    private var stickerStore: StickerStore!
     
     @IBOutlet weak var backgroundButton: UIButton!
     @IBOutlet weak var titleLabel: UILabel!
@@ -24,8 +25,9 @@ class StickersAlbumPreviewViewController: ResizablePopupViewController {
     private let cellCountPerRow = 3
     private let defaultCountOfRows = 3
     
-    class func instance(with albumItem: AlbumItem) -> StickersAlbumPreviewViewController {
+    class func instance(stickerStore: StickerStore, with albumItem: AlbumItem) -> StickersAlbumPreviewViewController {
         let vc = R.storyboard.chat.stickers_album_preview()!
+        vc.stickerStore = stickerStore
         vc.albumItem = albumItem
         return vc
     }
@@ -108,9 +110,9 @@ class StickersAlbumPreviewViewController: ResizablePopupViewController {
     
     @IBAction func stickerButtonAction(_ sender: Any) {
         if albumItem.isAdded {
-            StickerStore.remove(item: albumItem)
+            self.stickerStore.setAdded(false, item: albumItem)
         } else {
-            StickerStore.add(item: albumItem)
+            self.stickerStore.setAdded(true, item: albumItem)
         }
         albumItem.isAdded.toggle()
         updateStickerActionButton()

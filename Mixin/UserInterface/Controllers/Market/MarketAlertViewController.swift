@@ -1,7 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class MarketAlertViewController: UIViewController {
+    
+    let session: SignedInSession
     
     weak var tableView: UITableView!
     
@@ -9,6 +11,15 @@ class MarketAlertViewController: UIViewController {
     
     private var viewModels: [MarketAlertViewModel] = []
     private var expandedCoinIDs: Set<String> = []
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard is not supported")
+    }
     
     override func loadView() {
         view = UIView()
@@ -41,28 +52,36 @@ class MarketAlertViewController: UIViewController {
     }
     
     func reloadData(alerts: [MarketAlert]) {
-        assert(!Thread.isMainThread)
-        let viewModels: [MarketAlertViewModel]
-        if alerts.isEmpty {
-            viewModels = []
-        } else {
-            var alerts = alerts
-            let coinIDs = Array(Set(alerts.map(\.coinID)))
-            let coins = MarketDAO.shared.marketAlertCoins(coinIDs: coinIDs)
-            viewModels = coins.map { coin in
-                var alertsForCurrentToken: [MarketAlert] = []
-                alerts.removeAll { alert in
-                    if alert.coinID == coin.coinID {
-                        alertsForCurrentToken.append(alert)
-                        return true
-                    } else {
-                        return false
-                    }
+        Task { [weak self, client = session.client] in
+            let viewModels: [MarketAlertViewModel]
+            if alerts.isEmpty {
+                viewModels = []
+            } else {
+                var alerts = alerts
+                let coinIDs = Array(Set(alerts.map(\.coinID)))
+                let coins: [MarketAlertCoin]
+                do {
+                    coins = try await client.marketAlertCoins(coinIDs: coinIDs)
+                } catch {
+                    client.logs.reportWalletError(error, category: "MarketAlertViewController")
+                    return
                 }
-                return MarketAlertViewModel(coin: coin, alerts: alertsForCurrentToken)
+                viewModels = coins.map { coin in
+                    var alertsForCurrentToken: [MarketAlert] = []
+                    alerts.removeAll { alert in
+                        if alert.coinID == coin.coinID {
+                            alertsForCurrentToken.append(alert)
+                            return true
+                        } else {
+                            return false
+                        }
+                    }
+                    return MarketAlertViewModel(coin: coin, alerts: alertsForCurrentToken)
+                }
             }
-        }
-        DispatchQueue.main.async {
+            guard let self else {
+                return
+            }
             if self.expandedCoinIDs.isEmpty, let viewModel = viewModels.first {
                 self.expandedCoinIDs.insert(viewModel.coin.coinID)
             }
@@ -142,27 +161,21 @@ extension MarketAlertViewController: MarketAlertTokenCell.Delegate {
     ) {
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        RouteAPI.postAction(alertID: alert.alertID, action: action) { result in
-            switch result {
-            case .success:
+        Task { [session] in
+            do {
+                try await session.route.markets.postAlertAction(alertID: alert.alertID, action: action)
                 switch action {
                 case .pause:
-                    DispatchQueue.global().async {
-                        MarketAlertDAO.shared.update(alertID: alert.alertID, status: .paused)
-                    }
+                    try await session.client.updateMarketAlert(id: alert.alertID, status: .paused)
                     hud.set(style: .notification, text: R.string.localizable.paused())
                 case .resume:
-                    DispatchQueue.global().async {
-                        MarketAlertDAO.shared.update(alertID: alert.alertID, status: .running)
-                    }
+                    try await session.client.updateMarketAlert(id: alert.alertID, status: .running)
                     hud.set(style: .notification, text: R.string.localizable.resumed())
                 case .delete:
-                    DispatchQueue.global().async {
-                        MarketAlertDAO.shared.deleteAlert(id: alert.alertID)
-                    }
+                    try await session.client.deleteMarketAlert(id: alert.alertID)
                     hud.set(style: .notification, text: R.string.localizable.deleted())
                 }
-            case .failure(let error):
+            } catch {
                 hud.set(style: .error, text: error.localizedDescription)
             }
             hud.scheduleAutoHidden()
@@ -174,7 +187,11 @@ extension MarketAlertViewController: MarketAlertTokenCell.Delegate {
         wantsToEdit alert: MarketAlert,
         coin: MarketAlertCoin
     ) {
-        let editor = EditMarketAlertViewController(coin: coin, alert: alert)
+        let editor = EditMarketAlertViewController(
+            session: session,
+            coin: coin,
+            alert: alert,
+        )
         navigationController?.pushViewController(editor, animated: true)
     }
     

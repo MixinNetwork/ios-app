@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class PerpetualActivitiesViewController: UIViewController {
     
@@ -7,6 +7,8 @@ final class PerpetualActivitiesViewController: UIViewController {
         case value
         case activities
     }
+    
+    let session: SignedInSession
     
     private let wallet: Wallet
     private let positionsLoader: PerpetualPositionLoader
@@ -18,10 +20,12 @@ final class PerpetualActivitiesViewController: UIViewController {
     private var viewModels: [PerpetualOrderViewModel]?
     private var loadNextPageIndexPath: IndexPath?
     
-    init(wallet: Wallet) {
+    init(session: SignedInSession, wallet: Wallet) {
+        self.session = session
         self.wallet = wallet
         self.positionsLoader = PerpetualPositionLoader(
-            walletID: wallet.tradingWalletID
+            session: session,
+            walletID: wallet.tradingWalletID(userID: session.client.userID)
         )
         super.init(nibName: nil, bundle: nil)
     }
@@ -109,9 +113,9 @@ final class PerpetualActivitiesViewController: UIViewController {
     }
     
     @objc private func reloadData() {
-        DispatchQueue.global().async { [weak self] in
-            let value = PerpsOrderDAO.shared.activitiesValue()
-            DispatchQueue.main.async {
+        Task { [session, weak self] in
+            do {
+                let value = try await session.perpsStore.orders.activitiesValue()
                 guard let self else {
                     return
                 }
@@ -121,6 +125,8 @@ final class PerpetualActivitiesViewController: UIViewController {
                         IndexSet(integer: Section.value.rawValue)
                     )
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PerpetualActivitiesViewController")
             }
         }
         loadNextPageIndexPath = nil
@@ -128,20 +134,20 @@ final class PerpetualActivitiesViewController: UIViewController {
     }
     
     private func loadNextPage(offset: String?) {
-        DispatchQueue.global().async { [wallet, pageCount, weak self] in
-            let orderItems = PerpsOrderDAO.shared.orderItems(
-                offsetCreatedAt: offset,
-                limit: pageCount
-            )
-            let viewModels = orderItems.compactMap { item in
-                PerpetualOrderViewModel(wallet: wallet, order: item)
-            }
-            let hasMore = orderItems.count == pageCount
-            if offset != nil, viewModels.isEmpty {
-                // Last page is empty
-                return
-            }
-            DispatchQueue.main.async {
+        Task { [session, wallet, pageCount, weak self] in
+            do {
+                let orderItems = try await session.perpsStore.orders.orderItems(
+                    offsetCreatedAt: offset,
+                    limit: pageCount
+                )
+                let viewModels = orderItems.compactMap { item in
+                    PerpetualOrderViewModel(wallet: wallet, order: item)
+                }
+                let hasMore = orderItems.count == pageCount
+                if offset != nil, viewModels.isEmpty {
+                    // Last page is empty
+                    return
+                }
                 guard let self else {
                     return
                 }
@@ -171,6 +177,8 @@ final class PerpetualActivitiesViewController: UIViewController {
                         section: Section.activities.rawValue
                     )
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PerpetualActivitiesViewController")
             }
         }
     }
@@ -258,9 +266,9 @@ extension PerpetualActivitiesViewController: UICollectionViewDelegate {
                 return
             }
             let viewModel = viewModels[indexPath.item]
-            let activity = PerpetualOrderViewController(wallet: wallet, viewModel: viewModel)
+            let activity = PerpetualOrderViewController(session: session, wallet: wallet, viewModel: viewModel)
             navigationController?.pushViewController(activity, animated: true)
-            reporter.report(event: .tradePerpsActivityDetail, tags: ["source": "perps_activity_list"])
+            EventReporting.report(event: .tradePerpsActivityDetail, tags: ["source": "perps_activity_list"])
         }
     }
     

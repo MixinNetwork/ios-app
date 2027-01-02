@@ -1,7 +1,7 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
-import MixinServices
+import MixinClient
 
 protocol PlaylistManagerDelegate: AnyObject {
     func playlistManager(_ manager: PlaylistManager, willPlay item: PlaylistItem)
@@ -70,6 +70,7 @@ class PlaylistManager: NSObject {
     }
     
     private let queue = DispatchQueue(label: "one.mixin.messenger.PlaylistManager")
+    private let networkMonitor = NetworkPathMonitor()
     private let notificationCenter = NotificationCenter.default
     private let infoCenter = MPNowPlayingInfoCenter.default()
     private let commandCenter = MPRemoteCommandCenter.shared()
@@ -79,6 +80,10 @@ class PlaylistManager: NSObject {
     
     // becomes nil on stop
     private var playingItemIndex: Int?
+    
+    // Changes when the playback is requested, paused, stopped or moved to another item.
+    // A pending audio session activation starts playback only if it's unchanged.
+    private var playbackRequestID: UInt = 0
     
     private var cells: [String: NSHashTable<UITableViewCell>] = [:]
     private var loadedItemIds: Set<String> = []
@@ -162,22 +167,7 @@ class PlaylistManager: NSObject {
         super.init()
         player.automaticallyWaitsToMinimizeStalling = false
         player.actionAtItemEnd = .pause
-        notificationCenter.addObserver(self,
-                                       selector: #selector(messageDAODidInsertMessage(_:)),
-                                       name: MessageDAO.didInsertMessageNotification,
-                                       object: nil)
-        notificationCenter.addObserver(self,
-                                       selector: #selector(messageDAOWillDeleteMessage(_:)),
-                                       name: MessageDAO.willDeleteMessageNotification,
-                                       object: nil)
-        notificationCenter.addObserver(self,
-                                       selector: #selector(conversationDAOWillClearConversation(_:)),
-                                       name: ConversationDAO.willClearConversationNotification,
-                                       object: nil)
-        notificationCenter.addObserver(self,
-                                       selector: #selector(messageServiceWillRecallMessage(_:)),
-                                       name: SendMessageService.willRecallMessageNotification,
-                                       object: nil)
+        networkMonitor.start(onAvailabilityChange: { _ in })
     }
     
     deinit {
@@ -206,37 +196,42 @@ class PlaylistManager: NSObject {
             return
         }
         
-        // Returns true on success, false on failed
-        func activateAudioSession() -> Bool {
-            do {
-                try AudioSession.shared.activate(client: self) { (session) in
-                    try session.setCategory(.playback, mode: .default, options: [])
+        playbackRequestID &+= 1
+        let requestID = playbackRequestID
+        
+        func startPlayingAfterAudioSessionActivated() {
+            queue.async {
+                let isActivated: Bool
+                do {
+                    try AudioSession.shared.activate(client: self) { (session) in
+                        try session.setCategory(.playback, mode: .default, options: [])
+                    }
+                    isActivated = true
+                } catch {
+                    isActivated = false
                 }
-                return true
-            } catch {
-                return false
+                DispatchQueue.main.sync {
+                    guard self.playbackRequestID == requestID else {
+                        if isActivated, self.playingItem == nil {
+                            // Stopped before the activation, which left the session active
+                            try? AudioSession.shared.deactivate(client: self, notifyOthersOnDeactivation: false)
+                        }
+                        return
+                    }
+                    if isActivated {
+                        self.playerWillPlay(item: item)
+                        self.player.rate = self.playbackRate.avPlayerRate
+                    } else {
+                        self.pause()
+                    }
+                }
             }
         }
         
         if let previousItem = playingItem {
             if item.id == previousItem.id, loadedItemIds.isSuperset(of: items.map(\.id)) {
                 setAudioCellStyle(.playing, forCellsRegisteredWith: item.id)
-                queue.async {
-                    guard activateAudioSession() else {
-                        DispatchQueue.main.sync {
-                            self.setAudioCellStyle(.paused, forCellsRegisteredWith: item.id)
-                            self.playerDidPause()
-                        }
-                        return
-                    }
-                    DispatchQueue.main.sync {
-                        guard item.id == self.playingItem?.id else {
-                            return
-                        }
-                        self.playerWillPlay(item: item)
-                        self.player.rate = self.playbackRate.avPlayerRate
-                    }
-                }
+                startPlayingAfterAudioSessionActivated()
                 return
             } else {
                 setAudioCellStyle(.stopped, forCellsRegisteredWith: previousItem.id)
@@ -265,27 +260,20 @@ class PlaylistManager: NSObject {
             rebuildAvailableIndicesForShuffleMode()
         }
         
-        queue.async {
-            guard activateAudioSession() else {
-                DispatchQueue.main.sync {
-                    self.setAudioCellStyle(.paused, forCellsRegisteredWith: item.id)
-                    self.playerDidPause()
-                }
-                return
-            }
-            let playerItem = AVPlayerItem(asset: asset)
-            DispatchQueue.main.sync {
-                if let item = self.player.currentItem {
-                    self.unregisterForPlayerItemNotifications(from: item)
-                }
-                self.registerForPlayerItemNotifications(from: playerItem)
-                self.player.replaceCurrentItem(with: playerItem)
-                self.playerWillPlay(item: item)
-                self.player.rate = self.playbackRate.avPlayerRate
-                self.loadEarlierItemsIfNeeded()
-                self.loadLaterItemsIfNeeded()
-                self.downloadNextAttachmentIfNeeded()
-            }
+        // Install the item before the activation, so it's resumable if paused in the meantime
+        let playerItem = AVPlayerItem(asset: asset)
+        if let item = player.currentItem {
+            unregisterForPlayerItemNotifications(from: item)
+        }
+        registerForPlayerItemNotifications(from: playerItem)
+        player.pause()
+        player.replaceCurrentItem(with: playerItem)
+        startPlayingAfterAudioSessionActivated()
+        
+        loadEarlierItemsIfNeeded()
+        loadLaterItemsIfNeeded()
+        Task { @MainActor in
+            self.downloadNextAttachmentIfNeeded()
         }
     }
     
@@ -293,12 +281,14 @@ class PlaylistManager: NSObject {
         guard let item = playingItem else {
             return
         }
+        playbackRequestID &+= 1
         setAudioCellStyle(.paused, forCellsRegisteredWith: item.id)
         player.pause()
         playerDidPause()
     }
     
     func stop() {
+        playbackRequestID &+= 1
         if let item = playingItem {
             setAudioCellStyle(.stopped, forCellsRegisteredWith: item.id)
         }
@@ -433,37 +423,47 @@ extension PlaylistManager {
     }
     
     @objc private func playerItemDidPlayToEndTime(_ notification: Notification) {
-        Queue.main.autoSync {
-            switch repeatMode {
+        let work = {
+            switch self.repeatMode {
             case .repeatSingle:
-                player.seek(to: .zero)
-                player.play()
+                self.player.seek(to: .zero)
+                self.player.play()
             case .repeatList:
-                if hasNextItem {
-                    playNextItem()
+                if self.hasNextItem {
+                    self.playNextItem()
                 } else {
-                    player.seek(to: .zero) { _ in
+                    self.player.seek(to: .zero) { _ in
                         self.playOrPauseCurrentItem()
                     }
                 }
             case .shuffle:
-                if hasNextItem {
-                    playNextItem()
+                if self.hasNextItem {
+                    self.playNextItem()
                 } else {
-                    rebuildAvailableIndicesForShuffleMode()
-                    playNextItem()
+                    self.rebuildAvailableIndicesForShuffleMode()
+                    self.playNextItem()
                 }
             }
+        }
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.sync(execute: work)
         }
     }
     
     @objc private func playerItemFailedToPlayToEndTime(_ notification: Notification) {
-        Queue.main.autoSync {
-            if hasNextItem {
-                playNextItem()
+        let work = {
+            if self.hasNextItem {
+                self.playNextItem()
             } else {
-                pause()
+                self.pause()
             }
+        }
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.sync(execute: work)
         }
     }
     
@@ -755,62 +755,57 @@ extension PlaylistManager {
 // MARK: - Message update callback
 extension PlaylistManager {
     
-    @objc private func messageDAODidInsertMessage(_ notification: Notification) {
-        guard let id = notification.userInfo?[MessageDAO.UserInfoKey.conversationId] as? String else {
-            return
+    @MainActor
+    func receive(_ event: MessagingEvent, client: MixinClient) {
+        switch event {
+        case let .messageInserted(messageID, id, _):
+            guard case let .conversation(conversationID) = source, conversationID == id else {
+                return
+            }
+            guard !loadedItemIds.contains(messageID) else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let message = try? await client.messages.fetchItem(id: messageID) else {
+                    return
+                }
+                guard let self,
+                      case let .conversation(currentID) = self.source,
+                      currentID == id,
+                      !self.loadedItemIds.contains(messageID),
+                      message.isListPlayable
+                else {
+                    return
+                }
+                self.loadingLaterItemsPosition = nil // This will cancel previously dispatched loading process
+                self.didLoadLatest = false
+                self.loadLaterItemsIfNeeded()
+            }
+        case let .messageRecalled(messageID, id, _):
+            guard case let .conversation(conversationID) = source, conversationID == id else {
+                return
+            }
+            guard loadedItemIds.contains(messageID) else {
+                return
+            }
+            removeItem(with: messageID)
+        case let .messagesDeleted(id, messageIDs),
+             let .messagesExpired(id, messageIDs):
+            guard case let .conversation(conversationID) = source, conversationID == id else {
+                return
+            }
+            let deletedIDs = Set(messageIDs)
+            if !loadedItemIds.isEmpty && loadedItemIds.isSubset(of: deletedIDs) {
+                stop()
+                removeAllItems()
+            } else {
+                for messageID in messageIDs where loadedItemIds.contains(messageID) {
+                    removeItem(with: messageID)
+                }
+            }
+        default:
+            break
         }
-        guard case let .conversation(conversationId) = source, conversationId == id else {
-            return
-        }
-        guard let message = notification.userInfo?[MessageDAO.UserInfoKey.message] as? MessageItem else {
-            return
-        }
-        guard !loadedItemIds.contains(message.messageId), message.isListPlayable else {
-            return
-        }
-        loadingLaterItemsPosition = nil // This will cancel previously dispatched loading process
-        didLoadLatest = false
-        loadLaterItemsIfNeeded()
-    }
-    
-    @objc private func messageDAOWillDeleteMessage(_ notification: Notification) {
-        guard let messageId = notification.userInfo?[MessageDAO.UserInfoKey.messageId] as? String else {
-            return
-        }
-        guard case .conversation = source else {
-            return
-        }
-        removeItem(with: messageId)
-    }
-    
-    @objc private func conversationDAOWillClearConversation(_ notification: Notification) {
-        guard let id = notification.userInfo?[ConversationDAO.conversationIdUserInfoKey] as? String else {
-            return
-        }
-        guard case let .conversation(conversationId) = source, conversationId == id else {
-            return
-        }
-        stop()
-        removeAllItems()
-    }
-    
-    @objc private func messageServiceWillRecallMessage(_ notification: Notification) {
-        guard let userInfo = notification.userInfo else {
-            return
-        }
-        guard let id = userInfo[SendMessageService.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard case let .conversation(conversationId) = source, conversationId == id else {
-            return
-        }
-        guard let messageId = userInfo[SendMessageService.UserInfoKey.messageId] as? String else {
-            return
-        }
-        guard loadedItemIds.contains(messageId) else {
-            return
-        }
-        removeItem(with: messageId)
     }
     
 }
@@ -829,32 +824,41 @@ extension PlaylistManager {
             return
         }
         loadingEarlierItemsPosition = position.id
-        DispatchQueue.global().async {
-            let newItems = MessageDAO.shared.getPlaylistItems(ofConversationWith: conversationId,
-                                                              aboveMessageWith: position.id)
+        Task { @MainActor [weak self] in
+            guard let client = AppDelegate.current.sessionHost.signedInClient else {
+                self?.loadingEarlierItemsPosition = nil
+                return
+            }
+            let newItems = (try? await client.playlistItems(
+                conversationID: conversationId,
+                aboveMessageID: position.id,
+                attachments: client.attachments,
+            )) ?? []
             let newItemIds = newItems.map(\.id)
-            DispatchQueue.main.sync {
-                guard self.loadingEarlierItemsPosition == position.id else {
-                    return
-                }
-                if self.repeatMode == .shuffle {
-                    self.availableIndicesInShuffleMode = Set(self.availableIndicesInShuffleMode.map { $0 + newItems.count })
-                    for (index, item) in newItems.enumerated() {
-                        if item.asset != nil {
-                            self.availableIndicesInShuffleMode.insert(index)
-                        }
+            guard let self,
+                  self.loadingEarlierItemsPosition == position.id,
+                  AppDelegate.current.sessionHost.signedInClient === client
+            else {
+                return
+            }
+            if self.repeatMode == .shuffle {
+                self.availableIndicesInShuffleMode = Set(self.availableIndicesInShuffleMode.map { $0 + newItems.count })
+                for (index, item) in newItems.enumerated() {
+                    if item.asset != nil {
+                        self.availableIndicesInShuffleMode.insert(index)
                     }
                 }
-                if let index = self.playingItemIndex {
-                    self.playingItemIndex = index + newItems.count
-                }
-                self.items.insert(contentsOf: newItems, at: 0)
-                self.loadedItemIds.formUnion(newItemIds)
-                self.loadingEarlierItemsPosition = nil
-                self.didLoadEarliest = true
-                self.delegate?.playlistManager(self, didLoadEarlierItems: newItems)
-                self.commandCenter.previousTrackCommand.isEnabled = self.hasPreviousItem
             }
+            if let index = self.playingItemIndex {
+                self.playingItemIndex = index + newItems.count
+            }
+            self.items.insert(contentsOf: newItems, at: 0)
+            self.loadedItemIds.formUnion(newItemIds)
+            self.loadingEarlierItemsPosition = nil
+            self.didLoadEarliest = true
+            self.delegate?.playlistManager(self, didLoadEarlierItems: newItems)
+            self.commandCenter.previousTrackCommand.isEnabled = self.hasPreviousItem
+            self.commandCenter.nextTrackCommand.isEnabled = self.hasNextItem
         }
     }
     
@@ -869,29 +873,38 @@ extension PlaylistManager {
             return
         }
         loadingLaterItemsPosition = position.id
-        DispatchQueue.global().async {
-            let newItems = MessageDAO.shared.getPlaylistItems(ofConversationWith: conversationId,
-                                                              belowMessageWith: position.id)
+        Task { @MainActor [weak self] in
+            guard let client = AppDelegate.current.sessionHost.signedInClient else {
+                self?.loadingLaterItemsPosition = nil
+                return
+            }
+            let newItems = (try? await client.playlistItems(
+                conversationID: conversationId,
+                belowMessageID: position.id,
+                attachments: client.attachments,
+            )) ?? []
             let newItemIds = newItems.map(\.id)
-            DispatchQueue.main.sync {
-                guard self.loadingLaterItemsPosition == position.id else {
-                    return
-                }
-                if self.repeatMode == .shuffle {
-                    for (index, item) in newItems.enumerated() {
-                        if item.asset != nil {
-                            self.availableIndicesInShuffleMode.insert(self.items.count + index)
-                        }
+            guard let self,
+                  self.loadingLaterItemsPosition == position.id,
+                  AppDelegate.current.sessionHost.signedInClient === client
+            else {
+                return
+            }
+            if self.repeatMode == .shuffle {
+                for (index, item) in newItems.enumerated() {
+                    if item.asset != nil {
+                        self.availableIndicesInShuffleMode.insert(self.items.count + index)
                     }
                 }
-                self.items.append(contentsOf: newItems)
-                self.loadedItemIds.formUnion(newItemIds)
-                self.loadingLaterItemsPosition = nil
-                self.didLoadLatest = true
-                self.delegate?.playlistManager(self, didLoadLaterItems: newItems)
-                self.downloadNextAttachmentIfNeeded()
-                self.commandCenter.previousTrackCommand.isEnabled = self.hasNextItem
             }
+            self.items.append(contentsOf: newItems)
+            self.loadedItemIds.formUnion(newItemIds)
+            self.loadingLaterItemsPosition = nil
+            self.didLoadLatest = true
+            self.delegate?.playlistManager(self, didLoadLaterItems: newItems)
+            self.downloadNextAttachmentIfNeeded()
+            self.commandCenter.previousTrackCommand.isEnabled = self.hasPreviousItem
+            self.commandCenter.nextTrackCommand.isEnabled = self.hasNextItem
         }
     }
     
@@ -906,6 +919,7 @@ extension PlaylistManager {
         if let item = playingItem {
             setAudioCellStyle(.stopped, forCellsRegisteredWith: item.id)
         }
+        playbackRequestID &+= 1
         let playerItem = AVPlayerItem(asset: asset)
         playingItemIndex = index
         if let item = player.currentItem {
@@ -936,13 +950,19 @@ extension PlaylistManager {
         }
     }
     
+    @MainActor
     private func downloadNextAttachmentIfNeeded() {
+        guard let client = AppDelegate.current.sessionHost.signedInClient else {
+            return
+        }
+        let rawSetting = client.userDefaults.user[.autoDownloadFilesRawValue]
+        let setting = AppGroupUserDefaults.User.AutoDownload(rawValue: rawSetting) ?? .never
         let shouldDownload: Bool
-        switch AppGroupUserDefaults.User.autoDownloadFiles {
+        switch setting {
         case .never:
             shouldDownload = false
         case .wifi:
-            shouldDownload = ReachabilityManger.shared.isReachableOnEthernetOrWiFi
+            shouldDownload = networkMonitor.currentStatus?.isWiFiOrEthernet ?? false
         case .wifiAndCellular:
             shouldDownload = true
         }

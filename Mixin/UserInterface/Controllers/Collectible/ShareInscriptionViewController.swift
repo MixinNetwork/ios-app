@@ -1,6 +1,6 @@
 import UIKit
 import LinkPresentation
-import MixinServices
+import MixinClient
 
 final class ShareInscriptionViewController: ShareViewAsPictureViewController<ShareInscriptionAsPictureView> {
     

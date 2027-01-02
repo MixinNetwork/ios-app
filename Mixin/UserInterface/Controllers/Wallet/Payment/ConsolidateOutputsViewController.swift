@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ConsolidateOutputsViewController: UIViewController {
     
@@ -11,12 +11,15 @@ final class ConsolidateOutputsViewController: UIViewController {
     @IBOutlet weak var contentStackView: UIStackView!
     @IBOutlet weak var iconImageView: UIImageView!
     
+    let session: SignedInSession
+    
     var onCompletion: ((Result) -> Void)?
     
     private let token: MixinTokenItem
     private let traceID = UUID().uuidString.lowercased()
     
-    init(token: MixinTokenItem) {
+    init(session: SignedInSession, token: MixinTokenItem) {
+        self.session = session
         self.token = token
         let nib = R.nib.consolidateOutputsView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -57,38 +60,42 @@ extension ConsolidateOutputsViewController: AuthenticationIntent {
     ) {
         Task {
             do {
-                guard let account = LoginManager.shared.account else {
-                    return
+                let account = await session.client.account
+                let me = UserItem.createUser(
+                    userId: account.userID,
+                    fullName: account.fullName,
+                    identityNumber: account.identityNumber,
+                    avatarUrl: account.avatarURL,
+                    appId: nil,
+                    membership: account.userMembership,
+                )
+                guard let outputs = try await session.utxoService.collectConsolidationOutputs(kernelAssetID: token.kernelAssetID) else {
+                    throw HTTPClient.HTTPClientError.response(.insufficientPool)
                 }
-                let me = UserItem.createUser(from: account)
-                let outputs = UTXOService.shared.collectConsolidationOutputs(kernelAssetID: token.kernelAssetID)
                 let operation = TransferPaymentOperation.consolidation(
+                    session: session,
                     traceID: traceID,
                     outputs: outputs,
                     destination: .user(me),
                     token: token
                 )
                 try await operation.start(pin: pin)
-                await MainActor.run {
-                    completion(.success)
-                    controller.presentingViewController?.dismiss(animated: true, completion: { [onCompletion] in
-                        onCompletion?(.success)
-                    })
-                }
+                completion(.success)
+                controller.presentingViewController?.dismiss(animated: true, completion: { [onCompletion] in
+                    onCompletion?(.success)
+                })
             } catch {
-                Logger.general.error(category: "Consolidation", message: "Failed to consolidate: \(error)")
+                session.client.logs.general.error(category: "Consolidation", message: "Failed to consolidate: \(error)")
                 let action: AuthenticationViewController.RetryAction
                 switch error {
-                case MixinAPIResponseError.malformedPin, MixinAPIResponseError.incorrectPin, MixinAPIResponseError.insufficientPool, MixinAPIResponseError.internalServerError:
+                case HTTPClient.HTTPClientError.response(.malformedPin), HTTPClient.HTTPClientError.response(.incorrectPIN), HTTPClient.HTTPClientError.response(.insufficientPool), HTTPClient.HTTPClientError.response(.internalServerError):
                     action = .inputPINAgain
-                case MixinAPIResponseError.notRegisteredToSafe:
+                case HTTPClient.HTTPClientError.response(.notRegisteredToSafe):
                     action = .notAllowed
                 default:
                     action = .notAllowed
                 }
-                await MainActor.run {
-                    completion(.failure(error: error, retry: action))
-                }
+                completion(.failure(error: error, retry: action))
             }
         }
     }

@@ -1,5 +1,6 @@
-import Foundation
-import MixinServices
+import MessagingEngine
+import UIKit
+import MixinClient
 
 extension MessageCategory {
     
@@ -28,9 +29,9 @@ extension MessageCategory {
             return R.image.ic_message_transfer()
         } else if ["WEBRTC_", "KRAKEN_"].contains(where: category.hasPrefix(_:)) {
             return R.image.ic_message_call()
-        } else if category == MessageCategory.MESSAGE_RECALL.rawValue {
+        } else if category == MessageCategory.messageRecall.rawValue {
             return R.image.ic_message_recalled()
-        } else if category == MessageCategory.APP_BUTTON_GROUP.rawValue || category == MessageCategory.APP_CARD.rawValue {
+        } else if category == MessageCategory.appButtonGroup.rawValue || category == MessageCategory.appCard.rawValue {
             return R.image.ic_message_bot_menu()
         } else {
             return nil

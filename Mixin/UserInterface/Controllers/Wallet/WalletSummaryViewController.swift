@@ -1,6 +1,6 @@
 import UIKit
+import MixinClient
 import SafariServices
-import MixinServices
 
 final class WalletSummaryViewController: UIViewController {
     
@@ -18,6 +18,8 @@ final class WalletSummaryViewController: UIViewController {
         target: self,
         action: #selector(showMoreActions(_:)),
     )
+    
+    let session: SignedInSession
     
     private var categorySelectorSizeObserver: NSKeyValueObservation?
     private var categorySelectorController: CategorySelectorController!
@@ -37,7 +39,8 @@ final class WalletSummaryViewController: UIViewController {
     private weak var collectionView: UICollectionView!
     private weak var tipsPageControl: UIPageControl?
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
         let nib = R.nib.walletSummaryView
         super.init(nibName: nib.name, bundle: nib.bundle)
     }
@@ -63,12 +66,13 @@ final class WalletSummaryViewController: UIViewController {
         }
         navigationItem.leftBarButtonItem = titleItem
         
-        addWalletItem.compatibleBadge = BadgeManager.shared.hasViewed(identifier: .addWalletAction) ? nil : .unread
-        moreItem.compatibleBadge = BadgeManager.shared.hasViewed(identifier: .addressBook) ? nil : .unread
+        addWalletItem.compatibleBadge = session.badges.hasViewed(.addWalletAction) ? nil : .unread
+        moreItem.compatibleBadge = session.badges.hasViewed(.addressBook) ? nil : .unread
         navigationItem.rightBarButtonItems = [moreItem, addWalletItem]
         
         categorySelectorLayout.itemSize = UICollectionViewFlowLayout.automaticSize
         categorySelectorController = CategorySelectorController(
+            session: session,
             collectionView: categorySelectorCollectionView
         )
         categorySelectorCollectionView.register(R.nib.segmentCell)
@@ -163,21 +167,20 @@ final class WalletSummaryViewController: UIViewController {
         collectionView.delegate = self
         
         let category = WalletDisplayCategory(
-            rawValue: AppGroupUserDefaults.Wallet.lastSelectedCategory
+            rawValue: session.client.userDefaults.wallet[.lastSelectedCategory]
         ) ?? .all
         categorySelectorController.select(category: category)
         
         let notificationCenter: NotificationCenter = .default
         let reloadDataNotifications = [
-            Currency.currentCurrencyDidChangeNotification,
-            TokenDAO.tokensDidChangeNotification,
-            TokenExtraDAO.tokenVisibilityDidChangeNotification,
+            AppSessionHost.fiatCurrencyDidChangeNotification,
+            UserStore.Tokens.didChangeNotification,
+            UserStore.Tokens.visibilityDidChangeNotification,
             UTXOService.balanceDidUpdateNotification,
             Web3WalletDAO.walletsDidSaveNotification,
             Web3WalletDAO.walletsDidDeleteNotification,
             Web3TokenDAO.tokensDidChangeNotification,
             Web3TokenExtraDAO.tokenVisibilityDidChangeNotification,
-            LoginManager.accountDidChangeNotification,
         ]
         for notification in reloadDataNotifications {
             notificationCenter.addObserver(
@@ -200,25 +203,24 @@ final class WalletSummaryViewController: UIViewController {
         notificationCenter.addObserver(
             self,
             selector: #selector(reloadSafeWallets(_:)),
-            name: ReloadSafeWalletsJob.safeWalletsDidUpdateNotification,
+            name: ReloadSafeWalletsTask.didUpdateNotification,
             object: nil
         )
         notificationCenter.addObserver(
             self,
             selector: #selector(reloadSafeWallets(_:)),
-            name: ReloadSafeWalletsJob.safeWalletsFailedToUpdateNotification,
+            name: ReloadSafeWalletsTask.failedToUpdateNotification,
             object: nil
         )
-        let reloadSafeWallets = ReloadSafeWalletsJob()
-        ConcurrentJobQueue.shared.addJob(job: reloadSafeWallets)
+        session.managedTasks.submit(ReloadSafeWalletsTask())
     }
     
     @objc private func addWallet(_ sender: Any) {
         addWalletItem.compatibleBadge = nil
-        BadgeManager.shared.setHasViewed(identifier: .addWalletAction)
-        let selector = AddWalletMethodSelectorViewController()
-        selector.onSelected = { [weak self] method in
-            let introduction = AddWalletIntroductionViewController(action: .addWallet(method))
+        session.badges.markViewed(.addWalletAction)
+        let selector = AddWalletMethodSelectorViewController(session: session)
+        selector.onSelected = { [weak self, session] method in
+            let introduction = AddWalletIntroductionViewController(session: session, action: .addWallet(method))
             self?.navigationController?.pushViewController(introduction, animated: true)
         }
         present(selector, animated: true)
@@ -228,8 +230,8 @@ final class WalletSummaryViewController: UIViewController {
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: R.string.localizable.address_book(), style: .default, handler: { _ in
             self.moreItem.compatibleBadge = nil
-            BadgeManager.shared.setHasViewed(identifier: .addressBook)
-            self.present(AddressBookViewController(intent: .manage), animated: true)
+            self.session.badges.markViewed(.addressBook)
+            self.present(AddressBookViewController(session: self.session, intent: .manage), animated: true)
         }))
         if #available(iOS 26.0, *), let source = sender as? UIBarButtonItem {
             sheet.popoverPresentationController?.sourceItem = source
@@ -243,13 +245,13 @@ final class WalletSummaryViewController: UIViewController {
         let introductionsBefore = self.introductions
         let introductionsAfter = {
             var introductions: [WalletIntroductionCell.Content] = []
-            if !AppGroupUserDefaults.Wallet.hasViewedPrivacyWalletIntroduction {
+            if !session.client.userDefaults.wallet[.hasViewedPrivacyWalletIntroduction] {
                 introductions.append(.privacy)
             }
-            if !AppGroupUserDefaults.Wallet.hasViewedClassicWalletIntroduction {
+            if !session.client.userDefaults.wallet[.hasViewedClassicWalletIntroduction] {
                 introductions.append(.classic)
             }
-            if !AppGroupUserDefaults.Wallet.hasViewedSafeWalletIntroduction {
+            if !session.client.userDefaults.wallet[.hasViewedSafeWalletIntroduction] {
                 introductions.append(.safe)
             }
             return introductions
@@ -304,47 +306,45 @@ final class WalletSummaryViewController: UIViewController {
     }
     
     @objc private func reloadData() {
-        DispatchQueue.global().async {
-            let privacyWalletDigest = TokenDAO.shared.walletDigest()
-            let commonWalletDigests = Web3WalletDAO.shared.walletDigests()
-            let safeWalletDigests = SafeWalletDAO.shared.walletDigests()
-            let pages: [WalletDisplayCategory: CategoryPage] = WalletDisplayCategory.categorize(
-                digests: [privacyWalletDigest] + commonWalletDigests + safeWalletDigests
-            ).reduce(into: [:]) { (results, element) in
-                let (category, allDigests) = element
-                guard !allDigests.isEmpty else {
-                    return
-                }
-                let summarizingDigests = switch category {
-                case .all, .created, .imported, .watching:
-                    allDigests
-                case .safe:
-                    allDigests.filter { digest in
-                        switch digest.wallet {
-                        case .privacy, .common:
-                            false
-                        case .safe(let wallet):
-                            wallet.role == .known(.owner)
+        Task { [session] in
+            do {
+                let privacyWalletDigest = try await session.client.walletDigest()
+                let commonWalletDigests = try await session.web3Store.wallets.walletDigests()
+                let safeWalletDigests = try await session.web3Store.safeWallets.walletDigests()
+                let pages: [WalletDisplayCategory: CategoryPage] = WalletDisplayCategory.categorize(
+                    digests: [privacyWalletDigest] + commonWalletDigests + safeWalletDigests
+                ).reduce(into: [:]) { (results, element) in
+                    let (category, allDigests) = element
+                    guard !allDigests.isEmpty else {
+                        return
+                    }
+                    let summarizingDigests = switch category {
+                    case .all, .created, .imported, .watching:
+                        allDigests
+                    case .safe:
+                        allDigests.filter { digest in
+                            switch digest.wallet {
+                            case .privacy, .common:
+                                false
+                            case .safe(let wallet):
+                                wallet.role == .known(.owner)
+                            }
                         }
                     }
+                    let summary = WalletSummary(digests: summarizingDigests)
+                    results[category] = CategoryPage(summary: summary, digests: allDigests)
                 }
-                let summary = WalletSummary(digests: summarizingDigests)
-                results[category] = CategoryPage(summary: summary, digests: allDigests)
-            }
-            var secretAvailableWalletIDs: Set<String> = Set(
-                AppGroupKeychain.allImportedMnemonics().keys
-            )
-            secretAvailableWalletIDs.formUnion(
-                AppGroupKeychain.allImportedPrivateKey().keys
-            )
-            DispatchQueue.main.async {
+                let secretAvailableWalletIDs = try await session.client.secrets { try $0.importedWalletIDs() }
+                let plan = await session.client.account.userMembership?.unexpiredPlan
                 self.pages = pages
                 self.secretAvailableWalletIDs = secretAvailableWalletIDs
-                self.unexpiredPlan = LoginManager.shared.account?.membership?.unexpiredPlan
+                self.unexpiredPlan = plan
                 if let category = self.categorySelectorController.selectedCategory {
                     self.updateSections(category: category)
                     self.collectionView.reloadData()
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "WalletSummaryViewController")
             }
         }
     }
@@ -414,7 +414,7 @@ extension WalletSummaryViewController: UICollectionViewDataSource {
             return collectionView.dequeueReusableCell(withReuseIdentifier: ReuseIdentifier.loading, for: indexPath)
         case let .summary(summary, tip):
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.wallet_summary_value, for: indexPath)!
-            cell.load(summary: summary)
+            cell.load(summary: summary, currency: session.client.fiatCurrency)
             cell.infoButton.isHidden = tip == nil
             cell.presentTip = { [weak self] (cell) in
                 guard let self else {
@@ -445,7 +445,7 @@ extension WalletSummaryViewController: UICollectionViewDataSource {
                 cell.accessory = .external
                 hasSecret = false
             }
-            cell.load(digest: digest, hasSecret: hasSecret)
+            cell.load(digest: digest, hasSecret: hasSecret, currency: session.client.fiatCurrency)
             return cell
         case .guide(let category):
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: R.reuseIdentifier.add_wallet_guide, for: indexPath)!
@@ -508,7 +508,7 @@ extension WalletSummaryViewController: UICollectionViewDelegate {
                 guard let url = URL(string: wallet.uri) else {
                     return
                 }
-                let isOpened = UrlWindow.checkUrl(url: url)
+                let isOpened = session.urlRouter.open(url, from: .other)
                 if !isOpened, let navigationController = UIApplication.shared.homeNavigationController {
                     let context = MixinWebContext(
                         conversationID: "",
@@ -543,7 +543,7 @@ extension WalletSummaryViewController: AddWalletGuideCell.Delegate {
             }
         case .upgradePlan:
             if index == 0 {
-                let buy = MembershipPlansViewController(selectedPlan: nil)
+                let buy = MembershipPlansViewController(session: session, selectedPlan: nil)
                 present(buy, animated: true)
             } else {
                 let safari = SFSafariViewController(url: .learnAboutSafe)
@@ -565,7 +565,7 @@ extension WalletSummaryViewController: AddWalletGuideCell.Delegate {
 extension WalletSummaryViewController: WalletSummaryViewController.CategorySelectorControllerDelegate {
     
     func categorySelectorController(_ controller: CategorySelectorController, didSelectCategory category: WalletDisplayCategory) {
-        AppGroupUserDefaults.Wallet.lastSelectedCategory = category.rawValue
+        session.client.userDefaults.wallet[.lastSelectedCategory] = category.rawValue
         updateSections(category: category)
         collectionView.reloadData()
     }
@@ -598,7 +598,10 @@ extension WalletSummaryViewController {
             .all, .created, .imported, .watching, .safe
         ]
         
-        init(collectionView: UICollectionView) {
+        private let session: SignedInSession
+        
+        init(session: SignedInSession, collectionView: UICollectionView) {
+            self.session = session
             self.collectionView = collectionView
             super.init()
         }
@@ -621,7 +624,7 @@ extension WalletSummaryViewController {
             cell.label.text = category.localizedName
             switch category {
             case .safe:
-                cell.badgeView.isHidden = BadgeManager.shared.hasViewed(identifier: .safeVault)
+                cell.badgeView.isHidden = session.badges.hasViewed(.safeVault)
             default:
                 cell.badgeView.isHidden = true
             }
@@ -636,7 +639,7 @@ extension WalletSummaryViewController {
             let category = categories[indexPath.item]
             switch category {
             case .safe:
-                BadgeManager.shared.setHasViewed(identifier: .safeVault)
+                session.badges.markViewed(.safeVault)
                 if let cell = collectionView.cellForItem(at: indexPath) as? SegmentCell {
                     cell.badgeView.isHidden = true
                 }

@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class StickerMessageViewModel: DetailInfoMessageViewModel {
     
@@ -17,7 +17,7 @@ class StickerMessageViewModel: DetailInfoMessageViewModel {
     private let contentSize: CGSize
     private let minForwarderIconLeftMargin: CGFloat = 0
     
-    override init(message: MessageItem) {
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
         let assetWidth, assetHeight: Int?
         if let width = message.assetWidth, let height = message.assetHeight, width > 0, height > 0 {
             (assetWidth, assetHeight) = (width, height)
@@ -63,7 +63,7 @@ class StickerMessageViewModel: DetailInfoMessageViewModel {
         } else {
             self.contentSize = CGSize(width: SideLength.min, height: SideLength.min)
         }
-        super.init(message: message)
+        super.init(message: message, fonts: fonts)
         backgroundImage = nil
     }
     

@@ -1,18 +1,20 @@
 import UIKit
+import MixinClient
 import OrderedCollections
-import Alamofire
-import MixinServices
 
 final class MixinTokenSelectorViewController: ChainCategorizedTokenSelectorViewController<MixinTokenItem> {
+    
+    let session: SignedInSession
     
     var onSelected: ((MixinTokenItem, PickUpLocation) -> Void)?
     
     private let intent: TokenSelectorIntent
     private let displayZeroBalanceItems: Bool
     
-    private weak var searchRequest: Request?
+    private var searchRequest: Task<Void, Never>?
     
-    init(intent: TokenSelectorIntent) {
+    init(session: SignedInSession, intent: TokenSelectorIntent) {
+        self.session = session
         self.intent = intent
         self.displayZeroBalanceItems = switch intent {
         case .send:
@@ -38,26 +40,26 @@ final class MixinTokenSelectorViewController: ChainCategorizedTokenSelectorViewC
     
     override func viewDidLoad() {
         super.viewDidLoad()
-        queue.async { [displayZeroBalanceItems] in
-            let recentAssetIDs = PropertiesDAO.shared.jsonObject(forKey: .transferRecentAssetIDs, type: [String].self) ?? []
-            let recentTokens = TokenDAO.shared.tokenItems(with: recentAssetIDs)
-                .filter(\.isDisplayable)
-                .reduce(into: [:]) { results, item in
-                    results[item.assetID] = item
+        Task { [session, displayZeroBalanceItems] in
+            do {
+                let recentAssetIDs: [String] = try await session.client.properties.jsonObject(forKey: .transferRecentAssetIDs) ?? []
+                let recentTokens = try await session.client.tokenItems(with: recentAssetIDs)
+                    .filter(\.isDisplayable)
+                    .reduce(into: [:]) { results, item in
+                        results[item.assetID] = item
+                    }
+                let orderedRecentTokens = recentAssetIDs.compactMap { id in
+                    recentTokens[id]
                 }
-            let orderedRecentTokens = recentAssetIDs.compactMap { id in
-                recentTokens[id]
-            }
-            let recentTokenChanges: [String: TokenChange] = MarketDAO.shared
-                .priceChangePercentage24H(assetIDs: recentAssetIDs)
-                .compactMapValues(TokenChange.init(change:))
-            let tokens = TokenDAO.shared.notHiddenTokens(
-                includesZeroBalanceItems: displayZeroBalanceItems,
-                limit: nil
-            )
-            let chainIDs = Set(tokens.compactMap(\.chainID))
-            let groups = Group.mixinChains(ids: chainIDs)
-            DispatchQueue.main.async {
+                let recentTokenChanges: [String: TokenChange] = try await session.client.priceChanges(assetIDs: recentAssetIDs)
+                    .compactMapValues(TokenChange.init(change:))
+                let tokens = try await session.client.tokenItems(
+                    hidden: false,
+                    includesZeroBalanceItems: displayZeroBalanceItems,
+                    limit: nil
+                )
+                let chainIDs = Set(tokens.compactMap(\.chainID))
+                let groups = Group.mixinChains(ids: chainIDs)
                 self.recentTokens = orderedRecentTokens
                 self.recentTokenChanges = recentTokenChanges
                 self.defaultTokens = tokens
@@ -69,19 +71,31 @@ final class MixinTokenSelectorViewController: ChainCategorizedTokenSelectorViewC
                     text: R.string.localizable.dont_have_assets(),
                     photo: R.image.emptyIndicator.ic_hidden_assets()!
                 )
+            } catch {
+                session.client.logs.reportWalletError(error, category: "MixinTokenSelectorViewController")
             }
         }
     }
     
     override func saveRecentsToStorage(tokens: any Sequence<MixinTokenItem>) {
-        PropertiesDAO.shared.set(
-            jsonObject: tokens.map(\.assetID),
-            forKey: .transferRecentAssetIDs
-        )
+        let ids = tokens.map(\.assetID)
+        Task {
+            do {
+                try await session.client.properties.set(jsonObject: ids, forKey: .transferRecentAssetIDs)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "MixinTokenSelectorViewController")
+            }
+        }
     }
     
     override func clearRecentsStorage() {
-        PropertiesDAO.shared.removeValue(forKey: .transferRecentAssetIDs)
+        Task {
+            do {
+                try await session.client.properties.delete(key: .transferRecentAssetIDs)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "MixinTokenSelectorViewController")
+            }
+        }
     }
     
     override func prepareForSearch(_ textField: UITextField) {
@@ -90,27 +104,27 @@ final class MixinTokenSelectorViewController: ChainCategorizedTokenSelectorViewC
     }
     
     override func search(keyword: String) {
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op, weak self, intent, displayZeroBalanceItems] in
-            guard !op.isCancelled else {
-                return
-            }
-            let comparator = TokenComparator<MixinTokenItem>(keyword: keyword)
-            let localResults = TokenDAO.shared
-                .search(
-                    keyword: keyword,
-                    includesZeroBalanceItems: displayZeroBalanceItems,
-                    sorting: false,
-                    limit: nil
-                )
-                .sorted(using: comparator)
-            let chainIDs = Set(localResults.compactMap(\.chainID))
-            let localResultGroups = Group.mixinChains(ids: chainIDs)
-            
-            guard !op.isCancelled else {
-                return
-            }
-            DispatchQueue.main.async {
+        searchRequest?.cancel()
+        searchRequest = Task { [weak self, session, intent, displayZeroBalanceItems] in
+            do {
+                guard !Task.isCancelled else {
+                    return
+                }
+                let comparator = TokenComparator<MixinTokenItem>(keyword: keyword)
+                let localResults = try await session.client
+                    .searchTokens(
+                        keyword: keyword,
+                        includesZeroBalanceItems: displayZeroBalanceItems,
+                        sorting: false,
+                        limit: nil
+                    )
+                    .sorted(using: comparator)
+                let chainIDs = Set(localResults.compactMap(\.chainID))
+                let localResultGroups = Group.mixinChains(ids: chainIDs)
+                
+                guard !Task.isCancelled else {
+                    return
+                }
                 guard let self, self.trimmedKeyword == keyword else {
                     return
                 }
@@ -138,35 +152,23 @@ final class MixinTokenSelectorViewController: ChainCategorizedTokenSelectorViewC
                     self.searchBoxView.isBusy = false
                     return
                 }
-                self.searchRequest = AssetAPI.search(
+                let results = try await session.client.http.searchWalletTokens(keyword: keyword)
+                let remoteResults = try await session.client.tokenItems(for: results)
+                try Task.checkCancellation()
+                try await self.reloadSearchResults(
                     keyword: keyword,
-                    queue: self.queue
-                ) { [weak self] result in
-                    switch result {
-                    case .success(let tokens):
-                        self?.reloadSearchResults(
-                            keyword: keyword,
-                            localResults: localResults,
-                            remoteResults: tokens,
-                            comparator: comparator
-                        )
-                    case .failure(.emptyResponse):
-                        self?.reloadSearchResults(
-                            keyword: keyword,
-                            localResults: localResults,
-                            remoteResults: [],
-                            comparator: comparator
-                        )
-                    case .failure(let error):
-                        Logger.general.debug(category: "MixinTokenSelector", message: "\(error)")
-                        DispatchQueue.main.async {
-                            self?.searchBoxView.isBusy = false
-                        }
-                    }
+                    localResults: localResults,
+                    remoteResults: remoteResults,
+                    comparator: comparator,
+                )
+            } catch {
+                guard !Task.isCancelled, let self, self.trimmedKeyword == keyword else {
+                    return
                 }
+                session.client.logs.reportWalletError(error, category: "MixinTokenSelectorViewController")
+                self.searchBoxView.isBusy = false
             }
         }
-        operationQueue.addOperation(op)
     }
     
     override func tokens(from allTokens: [MixinTokenItem], filteredBy group: Group) -> [MixinTokenItem] {
@@ -217,23 +219,16 @@ final class MixinTokenSelectorViewController: ChainCategorizedTokenSelectorViewC
     private func reloadSearchResults(
         keyword: String,
         localResults: [MixinTokenItem],
-        remoteResults: [MixinToken],
+        remoteResults: [MixinTokenItem],
         comparator: TokenComparator<MixinTokenItem>,
-    ) {
-        assert(!Thread.isMainThread)
+    ) async throws {
+        try Task.checkCancellation()
         let mixedSearchResults: (items: [MixinTokenItem], groups: OrderedSet<Group>)?
         if remoteResults.isEmpty {
             mixedSearchResults = nil
         } else {
-            let allChains = ChainDAO.shared.allChains()
-            var allItems: [String: MixinTokenItem] = remoteResults.reduce(into: [:]) { result, token in
-                let extra = TokenExtraDAO.shared.tokenExtra(assetID: token.assetID)
-                result[token.assetID] = MixinTokenItem(
-                    token: token,
-                    balance: extra?.balance ?? "0",
-                    isHidden: extra?.isHidden ?? false,
-                    chain: allChains[token.chainID],
-                )
+            var allItems = remoteResults.reduce(into: [String: MixinTokenItem]()) { result, token in
+                result[token.assetID] = token
             }
             for item in localResults where allItems[item.assetID] == nil {
                 allItems[item.assetID] = item
@@ -243,31 +238,29 @@ final class MixinTokenSelectorViewController: ChainCategorizedTokenSelectorViewC
             let groups = Group.mixinChains(ids: chainIDs)
             mixedSearchResults = (sortedAllItems, groups)
         }
-        DispatchQueue.main.async {
-            guard self.trimmedKeyword == keyword else {
-                return
-            }
-            if let mixedSearchResults {
-                self.searchResultsKeyword = keyword
-                self.searchResults = mixedSearchResults.items
-                self.searchResultGroups = mixedSearchResults.groups
-                if let group = self.selectedGroup, mixedSearchResults.groups.contains(group) {
-                    self.tokensForSelectedGroup = self.tokens(from: mixedSearchResults.items, filteredBy: group)
-                } else {
-                    self.selectedGroup = nil
-                    self.tokensForSelectedGroup = nil
-                }
-                self.collectionView.reloadData()
-                self.reloadGroupSelection()
-                self.reloadTokenSelection()
-            }
-            self.collectionView.checkEmpty(
-                dataCount: self.searchResults?.count ?? 0,
-                text: R.string.localizable.no_results(),
-                photo: R.image.emptyIndicator.ic_search_result()!
-            )
-            self.searchBoxView.isBusy = false
+        guard self.trimmedKeyword == keyword else {
+            return
         }
+        if let mixedSearchResults {
+            self.searchResultsKeyword = keyword
+            self.searchResults = mixedSearchResults.items
+            self.searchResultGroups = mixedSearchResults.groups
+            if let group = self.selectedGroup, mixedSearchResults.groups.contains(group) {
+                self.tokensForSelectedGroup = self.tokens(from: mixedSearchResults.items, filteredBy: group)
+            } else {
+                self.selectedGroup = nil
+                self.tokensForSelectedGroup = nil
+            }
+            self.collectionView.reloadData()
+            self.reloadGroupSelection()
+            self.reloadTokenSelection()
+        }
+        self.collectionView.checkEmpty(
+            dataCount: self.searchResults?.count ?? 0,
+            text: R.string.localizable.no_results(),
+            photo: R.image.emptyIndicator.ic_search_result()!
+        )
+        self.searchBoxView.isBusy = false
     }
     
 }

@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class Web3TransactionCell: ModernSelectedBackgroundCell {
     
@@ -51,13 +50,14 @@ final class Web3TransactionCell: ModernSelectedBackgroundCell {
         } else {
             switch transaction.transactionType.knownCase {
             case .transferIn, .transferOut, .swap, .unknown, .none:
-                let count = min(3, transaction.assetChanges.count)
+                let assetChanges = transaction.assetChanges
+                let count = min(3, assetChanges.count)
                 let rowStyle: RowStackView.Style = count == 1 ? .singleTransfer : .multipleTransfer
                 loadRowViews(count: count)
                 for i in 0..<count {
                     let row = rowViews[i]
                     row.style = rowStyle
-                    let change = transaction.assetChanges[i]
+                    let change = assetChanges[i]
                     row.amountLabel.text = change.amount.formatted(
                         Decimal.FormatStyle.number
                             .locale(.current)

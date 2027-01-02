@@ -1,6 +1,9 @@
 import Foundation
-import MixinServices
+import GRDB
+import MixinClient
+import MixinFoundation
 import TIP
+import MixinStorage
 
 final class TransferPaymentOperation {
     
@@ -48,6 +51,7 @@ final class TransferPaymentOperation {
         
     }
     
+    let session: SignedInSession
     let behavior: Behavior
     let traceID: String
     let spendingOutputs: UTXOService.OutputCollection
@@ -60,10 +64,12 @@ final class TransferPaymentOperation {
     private(set) var kernelTransactionHash: String?
     
     private init(
+        session: SignedInSession,
         behavior: Behavior, traceID: String, spendingOutputs: UTXOService.OutputCollection,
         destination: Payment.TransferDestination, token: MixinTokenItem, amount: Decimal,
         extra: TransferExtra, reference: String?
     ) {
+        self.session = session
         self.behavior = behavior
         self.traceID = traceID
         self.spendingOutputs = spendingOutputs
@@ -75,11 +81,13 @@ final class TransferPaymentOperation {
     }
     
     static func transfer(
+        session: SignedInSession,
         traceID: String, spendingOutputs: UTXOService.OutputCollection,
         destination: Payment.TransferDestination, token: MixinTokenItem,
         amount: Decimal, extra: TransferExtra, reference: String?
     ) -> TransferPaymentOperation {
         TransferPaymentOperation(
+            session: session,
             behavior: .transfer,
             traceID: traceID,
             spendingOutputs: spendingOutputs,
@@ -92,11 +100,13 @@ final class TransferPaymentOperation {
     }
     
     static func inscription(
+        session: SignedInSession,
         traceID: String, spendingOutputs: UTXOService.OutputCollection,
         destination: Payment.TransferDestination, token: MixinTokenItem,
         memo: String, reference: String?, context: Payment.InscriptionContext
     ) -> TransferPaymentOperation {
         TransferPaymentOperation(
+            session: session,
             behavior: .inscription(context),
             traceID: traceID,
             spendingOutputs: spendingOutputs,
@@ -109,10 +119,12 @@ final class TransferPaymentOperation {
     }
     
     static func consolidation(
+        session: SignedInSession,
         traceID: String, outputs: UTXOService.OutputCollection,
         destination: Payment.TransferDestination, token: MixinTokenItem
     ) -> TransferPaymentOperation {
         TransferPaymentOperation(
+            session: session,
             behavior: .consolidation,
             traceID: traceID,
             spendingOutputs: outputs,
@@ -125,6 +137,7 @@ final class TransferPaymentOperation {
     }
     
     static func trade(
+        session: SignedInSession,
         traceID: String,
         spendingOutputs: UTXOService.OutputCollection,
         destination: Payment.TransferDestination,
@@ -134,6 +147,7 @@ final class TransferPaymentOperation {
         reference: String?,
     ) -> TransferPaymentOperation {
         TransferPaymentOperation(
+            session: session,
             behavior: .trade,
             traceID: traceID,
             spendingOutputs: spendingOutputs,
@@ -147,15 +161,16 @@ final class TransferPaymentOperation {
     
     func start(pin: String) async throws {
         let kernelAssetID = token.kernelAssetID
-        let senderID = myUserId
+        let senderID = session.client.userID
         let amount = TokenAmountFormatter.string(from: amount)
-        Logger.general.info(category: "Transfer", message: "Transfer: \(amount) \(token.symbol), to \(destination.debugDescription), traceID: \(traceID), behavior: \(behavior.description)")
+        session.client.logs.general.info(category: "Transfer", message: "Transfer: \(amount) \(token.symbol), to \(destination.debugDescription), traceID: \(traceID), behavior: \(behavior.description)")
         
-        let spendKey = try await TIP.spendPriv(pin: pin).hexEncodedString()
-        Logger.general.info(category: "Transfer", message: "SpendKey ready")
+        let tip = session.tip
+        let spendKey = try await tip.spendPriv(pin: pin).hexEncodedString()
+        session.client.logs.general.info(category: "Transfer", message: "SpendKey ready")
         
         let spendingOutputIDs = spendingOutputs.outputs.map(\.id)
-        Logger.general.info(category: "Transfer", message: "Spending \(spendingOutputs.debugDescription), id: \(spendingOutputIDs)")
+        session.client.logs.general.info(category: "Transfer", message: "Spending \(spendingOutputs.debugDescription), id: \(spendingOutputIDs)")
         
         let inputsData = try spendingOutputs.encodeAsInputData()
         let outputKeys = try spendingOutputs.encodedKeys()
@@ -169,7 +184,7 @@ final class TransferPaymentOperation {
         case .mainnet:
             ghostKeyRequests = GhostKeyRequest.mainnetAddressTransfer(senderID: senderID, traceID: traceID)
         }
-        let ghostKeys = try await SafeAPI.ghostKeys(requests: ghostKeyRequests)
+        let ghostKeys = try await session.client.http.ghostKeys(requests: ghostKeyRequests)
         
         let receiverGhostKey = ghostKeys.first!
         let receiverKeys = receiverGhostKey.keys.joined(separator: ",")
@@ -179,7 +194,7 @@ final class TransferPaymentOperation {
         let changeKeys = changeGhostKey.keys.joined(separator: ",")
         let changeMask = changeGhostKey.mask
         
-        Logger.general.info(category: "Transfer", message: "GhostKeys ready")
+        session.client.logs.general.info(category: "Transfer", message: "GhostKeys ready")
         
         var error: NSError?
         let tx: KernelTx?
@@ -239,11 +254,11 @@ final class TransferPaymentOperation {
             throw OperationError.buildTx(error)
         }
         self.kernelTransactionHash = tx.hash
-        Logger.general.info(category: "Transfer", message: "Tx built")
+        session.client.logs.general.info(category: "Transfer", message: "Tx built")
         
         let verifyRequest = TransactionRequest(id: traceID, raw: tx.raw)
-        Logger.general.info(category: "Transfer", message: "Will verify: \(verifyRequest.id)")
-        let verifyResponses = try await SafeAPI.requestTransaction(requests: [verifyRequest])
+        session.client.logs.general.info(category: "Transfer", message: "Will verify: \(verifyRequest.id)")
+        let verifyResponses = try await session.client.http.requestTransaction(requests: [verifyRequest])
         guard let verifyResponse = verifyResponses.first(where: { $0.requestID == verifyRequest.id }) else {
             throw OperationError.invalidTransactionResponse
         }
@@ -252,9 +267,9 @@ final class TransferPaymentOperation {
         guard let signedTx, error == nil else {
             throw OperationError.sign(error)
         }
-        Logger.general.info(category: "Transfer", message: "Tx signed")
+        session.client.logs.general.info(category: "Transfer", message: "Tx signed")
         
-        let now = Date().toUTCString()
+        let now = Date().rfc3339String()
         let changeOutput: Output?
         if let change = signedTx.change {
             let output = Output(change: change,
@@ -262,14 +277,14 @@ final class TransferPaymentOperation {
                                 mask: changeMask,
                                 keys: changeGhostKey.keys,
                                 lastOutput: spendingOutputs.lastOutput)
-            Logger.general.info(category: "Transfer", message: "Created change output: \(output.id), amount: \(change.amount)")
+            session.client.logs.general.info(category: "Transfer", message: "Created change output: \(output.id), amount: \(change.amount)")
             changeOutput = output
         } else {
             changeOutput = nil
-            Logger.general.info(category: "Transfer", message: "No change")
+            session.client.logs.general.info(category: "Transfer", message: "No change")
         }
         
-        Logger.general.info(category: "Transfer", message: "Will sign outputs")
+        session.client.logs.general.info(category: "Transfer", message: "Will sign outputs")
         let rawTransactionReceiverID: String
         let snapshotOpponentID: String
         switch destination {
@@ -305,7 +320,8 @@ final class TransferPaymentOperation {
             transactionHash: signedTx.hash,
             createdAt: now,
             traceID: traceID,
-            inscriptionHash: snapshotInscriptionHash
+            inscriptionHash: snapshotInscriptionHash,
+            withdrawal: nil,
         )
         let trace: Trace?
         switch destination {
@@ -316,97 +332,79 @@ final class TransferPaymentOperation {
                           opponentId: snapshotOpponentID,
                           destination: nil,
                           tag: nil,
-                          snapshotId: snapshot.id)
+                          snapshotId: snapshot.snapshotID, createdAt: now)
         case .mainnet:
             trace = nil
         }
-        OutputDAO.shared.signOutputs(with: spendingOutputIDs) { db in
-            try changeOutput?.save(db)
+        var outputs = [changeOutput].compactMap { $0 }
+        var snapshots = [snapshot]
+        var recipientID: String?
+        var inscriptionContent: String?
+        switch destination {
+        case .user(let opponent):
+            switch behavior {
+            case .consolidation:
+                let output = Output.consolidation(
+                    hash: signedTx.hash,
+                    asset: kernelAssetID,
+                    amount: amount,
+                    mask: receiverMask,
+                    keys: receiverGhostKey.keys,
+                    createdAt: now,
+                    lastOutput: spendingOutputs.lastOutput,
+                )
+                outputs.append(output)
+                snapshots = []
+            case .inscription(let context):
+                switch context.operation {
+                case .transfer:
+                    if let data = try? JSONEncoder.default.encode(context.item) {
+                        inscriptionContent = String(data: data, encoding: .utf8)
+                    }
+                case .release:
+                    snapshots = []
+                }
+            case .transfer, .trade:
+                break
+            }
+            if opponent.isCreatedByMessenger {
+                recipientID = opponent.userId
+            }
+        case .multisig, .mainnet:
+            break
+        }
+        let assetID = token.assetID
+        try await session.client.signOutputs(with: spendingOutputIDs) { [session, outputs, snapshots, recipientID, inscriptionContent] db in
+            for output in outputs {
+                try output.save(db)
+            }
             try trace?.save(db)
-            switch destination {
-            case .user(let opponent):
-                let saveSnapshot: Bool
-                switch behavior {
-                case .consolidation:
-                    let output = Output.consolidation(hash: signedTx.hash,
-                                                      asset: kernelAssetID,
-                                                      amount: amount,
-                                                      mask: receiverMask,
-                                                      keys: receiverGhostKey.keys,
-                                                      createdAt: now,
-                                                      lastOutput: spendingOutputs.lastOutput)
-                    try output.save(db)
-                    saveSnapshot = false
-                case .inscription(let context):
-                    switch context.operation {
-                    case .transfer:
-                        saveSnapshot = true
-                    case .release:
-                        saveSnapshot = false
-                    }
-                case .transfer, .trade:
-                    saveSnapshot = true
+            try session.client.savePaymentSnapshots(snapshots, db: db)
+            if let recipientID {
+                try session.client.insertTransferMessages(
+                    for: snapshots,
+                    senderID: senderID,
+                    recipientID: recipientID,
+                    inscriptionContent: inscriptionContent,
+                    createdAt: now,
+                    db: db,
+                ) { id in
+                    session.managedTasks.submit(CreateConversationTask(conversationID: id))
                 }
-                if saveSnapshot {
-                    try SafeSnapshotDAO.shared.save(snapshot: snapshot, db: db)
-                    if opponent.isCreatedByMessenger {
-                        let receiverID = opponent.userId
-                        let conversationID = ConversationDAO.shared.makeConversationId(userId: senderID, ownerUserId: receiverID)
-                        let inscriptionItem: InscriptionItem? = switch behavior {
-                        case .transfer, .consolidation, .trade:
-                            nil
-                        case .inscription(let context):
-                            context.item
-                        }
-                        let message: Message = .createMessage(snapshot: snapshot,
-                                                              inscription: inscriptionItem,
-                                                              conversationID: conversationID,
-                                                              createdAt: now)
-                        try MessageDAO.shared.insertMessage(database: db, message: message, messageSource: MessageDAO.LocalMessageSource.transfer, silentNotification: false)
-                        if try !Conversation.exists(db, key: conversationID) {
-                            let conversation = Conversation.createConversation(conversationId: conversationID,
-                                                                               category: ConversationCategory.CONTACT.rawValue,
-                                                                               recipientId: receiverID,
-                                                                               status: ConversationStatus.START.rawValue)
-                            try conversation.save(db)
-                            db.afterNextTransaction { _ in
-                                let createConversation = CreateConversationJob(conversationId: conversationID)
-                                ConcurrentJobQueue.shared.addJob(job: createConversation)
-                            }
-                        }
-                    }
-                }
-            case .multisig, .mainnet:
-                try SafeSnapshotDAO.shared.save(snapshot: snapshot, db: db)
             }
             try rawTransaction.save(db)
-            try UTXOService.shared.updateBalance(assetID: token.assetID, kernelAssetID: kernelAssetID, db: db)
-            Logger.general.info(category: "Transfer", message: "Outputs signed")
+            try session.utxoService.updateBalance(assetID: assetID, kernelAssetID: kernelAssetID, db: db)
         }
-        
         let broadcastRequest = TransactionRequest(id: traceID, raw: signedTx.raw)
-        try await SafeAPI.withRetryingOnServerError(maxNumberOfTries: 20) {
-            Logger.general.info(category: "Transfer", message: "Will broadcast tx: \(broadcastRequest.id), hash: \(signedTx.hash)")
-            try await SafeAPI.postTransaction(requests: [broadcastRequest])
-        } shouldRetry: {
-            do {
-                _ = try await SafeAPI.transaction(id: traceID)
-                Logger.general.warn(category: "Transfer", message: "Found tx, stop retrying")
-                return false
-            } catch {
-                Logger.general.warn(category: "Transfer", message: "Keep retrying: \(error)")
-                return true
-            }
-        }
-        Logger.general.info(category: "Transfer", message: "Will sign raw txs")
-        RawTransactionDAO.shared.signRawTransactions(requestIDs: [rawTransaction.requestID])
+        _ = try await session.client.broadcast(requests: [broadcastRequest], checking: [traceID])
+        await session.markBroadcastTransactionsSigned(requestIDs: [rawTransaction.requestID])
         NotificationCenter.default.post(onMainThread: dismissSearchNotification, object: nil)
-        Logger.general.info(category: "Transfer", message: "RawTx signed")
+        session.client.logs.general.info(category: "Transfer", message: "RawTx signed")
         
         switch behavior {
         case .transfer:
-            AppGroupUserDefaults.User.hasPerformedTransfer = true
-            AppGroupUserDefaults.Wallet.defaultTransferAssetId = token.assetID
+            session.client.userDefaults.user[.hasPerformedTransfer] = true
+            session.client.userDefaults.wallet[.defaultTransferAssetID] = token.assetID
         case .consolidation, .inscription, .trade:
             break
         }

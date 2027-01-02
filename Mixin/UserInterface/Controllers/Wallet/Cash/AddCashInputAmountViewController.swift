@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class AddCashInputAmountViewController: TokenConsumingInputAmountViewController {
     
@@ -11,12 +12,13 @@ final class AddCashInputAmountViewController: TokenConsumingInputAmountViewContr
     private var receiver: UserItem?
     
     init(
+        session: SignedInSession,
         account: CashAccount,
         tokenItem: MixinTokenItem,
     ) {
         self.account = account
         self.tokenItem = tokenItem
-        super.init(token: tokenItem, precision: MixinToken.internalPrecision)
+        super.init(session: session, token: tokenItem, precision: MixinToken.internalPrecision)
     }
     
     required init?(coder: NSCoder) {
@@ -72,11 +74,8 @@ final class AddCashInputAmountViewController: TokenConsumingInputAmountViewContr
         tokenIconView.setIcon(token: tokenItem)
         tokenNameLabel.text = tokenItem.name
         tokenBalanceLabel.text = tokenItem.localizedBalanceWithSymbol
-        DispatchQueue.global().async { [receiverUserID] in
-            let cash = UserDAO.shared.getUser(userId: receiverUserID)
-            DispatchQueue.main.async {
-                self.receiver = cash
-            }
+        Task { [session] in
+            receiver = try? await session.client.users.fetchItem(id: receiverUserID)
         }
     }
     
@@ -85,23 +84,38 @@ final class AddCashInputAmountViewController: TokenConsumingInputAmountViewContr
             return
         }
         reviewButton.isBusy = true
-        if let receiver {
-            requestQuote(receiver: receiver)
-        } else {
-            UserAPI.showUser(userId: receiverUserID) { [weak self] result in
-                switch result {
-                case .success(let response):
-                    DispatchQueue.global().async {
-                        UserDAO.shared.updateUsers(users: [response])
-                    }
-                    let receiver = UserItem.createUser(from: response)
-                    if let self {
-                        self.receiver = receiver
-                        self.requestQuote(receiver: receiver)
-                    }
-                case .failure(let error):
-                    self?.updateViews(errorDescription: error.localizedDescription)
+        Task { [session] in
+            do {
+                let receiver: UserItem
+                if let cached = self.receiver {
+                    receiver = cached
+                } else {
+                    receiver = try await session.client.localOrRemoteUser(id: receiverUserID)
+                    self.receiver = receiver
                 }
+                let request = QuoteRequest(
+                    inputMint: tokenItem.assetID,
+                    outputMint: AssetID.solanaUSDC,
+                    amount: tokenAmount.formatted(MixinToken.transferCanonicalFormatStyle),
+                    slippage: Slippage(decimal: 0.01).integral,
+                    source: .mixin,
+                )
+                let response = try await session.route.spot.quote(request: request)
+                guard let receiveAmount = Decimal(string: response.outAmount, locale: .enUSPOSIX) else {
+                    updateViews(errorDescription: R.string.localizable.error_network_task_failed())
+                    return
+                }
+                if receiveAmount >= account.decimalMinAmount {
+                    prepareForPayment(receiver: receiver, receiveAmount: receiveAmount)
+                } else {
+                    updateViews(errorDescription: R.string.localizable.cash_account_invalid_amount())
+                }
+            } catch BotAPIError.response(.noAvailableQuote), BotAPIError.response(.tokenPairNotSupported) {
+                updateViews(errorDescription: R.string.localizable.cash_account_invalid_token())
+            } catch BotAPIError.response(.invalidQuoteAmount) {
+                updateViews(errorDescription: R.string.localizable.cash_account_invalid_amount())
+            } catch {
+                updateViews(errorDescription: error.localizedDescription)
             }
         }
     }
@@ -116,49 +130,13 @@ final class AddCashInputAmountViewController: TokenConsumingInputAmountViewContr
             } else {
                 let minimum = R.string.localizable.cash_account_minimum_receive(
                     account.decimalMinAmount.formatted(),
-                    Currency.usd.code
+                    FiatCurrency.usd.code
                 )
                 updateViews(errorDescription: minimum)
             }
         } else {
             insufficientBalanceLabel.text = R.string.localizable.insufficient_balance()
             reviewButton.isEnabled = false
-        }
-    }
-    
-    private func requestQuote(receiver: UserItem) {
-        let amount = tokenAmount.formatted(
-            MixinToken.transferCanonicalFormatStyle
-        )
-        let request = QuoteRequest(
-            inputMint: tokenItem.assetID,
-            outputMint: AssetID.solanaUSDC,
-            amount: amount,
-            slippage: Slippage(decimal: 0.01).integral,
-            source: .mixin
-        )
-        _ = RouteAPI.quote(request: request) { [weak self] result in
-            guard let self else {
-                return
-            }
-            switch result {
-            case .success(let response):
-                if let receiveAmount = Decimal(string: response.outAmount, locale: .enUSPOSIX) {
-                    if receiveAmount >= account.decimalMinAmount {
-                        self.prepareForPayment(receiver: receiver, receiveAmount: receiveAmount)
-                    } else {
-                        self.updateViews(errorDescription: R.string.localizable.cash_account_invalid_amount())
-                    }
-                } else {
-                    self.updateViews(errorDescription: R.string.localizable.error_network_task_failed())
-                }
-            case .failure(.response(.noAvailableQuote)), .failure(.response(.tokenPairNotSupported)):
-                self.updateViews(errorDescription: R.string.localizable.cash_account_invalid_token())
-            case .failure(.response(.invalidQuoteAmount)):
-                self.updateViews(errorDescription: R.string.localizable.cash_account_invalid_amount())
-            case .failure(let error):
-                self.updateViews(errorDescription: error.localizedDescription)
-            }
         }
     }
     
@@ -181,6 +159,7 @@ final class AddCashInputAmountViewController: TokenConsumingInputAmountViewContr
             }
         }
         payment.checkPreconditions(
+            session: session,
             transferTo: .user(receiver),
             reference: nil,
             on: self,

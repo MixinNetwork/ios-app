@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinClient
+import MixinFoundation
 import TIP
 
 enum MIXAddress {
@@ -18,29 +19,29 @@ enum MIXAddress {
             return nil
         }
         guard string.count > header.count else {
-            Logger.general.debug(category: "MIXAddress", message: "Invalid count: \(string.count)")
+            MixinLogger.debug(category: "MIXAddress", message: "Invalid count: \(string.count)")
             return nil
         }
         
         let base58Encoded = string.suffix(string.count - header.count)
         guard let data = Data(base58EncodedString: base58Encoded) else {
-            Logger.general.debug(category: "MIXAddress", message: "Base58 decoding failed: \(base58Encoded)")
+            MixinLogger.debug(category: "MIXAddress", message: "Base58 decoding failed: \(base58Encoded)")
             return nil
         }
         guard data.count > 7 else {
-            Logger.general.debug(category: "MIXAddress", message: "Invalid data count: \(data.count)")
+            MixinLogger.debug(category: "MIXAddress", message: "Invalid data count: \(data.count)")
             return nil
         }
         
         let checksumCount = 4
         let payload = data.prefix(data.count - checksumCount)
         let providedChecksum = data.suffix(checksumCount)
-        guard let calculatedChecksum = SHA3_256.hash(data: headerData + payload)?.prefix(checksumCount) else {
-            Logger.general.debug(category: "MIXAddress", message: "Unable to hash")
+        guard let calculatedChecksum = try? SHA3.sha3_256(headerData + payload).prefix(checksumCount) else {
+            MixinLogger.debug(category: "MIXAddress", message: "Unable to hash")
             return nil
         }
         guard providedChecksum == calculatedChecksum else {
-            Logger.general.debug(category: "MIXAddress", message: "Invalid checksum")
+            MixinLogger.debug(category: "MIXAddress", message: "Invalid checksum")
             return nil
         }
         
@@ -51,18 +52,18 @@ enum MIXAddress {
         let version: UInt8 = 2
         let payloadVersion: UInt8 = payload[payload.startIndex]
         guard version == payloadVersion else {
-            Logger.general.debug(category: "MIXAddress", message: "Unknown version")
+            MixinLogger.debug(category: "MIXAddress", message: "Unknown version")
             return nil
         }
         
         let threshold = Int32(payload[payload.startIndex.advanced(by: 1)])
         let membersCount: Int = Int(payload[payload.startIndex.advanced(by: 2)])
         guard threshold != 0 else {
-            Logger.general.debug(category: "MIXAddress", message: "Invalid threshold: \(threshold)")
+            MixinLogger.debug(category: "MIXAddress", message: "Invalid threshold: \(threshold)")
             return nil
         }
         guard membersCount <= 64 else {
-            Logger.general.debug(category: "MIXAddress", message: "Invalid membersCount: \(membersCount)")
+            MixinLogger.debug(category: "MIXAddress", message: "Invalid membersCount: \(membersCount)")
             return nil
         }
         
@@ -70,15 +71,18 @@ enum MIXAddress {
         switch membersData.count {
         case 16 * membersCount:
             guard threshold <= membersCount else {
-                Logger.general.debug(category: "MIXAddress", message: "Invalid threshold: \(threshold), total: \(membersCount)")
+                MixinLogger.debug(category: "MIXAddress", message: "Invalid threshold: \(threshold), total: \(membersCount)")
                 return nil
             }
-            let userIDs = (0..<membersCount).map { i in
+            var userIDs: [String] = []
+            for i in 0..<membersCount {
                 let startIndex = membersData.startIndex.advanced(by: i * UUID.dataCount)
                 let endIndex = startIndex.advanced(by: UUID.dataCount)
                 let data = membersData[startIndex..<endIndex]
-                let uuid = UUID(data: data)
-                return uuid.uuidString.lowercased()
+                guard let uuid = UUID(data: data) else {
+                    return nil
+                }
+                userIDs.append(uuid.uuidString.lowercased())
             }
             if userIDs.count == 1 {
                 self = .user(userIDs[0])
@@ -108,7 +112,7 @@ enum MIXAddress {
             }
             self = .mainnet(threshold: threshold, address: firstAddress.string())
         default:
-            Logger.general.debug(category: "MIXAddress", message: "Invalid members count: \(membersData.count)")
+            MixinLogger.debug(category: "MIXAddress", message: "Invalid members count: \(membersData.count)")
             return nil
         }
     }

@@ -1,9 +1,11 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class TransactionViewController: UIViewController {
     
     let tableView = UITableView()
+    
+    let session: SignedInSession
     
     var viewOnExplorerURL: URL? {
         nil
@@ -11,6 +13,15 @@ class TransactionViewController: UIViewController {
     
     override var canBecomeFirstResponder: Bool {
         true
+    }
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func loadView() {
@@ -74,11 +85,11 @@ class TransactionViewController: UIViewController {
     }
     
     func fiatMoneyValue(amount: Decimal, usdPrice: Decimal) -> String {
-        CurrencyFormatter.localizedString(
-            from: amount * usdPrice * Currency.current.decimalRate,
+        let currency = session.client.fiatCurrency
+        return currency.symbol + CurrencyFormatter.localizedString(
+            from: amount * usdPrice * currency.decimalRate,
             format: .fiatMoneyPrecision,
             sign: .never,
-            symbol: .currencySymbol
         )
     }
     
@@ -99,7 +110,7 @@ class TransactionViewController: UIViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: nil)
+        CustomerServiceViewController.invoke(session: session, reportingTags: nil)
     }
     
 }

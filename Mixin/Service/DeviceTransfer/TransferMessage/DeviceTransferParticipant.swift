@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct DeviceTransferParticipant {
     
@@ -9,18 +9,20 @@ struct DeviceTransferParticipant {
     let createdAt: String
     
     init(participant: Participant) {
-        conversationId = participant.conversationId
-        userId = participant.userId
+        conversationId = participant.conversationID
+        userId = participant.userID
         role = participant.role
         createdAt = participant.createdAt
     }
     
     func toParticipant() -> Participant {
-        Participant(conversationId: conversationId,
-                    userId: userId,
-                    role: role,
-                    status: ParticipantStatus.START.rawValue,
-                    createdAt: createdAt)
+        Participant(
+            conversationID: conversationId,
+            userID: userId,
+            role: role,
+            status: ParticipantStatus.start.rawValue,
+            createdAt: createdAt,
+        )
     }
     
 }

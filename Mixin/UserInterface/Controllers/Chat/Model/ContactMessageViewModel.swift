@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class ContactMessageViewModel: CardMessageViewModel {
     
@@ -11,18 +11,18 @@ class ContactMessageViewModel: CardMessageViewModel {
     
     let verifiedImage: UIImage?
     
-    override init(message: MessageItem) {
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
         verifiedImage = UserBadgeIcon.smallImage(
             membership: message.sharedUserMembership,
             isVerified: message.sharedUserIsVerified ?? false,
             identityNumber: message.sharedUserIdentityNumber
         )
-        super.init(message: message)
+        super.init(message: message, fonts: fonts)
     }
     
     override func layout(width: CGFloat, style: MessageViewModel.Style) {
         let fullnameWidth = ((message.sharedUserFullName ?? "") as NSString)
-            .size(withAttributes: [NSAttributedString.Key.font: MessageFontSet.cardTitle.scaled])
+            .size(withAttributes: [NSAttributedString.Key.font: fonts.cardTitle])
             .width
         let iconWidth: CGFloat = {
             if let image = verifiedImage {
@@ -32,7 +32,7 @@ class ContactMessageViewModel: CardMessageViewModel {
             }
         }()
         let idWidth = ((message.sharedUserIdentityNumber ?? "") as NSString)
-            .size(withAttributes: [NSAttributedString.Key.font: MessageFontSet.cardSubtitle.scaled])
+            .size(withAttributes: [NSAttributedString.Key.font: fonts.cardSubtitle])
             .width
         contentWidth = Self.leftViewSideLength
             + Self.spacing

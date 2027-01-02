@@ -1,6 +1,6 @@
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 enum UserBadgeIcon {
     
@@ -125,13 +125,13 @@ extension CircleMember {
     
     var badgeImage: UIImage? {
         switch ConversationCategory(rawValue: category) {
-        case .CONTACT:
+        case .contact:
             UserBadgeIcon.smallImage(
                 membership: membership,
                 isVerified: isVerified ?? false,
                 isBot: isBot
             )
-        case .GROUP:
+        case .group:
             R.image.group_indicator_small()
         case nil:
             nil

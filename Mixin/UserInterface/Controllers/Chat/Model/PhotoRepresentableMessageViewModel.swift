@@ -1,5 +1,6 @@
+import MixinFoundation
 import UIKit
-import MixinServices
+import MixinClient
 
 class PhotoRepresentableMessageViewModel: ImageMessageViewModel {
     
@@ -13,7 +14,7 @@ class PhotoRepresentableMessageViewModel: ImageMessageViewModel {
         UIScreen.main.bounds.height / 2
     }
     
-    override init(message: MessageItem) {
+    override init(message: MessageItem, fonts: MessageFontSet.Snapshot) {
         let mediaWidth = abs(CGFloat(message.mediaWidth ?? 0))
         let mediaHeight = abs(CGFloat(message.mediaHeight ?? 0))
         if mediaWidth < 1 || mediaHeight < 1 {
@@ -21,7 +22,7 @@ class PhotoRepresentableMessageViewModel: ImageMessageViewModel {
         } else {
             contentRatio = CGSize(width: mediaWidth, height: mediaHeight)
         }
-        super.init(message: message)
+        super.init(message: message, fonts: fonts)
     }
     
     override func layout(width: CGFloat, style: MessageViewModel.Style) {

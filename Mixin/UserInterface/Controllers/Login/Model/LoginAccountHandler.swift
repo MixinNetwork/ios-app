@@ -1,114 +1,76 @@
 import UIKit
 import WebKit
-import MixinServices
+import MixinClient
 
-protocol LoginAccountHandler { }
+@MainActor
+protocol LoginAccountHandler {
+    var client: OnboardingClient { get }
+}
 
-extension LoginAccountHandler where Self: UIViewController {
+extension LoginAccountHandler {
     
-    func login(
+    func completeLogin(
         account: Account,
         intent: AccountVerificationIntent,
         sessionKey: Ed25519PrivateKey,
-    ) -> MixinAPIError? {
-        guard
-            !account.pinToken.isEmpty,
-            let remotePublicKey = Data(base64URLEncoded: account.pinToken),
-            let pinToken = AgreementCalculator.agreement(
-                publicKey: remotePublicKey,
-                privateKey: sessionKey.x25519Representation
-            )
-        else {
-            Logger.login.error(category: "Login", message: "Invalid Server PIN Token")
-            return .invalidServerPinToken
+        entropy: Data?,
+    ) async throws {
+        let logger = client.logs.login
+        let pinToken: Data
+        do {
+            guard let remoteKey = Data(base64URLEncoded: account.pinToken) else {
+                throw AuthError.invalidSessionSecret
+            }
+            pinToken = try sessionKey.sharedSecret(with: remoteKey)
+        } catch {
+            logger.error(category: "Login", message: "Invalid Server PIN Token")
+            throw error
         }
-        Logger.login.info(category: "Login", message: "Got account: \(account.userID), method: \(intent.debugDescription), has_pin: \(account.hasPIN), has_safe: \(account.hasSafe), tip_key: \(account.tipKey?.count ?? -1)")
-        
         let intent: AccountVerificationIntent = switch intent {
         case let .signIn(method) where account.hasEmptyName:
-                .signUp(method)
+            .signUp(method)
         default:
             intent
         }
-        AccountVerificationIntent.current = intent
-        
-        AppGroupKeychain.sessionSecret = sessionKey.rawRepresentation
-        AppGroupKeychain.pinToken = pinToken
-        if !account.isAnonymous {
-            // That's for mnemonic-based users. Use custodial salt for phone number users.
-            AppGroupKeychain.mnemonics = nil
-            Logger.login.info(category: "Login", message: "AppGroupKeychain.mnemonics cleared")
+        try Task.checkCancellation()
+        logger.info(
+            category: "Login",
+            message: "Got account: \(account.userID), method: \(intent.debugDescription), has_pin: \(account.hasPIN), has_safe: \(account.hasSafe), tip_key: \(account.tipKey?.count ?? -1)",
+        )
+        try await client.setMnemonicsEntropy(account.isAnonymous ? entropy : nil)
+        if account.isAnonymous && entropy != nil {
+            logger.info(category: "MnemonicLogin", message: "Mnemonics saved to Keychain")
+        } else {
+            logger.info(category: "Login", message: "Keychain mnemonics cleared")
         }
-        AppGroupKeychain.encryptedTIPPriv = nil
-        AppGroupKeychain.ephemeralSeed = nil
-        AppGroupKeychain.encryptedSalt = nil
-        Keychain.shared.clearPIN()
-        Logger.login.info(category: "Login", message: "TIP Secrets cleared")
-        LoginManager.shared.setAccount(account, updateUserTable: false)
+        let signedIn = try await client.signIn(
+            account: account,
+            sessionPrivateKey: sessionKey,
+            pinToken: pinToken,
+        )
+        let loginLogger = signedIn.logs.login
+        loginLogger.info(category: "Login", message: "TIP Secrets cleared")
+        let defaults = signedIn.userDefaults
+        defaults.global.accountVerificationIntent = intent
+        defaults.account[.canRestoreFromPhone] = !account.hasEmptyName
         
-        reporter.registerUserInformation(account: account)
+        WKWebsiteDataStore.default().removeAuthenticationRelatedData()
+        AppDelegate.current.sessionHost.didSignIn(signedIn)
         AppsFlyerService.shared.startIfReady()
         
-        if AppGroupUserDefaults.User.localVersion == AppGroupUserDefaults.User.uninitializedVersion {
-            AppGroupUserDefaults.migrateUserSpecificDefaults()
-        }
-        AppGroupContainer.migrateIfNeeded()
-        
-        TaskDatabase.reloadCurrent()
-        UserDatabase.reloadCurrent()
-        Web3Database.reloadCurrent()
-        PerpsDatabase.reloadCurrent()
-        
-        if AppGroupUserDefaults.User.localVersion == AppGroupUserDefaults.User.uninitializedVersion {
-            AppGroupUserDefaults.User.localVersion = AppGroupUserDefaults.User.version
-        }
-        AppGroupUserDefaults.User.loginPINValidated = false
-        AppGroupUserDefaults.Wallet.payWithBiometricAuthentication = false
-        
-        if let icloudDir = FileManager.default.url(forUbiquityContainerIdentifier: nil) {
-            
-            func debugCloudFiles(baseDir: URL, parentDir: URL) -> [String] {
-                let files = FileManager.default.childFiles(parentDir)
-                var dirs = [String]()
-                
-                for file in files {
-                    let url = parentDir.appendingPathComponent(file)
-                    if FileManager.default.directoryExists(atPath: url.path) {
-                        dirs.append("[iCloud][\(url.suffix(base: baseDir))] \(files.count) child files")
-                        dirs += debugCloudFiles(baseDir: baseDir, parentDir: url)
-                    } else if file.contains("mixin.db") {
-                        dirs.append("[iCloud][\(url.suffix(base: baseDir))] file size:\(url.fileSize.sizeRepresentation())")
-                    }
-                }
-                
-                return dirs
+        Task.detached(priority: .utility) { [identityNumber = account.identityNumber] in
+            let manager = FileManager.default
+            guard let root = manager.url(forUbiquityContainerIdentifier: nil) else {
+                return
             }
-            
-            var logs = [String]()
-            if let backupDir = backupUrl {
-                let backupExist = backupDir.appendingPathComponent(backupDatabaseName).isStoredCloud
-                let fileSize = backupDir.appendingPathComponent(backupDatabaseName).fileSize
-                logs.append("[iCloud][\(backupDatabaseName)]...backupExist:\(backupExist)...fileSize:\(fileSize.sizeRepresentation())")
-            }
-            logs += debugCloudFiles(baseDir: icloudDir, parentDir: icloudDir)
-            Logger.login.info(category: "LoginRestore", message: logs.joined(separator: "\n"))
+            let directory = root.appendingPathComponent(identityNumber).appendingPathComponent("Backup")
+            let backup = directory.appendingPathComponent(backupDatabaseName)
+            let files = try? manager.contentsOfDirectory(atPath: directory.path)
+            loginLogger.info(
+                category: "LoginRestore",
+                message: "[iCloud][\(backupDatabaseName)] backupExist:\(backup.isStoredCloud), fileSize:\(backup.fileSize), child files:\(files?.count ?? 0)",
+            )
         }
-        
-        UserDatabase.current.clearSentSenderKey(sessionID: account.sessionID)
-        UserDAO.shared.updateAccount(account: account)
-        OutputDAO.shared.deleteAll()
-        RawTransactionDAO.shared.deleteAll()
-        TokenExtraDAO.shared.nullifyAllBalances()
-        Web3DAO.deleteWalletsAddresses()
-        WKWebsiteDataStore.default().removeAuthenticationRelatedData()
-        
-        if !account.fullName.isEmpty {
-            AppGroupUserDefaults.Account.canRestoreFromPhone = true
-        }
-        view.window?.rootViewController = CheckSessionEnvironmentViewController(freshAccount: account)
-        
-        UIApplication.shared.setShortcutItemsEnabled(true)
-        return nil
     }
     
 }

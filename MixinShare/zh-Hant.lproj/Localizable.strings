@@ -1,7 +1,11 @@
 
 "action_cancel" = "取消";
+"done" = "完成";
+"sending" = "正在傳送";
 
 "chat_forward_chats" = "最近聊天";
 "chat_forward_contacts" = "聯絡人";
 
 "search_placeholder_contact" = "Mixin ID, 名稱, 手機號碼";
+
+"open_main_app_to_finish_sharing" = "開啟 Mixin 以完成分享。";

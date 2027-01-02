@@ -1,8 +1,9 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class PaymentCollectibleSelectorViewController: PopupSelectorViewController {
     
+    private let session: SignedInSession
     private let receiver: UserItem
     private let collectionHash: String
     private let collectionIconImageView = UIImageView()
@@ -15,7 +16,8 @@ final class PaymentCollectibleSelectorViewController: PopupSelectorViewControlle
         inscriptionSearchResults ?? inscriptions
     }
     
-    init(receiver: UserItem, collectionHash: String) {
+    init(session: SignedInSession, receiver: UserItem, collectionHash: String) {
+        self.session = session
         self.receiver = receiver
         self.collectionHash = collectionHash
         super.init()
@@ -65,10 +67,11 @@ final class PaymentCollectibleSelectorViewController: PopupSelectorViewControlle
         tableView.alwaysBounceVertical = true
         tableView.keyboardDismissMode = .onDrag
         
-        DispatchQueue.global().async { [collectionHash, weak self] in
-            let inscriptions = InscriptionDAO.shared.inscriptionOutputs(collectionHash: collectionHash)
-            let collection = InscriptionDAO.shared.collection(hash: collectionHash)
-            DispatchQueue.main.async {
+        let collectionHash = self.collectionHash
+        Task { [weak self, session] in
+            do {
+                let inscriptions = try await session.client.inscriptionOutputs(collectionHash: collectionHash)
+                let collection = try await session.client.inscriptions.fetchCollection(hash: collectionHash)
                 guard let self else {
                     return
                 }
@@ -85,6 +88,8 @@ final class PaymentCollectibleSelectorViewController: PopupSelectorViewControlle
                     text: R.string.localizable.no_collectibles(),
                     photo: R.image.inscription_relief()!
                 )
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PaymentCollectibleSelectorViewController")
             }
         }
     }
@@ -142,34 +147,51 @@ extension PaymentCollectibleSelectorViewController: UITableViewDelegate {
             return
         }
         let inscription = items[indexPath.row]
-        presentingViewController.dismiss(animated: true) { [receiver] in
-            let output = inscription.output
-            guard
-                let item = inscription.inscription,
-                let token = TokenDAO.shared.tokenItem(kernelAssetID: output.asset),
-                let context = Payment.InscriptionContext(operation: .transfer, output: output, item: item)
-            else {
-                return
-            }
-            let traceID = UUID().uuidString.lowercased()
-            let payment: Payment = .inscription(traceID: traceID, token: token, memo: "", context: context)
-            payment.checkPreconditions(
-                transferTo: .user(receiver),
-                reference: nil,
-                on: presentingViewController
-            ) { reason in
-                switch reason {
-                case .userCancelled, .loggedOut:
-                    break
-                case .description(let message):
-                    showAutoHiddenHud(style: .error, text: message)
+        let session = self.session
+        let receiver = self.receiver
+        presentingViewController.dismiss(animated: true) {
+            Task {
+                let output = inscription.output
+                do {
+                    guard
+                        let item = inscription.inscription,
+                        let token = try await session.client.tokenItem(kernelAssetID: output.asset),
+                        let context = Payment.InscriptionContext(operation: .transfer, output: output, item: item)
+                    else {
+                        return
+                    }
+                    let traceID = UUID().uuidString.lowercased()
+                    let payment: Payment = .inscription(
+                        currency: session.client.fiatCurrency,
+                        traceID: traceID,
+                        token: token,
+                        memo: "",
+                        context: context,
+                    )
+                    payment.checkPreconditions(
+                        session: session,
+                        transferTo: .user(receiver),
+                        reference: nil,
+                        on: presentingViewController,
+                    ) { reason in
+                        switch reason {
+                        case .userCancelled, .loggedOut:
+                            break
+                        case .description(let message):
+                            showAutoHiddenHud(style: .error, text: message)
+                        }
+                    } onSuccess: { operation, issues in
+                        let preview = TransferPreviewViewController(
+                            issues: issues,
+                            operation: operation,
+                            amountDisplay: .byToken,
+                            redirection: nil,
+                        )
+                        presentingViewController.present(preview, animated: true)
+                    }
+                } catch {
+                    session.client.logs.reportWalletError(error, category: "PaymentCollectibleSelectorViewController")
                 }
-            } onSuccess: { operation, issues in
-                let preview = TransferPreviewViewController(issues: issues,
-                                                            operation: operation,
-                                                            amountDisplay: .byToken,
-                                                            redirection: nil)
-                presentingViewController.present(preview, animated: true)
             }
         }
     }

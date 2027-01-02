@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol LegacyTransferTypeViewControllerDelegate: AnyObject {
     func transferTypeViewController(_ viewController: LegacyTransferTypeViewController, didSelectAsset asset: AssetItem)

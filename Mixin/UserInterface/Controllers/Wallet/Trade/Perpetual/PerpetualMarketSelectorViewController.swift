@@ -1,6 +1,5 @@
 import UIKit
 import Combine
-import MixinServices
 
 final class PerpetualMarketSelectorViewController: UIViewController {
     
@@ -10,10 +9,12 @@ final class PerpetualMarketSelectorViewController: UIViewController {
     @IBOutlet weak var categorySelectorLayout: UICollectionViewFlowLayout!
     @IBOutlet weak var categorySelectorHeightConstraint: NSLayoutConstraint!
     
+    let session: SignedInSession
+    
     private let wallet: Wallet
     private let intent: Intent
     private let analyticSource: String
-    private let marketLoader = PerpetualMarketLoader(request: .multiple(.all), timeInterval: 3)
+    private let marketLoader: PerpetualMarketLoader
     private let positionsLoader: PerpetualPositionLoader
     
     private var categorySelectorController: CategorySelectorController!
@@ -50,6 +51,7 @@ final class PerpetualMarketSelectorViewController: UIViewController {
     }
     
     init(
+        session: SignedInSession,
         wallet: Wallet,
         category: PerpetualMarket.Category?,
         ordering: PerpetualMarket.Ordering?,
@@ -57,11 +59,18 @@ final class PerpetualMarketSelectorViewController: UIViewController {
         analyticSource: String,
     ) {
         let selectedCategory = category.map(DisplayCategory.categorized) ?? .all
+        self.session = session
         self.wallet = wallet
         self.intent = intent
         self.analyticSource = analyticSource
+        self.marketLoader = PerpetualMarketLoader(
+            session: session,
+            request: .multiple(.all),
+            timeInterval: 3,
+        )
         self.positionsLoader = PerpetualPositionLoader(
-            walletID: wallet.tradingWalletID
+            session: session,
+            walletID: wallet.tradingWalletID(userID: session.client.userID),
         )
         self.selectedCategory = selectedCategory
         self.ordering = ordering ?? selectedCategory.defaultOrdering
@@ -211,9 +220,7 @@ final class PerpetualMarketSelectorViewController: UIViewController {
         super.viewDidAppear(animated)
         marketLoader.start()
         positionsLoader.start()
-        ConcurrentJobQueue.shared.addJob(
-            job: ReloadWatchlistRecommendationJob(category: .perps)
-        )
+        session.managedTasks.submit(ReloadWatchlistRecommendationTask(category: .perps))
     }
     
     override func viewDidDisappear(_ animated: Bool) {
@@ -252,41 +259,42 @@ final class PerpetualMarketSelectorViewController: UIViewController {
     private func reloadData() {
         assert(Thread.isMainThread)
         let ordering = self.ordering
-        DispatchQueue.global().async { [weak self] in
-            let markets = PerpsMarketDAO.shared.availableMarkets(
-                category: .all,
-                ordering: ordering
-            )
-            var results: [DisplayCategory: [FavorablePerpetualMarket]] = [
-                .all: markets,
-            ]
-            let displayFavoritesAsRecommendations: Bool
-            let favorites = markets.filter(\.isFavorite)
-            if favorites.isEmpty {
-                let recommendations = PerpsMarketDAO.shared.watchlistRecommendations()
-                if recommendations.isEmpty {
-                    results[.favorite] = []
+        Task { [session, weak self] in
+            do {
+                let markets = try await session.perpsStore.markets.availableMarkets(
+                    category: .all,
+                    ordering: ordering,
+                    limit: nil,
+                )
+                var results: [DisplayCategory: [FavorablePerpetualMarket]] = [
+                    .all: markets,
+                ]
+                let displayFavoritesAsRecommendations: Bool
+                let favorites = markets.filter(\.isFavorite)
+                if favorites.isEmpty {
+                    let recommendations = try await session.perpsStore.markets.watchlistRecommendations()
+                    if recommendations.isEmpty {
+                        results[.favorite] = []
+                        displayFavoritesAsRecommendations = false
+                    } else {
+                        results[.favorite] = recommendations
+                        displayFavoritesAsRecommendations = true
+                    }
+                } else {
+                    results[.favorite] = favorites
                     displayFavoritesAsRecommendations = false
-                } else {
-                    results[.favorite] = recommendations
-                    displayFavoritesAsRecommendations = true
                 }
-            } else {
-                results[.favorite] = favorites
-                displayFavoritesAsRecommendations = false
-            }
-            for market in markets {
-                guard let marketCategory = market.category.knownCase else {
-                    continue
+                for market in markets {
+                    guard let marketCategory = market.category.knownCase else {
+                        continue
+                    }
+                    let displayCategory: DisplayCategory = .categorized(marketCategory)
+                    if results[displayCategory] == nil {
+                        results[displayCategory] = [market]
+                    } else {
+                        results[displayCategory]!.append(market)
+                    }
                 }
-                let displayCategory: DisplayCategory = .categorized(marketCategory)
-                if results[displayCategory] == nil {
-                    results[displayCategory] = [market]
-                } else {
-                    results[displayCategory]!.append(market)
-                }
-            }
-            DispatchQueue.main.async {
                 guard let self, self.ordering == ordering else {
                     return
                 }
@@ -305,6 +313,8 @@ final class PerpetualMarketSelectorViewController: UIViewController {
                         )
                     }
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "PerpetualMarketSelectorViewController")
             }
         }
     }
@@ -437,38 +447,55 @@ extension PerpetualMarketSelectorViewController: UICollectionViewDelegate {
             return
         }
         let market = market(at: indexPath)
-        let sideToOpen: PerpetualOrderSide?
-        switch intent {
-        case .openPosition(let side) where !hasPresentedOpenPosition:
-            let hasPosition = PerpsPositionDAO.shared.hasPosition(marketID: market.marketID)
-            sideToOpen = hasPosition ? nil : side
-        default:
-            sideToOpen = nil
-        }
-        var viewControllers = navigationController.viewControllers
-        let viewModel = PerpetualMarketViewModel(market: market)
-        let marketController = PerpetualMarketViewController(
-            wallet: wallet,
-            viewModel: viewModel,
-        )
-        viewControllers.append(marketController)
-        if let side = sideToOpen {
-            let open = OpenPerpsPositionViewController(
+        Task { [session, wallet, intent, analyticSource, weak self] in
+            let sideToOpen: PerpetualOrderSide?
+            switch intent {
+            case .openPosition(let side):
+                guard let self else {
+                    return
+                }
+                if self.hasPresentedOpenPosition {
+                    sideToOpen = nil
+                } else {
+                    let hasPosition = (try? await session.perpsStore.positions.hasPosition(marketID: market.marketID)) ?? false
+                    sideToOpen = hasPosition ? nil : side
+                }
+            default:
+                sideToOpen = nil
+            }
+            guard let self,
+                  let navigationController = self.navigationController,
+                  navigationController.topViewController === self
+            else {
+                return
+            }
+            var viewControllers = navigationController.viewControllers
+            let viewModel = PerpetualMarketViewModel(market: market)
+            let marketController = PerpetualMarketViewController(
+                session: session,
                 wallet: wallet,
-                side: side,
-                presentMarketViewOnSuccess: true,
                 viewModel: viewModel,
-                leaderPosition: nil,
             )
-            viewControllers.append(open)
-            hasPresentedOpenPosition = true
-        } else {
-            reporter.report(
-                event: .marketDetail,
-                tags: ["type": "perps", "source": analyticSource],
-            )
+            viewControllers.append(marketController)
+            if let side = sideToOpen {
+                let open = OpenPerpsPositionViewController(
+                    session: session,
+                    wallet: wallet,
+                    side: side,
+                    presentMarketViewOnSuccess: true,
+                    viewModel: viewModel,
+                    leaderPosition: nil,
+                )
+                viewControllers.append(open)
+                self.hasPresentedOpenPosition = true
+            } else {
+                EventReporting.report(
+                    event: .marketDetail,
+                    tags: ["type": "perps", "source": analyticSource],
+                )
+            }
+            navigationController.setViewControllers(viewControllers, animated: true)
         }
-        navigationController.setViewControllers(viewControllers, animated: true)
     }
     
     func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
@@ -523,14 +550,11 @@ extension PerpetualMarketSelectorViewController: FavorablePerpsMarketCell.Delega
         let market = market(at: indexPath)
         if market.isFavorite {
             cell.favoriteButton.setFavorite(false, animated: true)
-            RouteAPI.unfavoritePerpsMarket(marketID: market.marketID) { [weak self] result in
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        PerpsMarketDAO.shared.unfavorite(marketIDs: [market.marketID]) {
-                            self?.unlockForFavoriteUpdate()
-                        }
-                    }
+            Task { [weak self, session] in
+                do {
+                    try await session.route.perps.unfavoriteMarket(marketID: market.marketID)
+                    try await session.perpsStore.markets.unfavorite(marketIDs: [market.marketID])
+                    self?.unlockForFavoriteUpdate()
                     market.isFavorite = false
                     if let self,
                        self.selectedCategory != .favorite,
@@ -539,26 +563,23 @@ extension PerpetualMarketSelectorViewController: FavorablePerpsMarketCell.Delega
                         self.markets[.favorite] = all.filter(\.isFavorite)
                     }
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.watchlist_remove_desc(market.displaySymbol))
-                case .failure(let error):
+                } catch {
                     cell.favoriteButton.setFavorite(true, animated: false)
                     self?.unlockForFavoriteUpdate()
                     showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistRemove,
                 tags: ["type": "perps", "source": "perps_markets_dialog"]
             )
         } else {
             cell.favoriteButton.setFavorite(true, animated: true)
-            RouteAPI.favoritePerpsMarket(marketID: market.marketID) { [weak self] result in
-                switch result {
-                case .success:
-                    DispatchQueue.global().async {
-                        PerpsMarketDAO.shared.favorite(marketIDs: [market.marketID]) {
-                            self?.unlockForFavoriteUpdate()
-                        }
-                    }
+            Task { [weak self, session] in
+                do {
+                    try await session.route.perps.favoriteMarket(marketID: market.marketID)
+                    try await session.perpsStore.markets.favorite(marketIDs: [market.marketID])
+                    self?.unlockForFavoriteUpdate()
                     market.isFavorite = true
                     if let self,
                        self.selectedCategory != .favorite,
@@ -567,13 +588,13 @@ extension PerpetualMarketSelectorViewController: FavorablePerpsMarketCell.Delega
                         self.markets[.favorite] = all.filter(\.isFavorite)
                     }
                     showAutoHiddenHud(style: .notification, text: R.string.localizable.watchlist_add_desc(market.displaySymbol))
-                case .failure(let error):
+                } catch {
                     cell.favoriteButton.setFavorite(false, animated: false)
                     self?.unlockForFavoriteUpdate()
                     showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
-            reporter.report(
+            EventReporting.report(
                 event: .marketWatchlistAdd,
                 tags: ["type": "perps", "source": "perps_markets_dialog"]
             )
@@ -600,27 +621,20 @@ extension PerpetualMarketSelectorViewController: WatchlistRecommendationFooterVi
         }
         marketsCollectionView.isUserInteractionEnabled = false
         footerView.actionButton.isBusy = true
-        RouteAPI.favoritePerpsMarkets(marketIDs: selectedMarketIDs) { [weak self] result in
-            footerView.actionButton.isBusy = false
-            switch result {
-            case .success:
-                DispatchQueue.global().async {
-                    PerpsMarketDAO.shared.favorite(marketIDs: selectedMarketIDs) {
-                        guard let self else {
-                            return
-                        }
-                        self.marketsCollectionView.isUserInteractionEnabled = true
-                        self.reloadData()
-                    }
-                }
-            case .failure(let error):
-                if let self {
-                    self.marketsCollectionView.isUserInteractionEnabled = true
-                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
-                }
+        Task {
+            defer {
+                footerView.actionButton.isBusy = false
+                marketsCollectionView.isUserInteractionEnabled = true
+            }
+            do {
+                try await session.route.perps.favoriteMarkets(marketIDs: selectedMarketIDs)
+                try await session.perpsStore.markets.favorite(marketIDs: selectedMarketIDs)
+                reloadData()
+            } catch {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
-        reporter.report(
+        EventReporting.report(
             event: .marketWatchlistAdd,
             tags: ["type": "perps", "source": "perps_markets_dialog"]
         )

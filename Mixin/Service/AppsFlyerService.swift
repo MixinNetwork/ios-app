@@ -1,7 +1,9 @@
 import Foundation
+import MixinFoundation
+import MixinReporting
 import AppsFlyerLib
 import FirebaseAnalytics
-import MixinServices
+import MixinClient
 
 final class AppsFlyerService: NSObject {
     
@@ -10,26 +12,26 @@ final class AppsFlyerService: NSObject {
     
     private let oneLinkHost = "mixin.onelink.me"
     
+    @MainActor private var launchURL: URL?
+    @MainActor private var logger: MixinLogger?
     private var hasConfigured = false
     
     private override init() {
         super.init()
     }
     
-    func configure() {
+    @MainActor
+    func configure(logger: MixinLogger) {
+        self.logger = logger
         guard !hasConfigured else {
             return
         }
-        if let key = MixinKeys.appsFlyer {
-            AppsFlyerLib.shared().initialize(devKey: key, appId: appStoreAppID)
-        } else {
-            assertionFailure("Missing AppsFlyer key")
-        }
+        AppsFlyerLib.shared().initialize(devKey: MixinKeys.appsFlyer, appId: appStoreAppID)
         AppsFlyerLib.shared().delegate = self
         AppsFlyerLib.shared().deepLinkDelegate = self
         AppsFlyerLib.shared().deepLinkTimeout = UInt(10 * MSEC_PER_SEC)
         AppsFlyerLib.shared().registerSessionReadyListener {
-            Logger.general.info(category: "AppsFlyer", message: "Session ready")
+            self.log(.info, "Session ready")
             self.startIfReady()
         }
         hasConfigured = true
@@ -54,34 +56,35 @@ final class AppsFlyerService: NSObject {
                 if nsError.domain == "com.google.gmp.measurement.ErrorDomain" && nsError.code == 13 {
                     // Analytics uninitialized, commonly caused by poor/blocked network reachability
                     // to Google's endpoints rather than a Mixin-side bug, only log it locally.
-                    Logger.general.error(category: "AppsFlyer", message: "Get ga_session_id: \(error)")
+                    self.log(.error, "Get ga_session_id: \(error)")
                 } else {
-                    reporter.report(error: error)
+                    ErrorReporting.report(error: error)
                 }
             }
-            Logger.general.debug(category: "AppsFlyer", message: "Reporting \(customData)")
+            self.log(.debug, "Reporting \(customData)")
             AppsFlyerLib.shared().customData = customData
-            if let userID = LoginManager.shared.account?.userID {
-                AppsFlyerLib.shared().customerUserID = Reporter.userIDHash(userID: userID)
-            } else {
-                AppsFlyerLib.shared().customerUserID = nil
-            }
             do {
                 try await AppsFlyerLib.shared().start()
-                if let deeplink = AppGroupUserDefaults.pendingAppsFlyerDeeplink {
-                    AppGroupUserDefaults.pendingAppsFlyerDeeplink = nil
-                    if let url = URL(string: deeplink), url.host?.lowercased() == oneLinkHost {
-                        AppsFlyerLib.shared().handleUniversalLink(url)
-                    }
+                let storedLink: String?
+                if let defaults = globalDefaults {
+                    storedLink = defaults[.pendingAppsFlyerDeeplink]
+                    defaults[.pendingAppsFlyerDeeplink] = nil
+                } else {
+                    storedLink = nil
+                }
+                let url = launchURL ?? storedLink.flatMap { URL(string: $0) }
+                launchURL = nil
+                if let url, url.host?.lowercased() == oneLinkHost {
+                    AppsFlyerLib.shared().handleUniversalLink(url)
                 }
             } catch {
                 let nsError = error as NSError
                 if nsError.domain == "com.appsflyer.sdk.event" && nsError.code == 10 {
                     // AppsFlyer throttles session starts via `minTimeBetweenSessions`, which this
                     // method can hit when called again shortly after a previous call.
-                    Logger.general.info(category: "AppsFlyer", message: "Start throttled: \(error)")
+                    self.log(.info, "Start throttled: \(error)")
                 } else {
-                    reporter.report(error: error)
+                    ErrorReporting.report(error: error)
                 }
             }
         }
@@ -91,7 +94,7 @@ final class AppsFlyerService: NSObject {
         AppsFlyerLib.shared().customerUserID = userIDHash
     }
     
-    func report(event: Reporter.Event, tags: [String: String]?) {
+    func report(event: EventReporting.Event, tags: [String: String]?) {
         switch event {
         case .buyStart,
              .tradeSpotStart,
@@ -119,6 +122,7 @@ final class AppsFlyerService: NSObject {
         }
     }
     
+    @MainActor
     func handleURL(_ url: URL) -> Bool {
         guard url.host?.lowercased() == oneLinkHost else {
             return false
@@ -127,12 +131,13 @@ final class AppsFlyerService: NSObject {
             AppsFlyerLib.shared().handleOpen(url, options: nil)
             return true
         } else {
-            AppGroupUserDefaults.pendingAppsFlyerDeeplink = url.absoluteString
+            savePendingLink(url)
             return true
         }
     }
     
     // A nil result lets the scene route activities that do not belong to AppsFlyer.
+    @MainActor
     func handleUserActivity(_ userActivity: NSUserActivity) -> Bool? {
         if userActivity.activityType == NSUserActivityTypeBrowsingWeb,
            let url = userActivity.webpageURL,
@@ -141,7 +146,7 @@ final class AppsFlyerService: NSObject {
             if hasConfigured {
                 return AppsFlyerLib.shared().continue(userActivity, restorationHandler: nil)
             } else {
-                AppGroupUserDefaults.pendingAppsFlyerDeeplink = url.absoluteString
+                savePendingLink(url)
                 return true
             }
         } else {
@@ -149,22 +154,59 @@ final class AppsFlyerService: NSObject {
         }
     }
     
+    @MainActor
     func pendingReferralCode() -> String? {
-        guard let code = AppGroupUserDefaults.appsFlyerReferralCode, !code.isEmpty else {
+        guard let defaults = globalDefaults,
+              let code = defaults[.appsFlyerReferralCode],
+              !code.isEmpty
+        else {
             return nil
         }
-        if let savedAt = AppGroupUserDefaults.appsFlyerReferralCodeSavedAt,
-           -savedAt.timeIntervalSinceNow > 7 * .day
-        {
-            clearPendingReferralCode()
+        if let date = defaults[.appsFlyerReferralCodeSavedAt], -date.timeIntervalSinceNow > 7 * .day {
+            defaults[.appsFlyerReferralCode] = nil
+            defaults[.appsFlyerReferralCodeSavedAt] = nil
             return nil
         }
         return code
     }
     
     func clearPendingReferralCode() {
-        AppGroupUserDefaults.appsFlyerReferralCode = nil
-        AppGroupUserDefaults.appsFlyerReferralCodeSavedAt = nil
+        Task { @MainActor in
+            guard let defaults = globalDefaults else {
+                return
+            }
+            defaults[.appsFlyerReferralCode] = nil
+            defaults[.appsFlyerReferralCodeSavedAt] = nil
+        }
+    }
+    
+    @MainActor
+    private func savePendingLink(_ url: URL) {
+        launchURL = url
+        globalDefaults?[.pendingAppsFlyerDeeplink] = url.absoluteString
+    }
+    
+    @MainActor
+    private var globalDefaults: UserDefaultsService.Global? {
+        switch AppDelegate.current.sessionHost.sessionState {
+        case let .signedIn(session):
+            session.client.userDefaults.global
+        case let .onboarding(client):
+            client.userDefaults.global
+        case .launching, .protectedDataUnavailable, .requiresUpdate, .failed:
+            nil
+        }
+    }
+    
+    private func log(_ level: MixinLogLevel, _ message: String) {
+        Task { @MainActor in
+            self.logger?.log(
+                level: level,
+                category: "AppsFlyer",
+                message: message,
+                metadata: [:],
+            )
+        }
     }
     
 }
@@ -173,19 +215,19 @@ extension AppsFlyerService: AppsFlyerLibDelegate {
     
     // Handle Organic/Non-organic installation
     func onConversionDataSuccess(_ conversionInfo: [AnyHashable: Any]) {
-        Logger.general.debug(category: "AppsFlyer", message: "status \(conversionInfo)")
+        self.log(.debug, "status \(conversionInfo)")
         
         let status = conversionInfo["af_status"] as? String
         let mediaSource = conversionInfo["media_source"] as? String
         let campaign = conversionInfo["campaign"] as? String
         
-        reporter.updateUserProperty(key: "af_source", value: status ?? "")
-        reporter.updateUserProperty(key: "af_media_source", value: mediaSource ?? "")
-        reporter.updateUserProperty(key: "af_campaign", value: campaign ?? "")
+        EventReporting.updateUserProperty(key: "af_source", value: status ?? "")
+        EventReporting.updateUserProperty(key: "af_media_source", value: mediaSource ?? "")
+        EventReporting.updateUserProperty(key: "af_campaign", value: campaign ?? "")
     }
     
     func onConversionDataFail(_ error: any Error) {
-        Logger.general.error(category: "AppsFlyer", message: "onConversionDataFail: \(error)")
+        self.log(.error, "onConversionDataFail: \(error)")
     }
     
 }
@@ -204,20 +246,24 @@ extension AppsFlyerService: AppsFlyerDeepLinkDelegate {
             } else if let code = deepLink.afSub1, !code.isEmpty {
                 referralCode = code
             } else {
-                Logger.general.error(category: "AppsFlyer", message: "Empty referral code")
+                self.log(.error, "Empty referral code")
                 return
             }
-            Logger.general.info(category: "AppsFlyer", message: "Referral code: \(referralCode)")
-            AppGroupUserDefaults.appsFlyerReferralCode = referralCode
-            AppGroupUserDefaults.appsFlyerReferralCodeSavedAt = Date()
-            DispatchQueue.main.async {
-                reporter.report(event: .referralStart, tags: ["source": "signup"])
+            self.log(.info, "Referral code: \(referralCode)")
+            Task { @MainActor in
+                guard let defaults = globalDefaults else {
+                    log(.error, "Failed to save referral: client inactive")
+                    return
+                }
+                defaults[.appsFlyerReferralCode] = referralCode
+                defaults[.appsFlyerReferralCodeSavedAt] = Date()
+                EventReporting.report(event: .referralStart, tags: ["source": "signup"])
                 NotificationCenter.default.post(name: Self.didResolveDeepLinkNotification, object: self)
             }
         case .failure:
-            Logger.general.error(category: "AppsFlyer", message: "Deeplink failed: \(String(describing: result.error))")
+            self.log(.error, "Deeplink failed: \(String(describing: result.error))")
         case .notFound:
-            Logger.general.debug(category: "AppsFlyer", message: "Deeplink not found")
+            self.log(.debug, "Deeplink not found")
         @unknown default:
             break
         }

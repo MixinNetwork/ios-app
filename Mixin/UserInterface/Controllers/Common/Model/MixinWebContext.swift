@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct MixinWebContext {
     
@@ -9,7 +9,7 @@ struct MixinWebContext {
         let isInitialURLAppHome: Bool
     }
     
-    let conversationID: String
+    var conversationID: String
     let initialURL: URL
     let isShareable: Bool?
     let saveAsRecentSearch: Bool
@@ -18,12 +18,12 @@ struct MixinWebContext {
     var appEnvironment: AppEnvironment?
     var isImmersive: Bool
     
-    var appContextString: String {
+    func appContextString(currencyCode: String) -> String {
         let ctx: [String: Any] = [
             "app_version": Bundle.main.shortVersionString,
             "immersive": isImmersive,
             "appearance": UserInterfaceStyle.current.rawValue,
-            "currency": Currency.current.code,
+            "currency": currencyCode,
             "locale": "\(Locale.current.languageCode ?? "")-\(Locale.current.regionCode ?? "")",
             "platform": "iOS",
             "conversation_id": conversationID
@@ -58,14 +58,7 @@ struct MixinWebContext {
         shareable: Bool? = nil,
         additionalURLQueries: [String: String] = [:]
     ) {
-        self.conversationID = if conversationID.isEmpty {
-            ConversationDAO.shared.makeConversationId(
-                userId: myUserId,
-                ownerUserId: app.appId
-            )
-        } else {
-            conversationID
-        }
+        self.conversationID = conversationID
         self.initialURL = url ?? URL(string: app.homeUri) ?? .blank
         self.isShareable = shareable
         self.saveAsRecentSearch = false

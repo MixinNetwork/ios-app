@@ -1,55 +1,85 @@
 import Foundation
-import GRDB
-import MixinServices
+import MixinClient
+import MixinReporting
+import os
 
-class BackupJob: BaseJob {
+final class BackupJob: Sendable {
     
-    static let sharedId = "backup"
+    struct Progress: Sendable {
+        
+        fileprivate(set) var isBackingUp = true
+        fileprivate(set) var totalFileSize: Int64 = 0
+        fileprivate(set) var backupTotalSize: Int64 = 0
+        fileprivate(set) var backupSize: Int64 = 0
+        
+        fileprivate var monitors: [String: Int64] = [:]
+        fileprivate var withoutUploadSize: Int64 = 0
+        fileprivate var realUploadedSize: Int64 = 0
+        
+        var uploadedSize: Int64 {
+            realUploadedSize + withoutUploadSize
+        }
+        
+    }
     
     static let backupDidChangeNotification = Notification.Name("one.mixin.messenger.Application.backupDidChange")
-
+    
+    private let client: MixinClient
+    private let immediatelyBackup: Bool
+    private let networkMonitor = NetworkPathMonitor()
+    private let state = OSAllocatedUnfairLock(initialState: Progress())
     private let monitorQueue: OperationQueue = {
-        let queue = OperationQueue(maxConcurrentOperationCount: 1)
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
         queue.name = "one.mixin.messenger.queue.backup"
         return queue
     }()
-    private let immediatelyBackup: Bool
-    private var monitors = SafeDictionary<String, Int64>()
-    private var withoutUploadSize: Int64 = 0
-    private var realUploadedSize: Int64 = 0
-    private var isStoppedQuery = false
+    
     private var isContinueBackup: Bool {
-        return !isCancelled && ReachabilityManger.shared.isReachableOnEthernetOrWiFi
+        !Task.isCancelled && networkMonitor.currentStatus?.isWiFiOrEthernet == true
     }
-
-    private(set) var isBackingUp = true
-    private(set) var totalFileSize: Int64 = 0
-    private(set) var backupTotalSize: Int64 = 0
-    private(set) var backupSize: Int64 = 0
-
-    var uploadedSize: Int64 {
-        return realUploadedSize + withoutUploadSize
-    }
-
-    init(immediatelyBackup: Bool = false) {
+    
+    init(client: MixinClient, immediatelyBackup: Bool) {
+        self.client = client
         self.immediatelyBackup = immediatelyBackup
-        super.init()
     }
-
-    override func getJobId() -> String {
-         return BackupJob.sharedId
+    
+    static func directory(identityNumber: String) -> URL? {
+        FileManager.default.url(forUbiquityContainerIdentifier: nil)?
+            .appendingPathComponent(identityNumber)
+            .appendingPathComponent("Backup")
     }
-
-    override func run() throws {
+    
+    func progress() -> Progress {
+        state.withLock { $0 }
+    }
+    
+    @concurrent
+    func run() async throws {
         guard FileManager.default.ubiquityIdentityToken != nil else {
             return
         }
-        guard let backupUrl = backupUrl else {
+        guard let backupUrl = Self.directory(identityNumber: client.identityNumber) else {
             return
         }
-
-        if !immediatelyBackup && !AppGroupUserDefaults.Account.hasUnfinishedBackup, let lastBackupDate = AppGroupUserDefaults.User.lastBackupDate {
-            switch AppGroupUserDefaults.User.autoBackup {
+        let defaults = client.userDefaults
+        let autoBackup = AutoBackup(rawValue: defaults.user[.autoBackupRawValue]) ?? .off
+        
+        networkMonitor.start(onStatusChange: { _ in })
+        defer {
+            networkMonitor.stop()
+        }
+        while networkMonitor.currentStatus == nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        
+        if !immediatelyBackup {
+            guard autoBackup != .off, isContinueBackup else {
+                return
+            }
+        }
+        if !immediatelyBackup && !defaults.account[.hasUnfinishedBackup], let lastBackupDate = defaults.user[.lastBackupDate] {
+            switch autoBackup {
             case .off:
                 return
             case .daily:
@@ -66,100 +96,90 @@ class BackupJob: BaseJob {
                 }
             }
         }
-
-        AppGroupUserDefaults.Account.hasUnfinishedBackup = true
+        
+        defaults.account[.hasUnfinishedBackup] = true
         
         try FileManager.default.createDirectory(at: backupUrl, withIntermediateDirectories: true, attributes: nil)
         
-        var categories: [AttachmentContainer.Category] = [.photos, .audios]
-        if AppGroupUserDefaults.User.backupFiles {
+        var categories: [AttachmentStorageDirectory] = [.photos, .audios]
+        if defaults.user[.backupFiles] {
             categories.append(.files)
         } else {
-            let url = backupUrl.appendingPathComponent(AttachmentContainer.Category.files.pathComponent, isDirectory: true)
+            let url = backupUrl.appendingPathComponent(AttachmentStorageDirectory.files.rawValue, isDirectory: true)
             try? FileManager.default.removeItem(at: url)
         }
-        if AppGroupUserDefaults.User.backupVideos {
+        if defaults.user[.backupVideos] {
             categories.append(.videos)
         } else {
-            let url = backupUrl.appendingPathComponent(AttachmentContainer.Category.videos.pathComponent, isDirectory: true)
+            let url = backupUrl.appendingPathComponent(AttachmentStorageDirectory.videos.rawValue, isDirectory: true)
             try? FileManager.default.removeItem(at: url)
         }
-
+        
         var localPaths = Set<String>()
         var cloudPaths = Set<String>()
         
         for category in categories {
-            let localUrl = AttachmentContainer.url(for: category, filename: nil)
-            let cloudUrl = backupUrl.appendingPathComponent(category.pathComponent)
-
+            let localUrl = client.attachments.directoryURL(for: category)
+            let cloudUrl = backupUrl.appendingPathComponent(category.rawValue)
+            
             if localUrl.fileExists {
-                localPaths.formUnion(try FileManager.default.contentsOfDirectory(atPath: localUrl.path).map { "\(category.pathComponent)/\($0)" })
+                localPaths.formUnion(try FileManager.default.contentsOfDirectory(atPath: localUrl.path).map { "\(category.rawValue)/\($0)" })
             }
             if cloudUrl.fileExists {
-                cloudPaths.formUnion(try FileManager.default.contentsOfDirectory(atPath: cloudUrl.path).map { "\(category.pathComponent)/\($0)" })
+                cloudPaths.formUnion(try FileManager.default.contentsOfDirectory(atPath: cloudUrl.path).map { "\(category.rawValue)/\($0)" })
             } else {
                 try FileManager.default.createDirectory(at: cloudUrl, withIntermediateDirectories: true, attributes: nil)
             }
         }
-
+        
         for path in cloudPaths {
             if !localPaths.contains(path) {
                 try? FileManager.default.removeItem(at: backupUrl.appendingPathComponent(path))
             }
         }
-
+        
         guard isContinueBackup else {
             return
         }
-
-        var uploadPaths: [String] = []
+        
         var backupPaths: [String] = []
-        monitors = SafeDictionary<String, Int64>()
-        totalFileSize = 0
-        withoutUploadSize = 0
-        realUploadedSize = 0
-        backupSize = 0
-        backupTotalSize = 0
-        isStoppedQuery = false
-        isBackingUp = true
-
+        var progress = Progress()
+        
         for filename in localPaths {
-            let localURL = AttachmentContainer.url.appendingPathComponent(filename)
+            let localURL = client.attachments.chatDirectoryURL.appendingPathComponent(filename)
             let cloudURL = backupUrl.appendingPathComponent(filename)
             let localFileSize = FileManager.default.fileSize(localURL.path)
             let cloudExists = FileManager.default.fileExists(atPath: cloudURL.path)
-
+            
             if !cloudExists || FileManager.default.fileSize(cloudURL.path) != localFileSize {
                 backupPaths.append(filename)
-                backupTotalSize += localFileSize
-
-                uploadPaths.append(filename)
-            } else if cloudExists {
-                if cloudURL.isUploaded {
-                    withoutUploadSize += localFileSize
-                } else {
-                    uploadPaths.append(filename)
-                }
+                progress.backupTotalSize += localFileSize
+            } else if cloudURL.isUploaded {
+                progress.withoutUploadSize += localFileSize
             }
-            totalFileSize += localFileSize
+            progress.totalFileSize += localFileSize
         }
-
-        let databaseFileSize = getDatabaseFileSize()
+        
+        let databaseURL = client.container.userDatabaseURL(identityNumber: client.identityNumber)
+        let databaseFileSize = await getDatabaseFileSize(databaseURL: databaseURL)
         let databaseCloudURL = backupUrl.appendingPathComponent(backupDatabaseName)
         let isBackupDatabase = !FileManager.default.fileExists(atPath: databaseCloudURL.path) || FileManager.default.fileSize(databaseCloudURL.path) != databaseFileSize
-
+        
         if !isBackupDatabase {
-            withoutUploadSize += databaseFileSize
-            totalFileSize += databaseFileSize
+            progress.withoutUploadSize += databaseFileSize
+            progress.totalFileSize += databaseFileSize
         }
-
+        state.withLock { [progress] in $0 = progress }
+        
         guard isContinueBackup else {
             return
         }
-
-        let semaphore = DispatchSemaphore(value: 0)
-        let query = NSMetadataQuery()
-
+        
+        // Replaces the semaphore: waiting on it doesn't block a thread, and ends when the task is cancelled
+        let (queryStopped, continuation) = AsyncStream<Void>.makeStream()
+        // Only accessed on `monitorQueue` once started
+        nonisolated(unsafe) let query = NSMetadataQuery()
+        
         let observer = NotificationCenter.default.addObserver(
             forName: .NSMetadataQueryDidUpdate,
             object: query,
@@ -167,12 +187,12 @@ class BackupJob: BaseJob {
         ) { [weak self] (notification) in
             guard
                 let metadataItems = (notification.userInfo?[NSMetadataQueryUpdateChangedItemsKey] as? [NSMetadataItem]),
-                let weakSelf = self
+                let self
             else {
                 return
             }
-            guard weakSelf.isContinueBackup else {
-                weakSelf.stopQuery(query: query, semaphore: semaphore)
+            guard self.isContinueBackup else {
+                self.stopQuery(query: query, continuation: continuation)
                 return
             }
             
@@ -182,14 +202,28 @@ class BackupJob: BaseJob {
                 let percent = (metadataItem.value(forAttribute: NSMetadataUbiquitousItemPercentUploadedKey) as? NSNumber)?.floatValue ?? 0
                 let isUploaded = (metadataItem.value(forAttribute: NSMetadataUbiquitousItemIsUploadedKey) as? NSNumber)?.boolValue ?? false
                 
-                if let fileName = name, fileSize > 0, percent > 0, weakSelf.monitors[fileName] != nil {
-                    weakSelf.monitors[fileName] = isUploaded ? fileSize : Int64(Float(fileSize) * percent / 100)
+                if let fileName = name, fileSize > 0, percent > 0 {
+                    let uploadedSize = isUploaded ? fileSize : Int64(Float(fileSize) * percent / 100)
+                    self.state.withLock { progress in
+                        if progress.monitors[fileName] != nil {
+                            progress.monitors[fileName] = uploadedSize
+                        }
+                    }
                 }
             }
-            weakSelf.realUploadedSize = weakSelf.monitors.values.map { $0 }.reduce(0, +)
-            if weakSelf.uploadedSize >= weakSelf.totalFileSize {
-                weakSelf.stopQuery(query: query, semaphore: semaphore)
+            let isUploadFinished = self.state.withLock { progress in
+                progress.realUploadedSize = progress.monitors.values.reduce(0, +)
+                return progress.uploadedSize >= progress.totalFileSize
             }
+            if isUploadFinished {
+                self.stopQuery(query: query, continuation: continuation)
+            }
+        }
+        defer {
+            monitorQueue.addOperation {
+                query.stop()
+            }
+            NotificationCenter.default.removeObserver(observer)
         }
         
         query.operationQueue = monitorQueue
@@ -202,89 +236,94 @@ class BackupJob: BaseJob {
         monitorQueue.addOperation {
             query.start()
         }
-
+        
         if isBackupDatabase {
-            copyToCloud(from: AppGroupContainer.userDatabaseUrl, destination: databaseCloudURL, isDatabase: true)
+            copyToCloud(from: databaseURL, destination: databaseCloudURL, isDatabase: true)
         }
         for path in backupPaths {
             guard isContinueBackup else {
-                monitorQueue.addOperation {
-                    query.stop()
-                }
-                NotificationCenter.default.removeObserver(observer)
                 return
             }
-            copyToCloud(from: AttachmentContainer.url.appendingPathComponent(path), destination: backupUrl.appendingPathComponent(path))
-        }
-
-        isBackingUp = false
-
-        if uploadedSize >= totalFileSize || !isContinueBackup {
-            monitorQueue.addOperation {
-                query.stop()
-            }
-        } else {
-            semaphore.wait()
-        }
-        NotificationCenter.default.removeObserver(observer)
-
-        if uploadedSize >= totalFileSize {
-            removeOldFiles(backupDir: backupUrl)
-            AppGroupUserDefaults.User.lastBackupDate = Date()
-            AppGroupUserDefaults.User.lastBackupSize = totalFileSize
-            AppGroupUserDefaults.Account.hasUnfinishedBackup = false
-        }
-
-        NotificationCenter.default.post(onMainThread: BackupJob.backupDidChangeNotification, object: self)
-    }
-
-    private func getDatabaseFileSize() -> Int64 {
-        try? UserDatabase.current.writeAndReturnError { (db) -> Void in
-            try db.checkpoint(.full, on: nil)
+            copyToCloud(
+                from: client.attachments.chatDirectoryURL.appendingPathComponent(path),
+                destination: backupUrl.appendingPathComponent(path),
+                isDatabase: false,
+            )
         }
         
-        if AppGroupUserDefaults.Database.isFTSInitialized && -AppGroupUserDefaults.Database.vacuumDate.timeIntervalSinceNow >= 86400 * 14 {
-            AppGroupUserDefaults.Database.vacuumDate = Date()
-            try? UserDatabase.current.vacuum()
+        progress = state.withLock { progress in
+            progress.isBackingUp = false
+            return progress
         }
-        return FileManager.default.fileSize(AppGroupContainer.userDatabaseUrl.path)
+        if progress.uploadedSize < progress.totalFileSize && isContinueBackup {
+            for await _ in queryStopped {
+                break
+            }
+            progress = self.progress()
+        }
+        
+        if progress.uploadedSize >= progress.totalFileSize {
+            removeOldFiles(backupDir: backupUrl)
+            defaults.user[.lastBackupDate] = Date()
+            defaults.user[.lastBackupSize] = progress.totalFileSize
+            defaults.account[.hasUnfinishedBackup] = false
+        }
     }
-
-    private func stopQuery(query: NSMetadataQuery, semaphore: DispatchSemaphore) {
-        guard !isStoppedQuery else {
-            return
+    
+    private func getDatabaseFileSize(databaseURL: URL) async -> Int64 {
+        try? await client.userStore { store in
+            try await store.performMaintenance(.checkpoint)
         }
-        isStoppedQuery = true
+        
+        let defaults = client.userDefaults
+        if defaults.database[.isFTSInitialized] && -defaults.database[.vacuumDate].timeIntervalSinceNow >= 86400 * 14 {
+            defaults.database[.vacuumDate] = Date()
+            try? await client.userStore { store in
+                try await store.performMaintenance(.vacuum)
+            }
+        }
+        return FileManager.default.fileSize(databaseURL.path)
+    }
+    
+    private func stopQuery(query: NSMetadataQuery, continuation: AsyncStream<Void>.Continuation) {
         query.stop()
-        semaphore.signal()
+        continuation.finish()
     }
-
-    private func copyToCloud(from: URL, destination: URL, isDatabase: Bool = false) {
+    
+    private func copyToCloud(from: URL, destination: URL, isDatabase: Bool) {
         let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        monitors[destination.lastPathComponent] = 0
+        let fileName = destination.lastPathComponent
+        state.withLock { $0.monitors[fileName] = 0 }
         do {
             try FileManager.default.copyItem(at: from, to: tmpFile)
             if FileManager.default.fileExists(atPath: destination.path) {
                 try FileManager.default.removeItem(at: destination)
             }
             try FileManager.default.setUbiquitous(true, itemAt: tmpFile, destinationURL: destination)
-            backupSize += from.fileSize
-            if isDatabase {
-                backupTotalSize += destination.fileSize
-                totalFileSize += destination.fileSize
+            let fileSize = from.fileSize
+            let cloudFileSize = destination.fileSize
+            state.withLock { progress in
+                progress.backupSize += fileSize
+                if isDatabase {
+                    progress.backupTotalSize += cloudFileSize
+                    progress.totalFileSize += cloudFileSize
+                }
             }
         } catch {
-            if !isDatabase {
-                backupTotalSize -= from.fileSize
+            let fileSize = from.fileSize
+            state.withLock { progress in
+                if !isDatabase {
+                    progress.backupTotalSize -= fileSize
+                }
+                _ = progress.monitors.removeValue(forKey: fileName)
             }
-            monitors.removeValue(forKey: destination.lastPathComponent)
             if tmpFile.fileExists {
                 try? FileManager.default.removeItem(at: tmpFile)
             }
-            reporter.report(error: error)
+            ErrorReporting.report(error: error)
         }
     }
-
+    
     private func removeOldFiles(backupDir: URL) {
         let files = ["mixin.backup.db",
                      "mixin.photos.zip",

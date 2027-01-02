@@ -1,6 +1,6 @@
 import UIKit
 import SDWebImage
-import MixinServices
+import MixinClient
 
 final class TransferInputAmountViewController: TokenConsumingInputAmountViewController {
     
@@ -39,6 +39,7 @@ final class TransferInputAmountViewController: TokenConsumingInputAmountViewCont
     }
     
     init(
+        session: SignedInSession,
         traceID: String = UUID().uuidString.lowercased(),
         tokenItem: MixinTokenItem,
         receiver: Payment.TransferDestination,
@@ -48,7 +49,7 @@ final class TransferInputAmountViewController: TokenConsumingInputAmountViewCont
         self.tokenItem = tokenItem
         self.receiver = receiver
         self.note = note
-        super.init(token: tokenItem, precision: MixinToken.internalPrecision)
+        super.init(session: session, token: tokenItem, precision: MixinToken.internalPrecision)
     }
     
     required init?(coder: NSCoder) {
@@ -111,7 +112,7 @@ final class TransferInputAmountViewController: TokenConsumingInputAmountViewCont
         tokenNameLabel.text = tokenItem.name
         tokenBalanceLabel.text = tokenItem.localizedBalanceWithSymbol
         
-        reporter.report(event: .sendAmount)
+        EventReporting.report(event: .sendAmount)
     }
     
     override func review(_ sender: Any) {
@@ -141,6 +142,7 @@ final class TransferInputAmountViewController: TokenConsumingInputAmountViewCont
         }
         
         payment.checkPreconditions(
+            session: session,
             transferTo: receiver,
             reference: reference,
             on: self,
@@ -271,6 +273,7 @@ extension TransferInputAmountViewController: AddTokenMethodSelectorViewControlle
         case .trade:
             UserOperationAnalytics.tradeSource = .transfer
             next = TradeViewController(
+                session: session,
                 wallet: .privacy,
                 trading: .simpleSpot,
                 sendAssetID: nil,
@@ -278,7 +281,7 @@ extension TransferInputAmountViewController: AddTokenMethodSelectorViewControlle
                 referral: nil
             )
         case .deposit:
-            next = DepositViewController(token: tokenItem, switchingBetweenNetworks: false)
+            next = DepositViewController(session: session, token: tokenItem, switchingBetweenNetworks: false)
         }
         if let next {
             navigationController?.pushViewController(next, animated: true)

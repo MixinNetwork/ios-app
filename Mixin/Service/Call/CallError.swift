@@ -1,16 +1,13 @@
 import Foundation
-import MixinServices
 
 enum CallError: Error {
     
     case busy
     case microphonePermissionDenied
+    case callKitBlocked(any Error)
     
     case missingCall(uuid: UUID)
     case invalidState(description: String)
-    case missingUser(userId: String)
-    case inconsistentCallStarted
-    case inconsistentCallAnswered
     
     case offerConstruction(Error?)
     case setRemoteSdp(Error)

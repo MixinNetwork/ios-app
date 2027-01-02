@@ -1,10 +1,12 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class AddWalletSelectorViewController: UIViewController {
     
     @IBOutlet weak var importButtonWrapperView: UIView!
     @IBOutlet weak var importButton: UIButton!
+    
+    let session: SignedInSession
     
     private let mnemonics: BIP39Mnemonics
     private let encryptedMnemonics: EncryptedBIP39Mnemonics
@@ -35,12 +37,14 @@ final class AddWalletSelectorViewController: UIViewController {
     }
     
     init(
+        session: SignedInSession,
         mnemonics: BIP39Mnemonics,
         encryptedMnemonics: EncryptedBIP39Mnemonics,
         candidates: [WalletCandidate],
         lastPathIndex: UInt32,
         firstNameIndex: Int
     ) {
+        self.session = session
         self.mnemonics = mnemonics
         self.encryptedMnemonics = encryptedMnemonics
         self.candidates = candidates
@@ -150,6 +154,7 @@ final class AddWalletSelectorViewController: UIViewController {
             )
         }
         let importing = AddWalletImportingViewController(
+            session: session,
             importingWallet: .byMnemonics(mnemonics: encryptedMnemonics, wallets: namedWallets)
         )
         navigationController?.pushViewController(importing, animated: true)
@@ -157,6 +162,7 @@ final class AddWalletSelectorViewController: UIViewController {
     
     @objc private func presentCustomerService(_ sender: Any) {
         CustomerServiceViewController.invoke(
+            session: session,
             presentLoginLogsOnLongPressingTitle: true,
             reportingTags: ["source": "add_wallet_selector"],
         )
@@ -208,7 +214,7 @@ final class AddWalletSelectorViewController: UIViewController {
     private func findMoreWallets() {
         isSearching = true
         let indices = (lastPathIndex + 1)...(lastPathIndex + searchWalletDerivationsCount)
-        DispatchQueue.global().async { [mnemonics, weak self] in
+        Task.detached { [session, mnemonics, weak self] in
             let wallets: [BIP39Mnemonics.DerivedWallet]
             do {
                 wallets = try mnemonics.deriveWallets(indices: indices)
@@ -226,65 +232,65 @@ final class AddWalletSelectorViewController: UIViewController {
                     wallet.solana.address,
                 ]
             }
-            RouteAPI.assets(searchAddresses: addresses, queue: .global()) { result in
-                switch result {
-                case let .success(assets):
-                    let walletNames = Web3WalletDAO.shared.walletNames()
-                    let tokens = assets.reduce(into: [:]) { result, addressAssets in
-                        result[addressAssets.address] = addressAssets.assets
+            do {
+                let assets = try await session.route.web3.assets(searchAddresses: addresses)
+                let walletNames = try await session.web3Store.wallets.walletNames()
+                let tokens = assets.reduce(into: [:]) { result, addressAssets in
+                    result[addressAssets.address] = addressAssets.assets
+                }
+                let newCandidates: [WalletCandidate] = wallets.compactMap { wallet in
+                    let bitcoinTokens = tokens[wallet.bitcoin.address] ?? []
+                    let pearlTokens = tokens[wallet.pearl.address] ?? []
+                    let evmTokens = tokens[wallet.evm.address] ?? []
+                    let solanaTokens = tokens[wallet.solana.address] ?? []
+                    let allTokens = bitcoinTokens + pearlTokens + evmTokens + solanaTokens
+                    
+                    let name = walletNames[wallet.bitcoin.address]
+                    ?? walletNames[wallet.pearl.address]
+                    ?? walletNames[wallet.evm.address]
+                    ?? walletNames[wallet.solana.address]
+                    
+                    if allTokens.isEmpty && name == nil  {
+                        return nil
+                    } else {
+                        return WalletCandidate(
+                            currency: session.client.fiatCurrency,
+                            bitcoinWallet: wallet.bitcoin,
+                            pearlWallet: wallet.pearl,
+                            evmWallet: wallet.evm,
+                            solanaWallet: wallet.solana,
+                            tokens: allTokens,
+                            importedAsName: name
+                        )
                     }
-                    let newCandidates: [WalletCandidate] = wallets.compactMap { wallet in
-                        let bitcoinTokens = tokens[wallet.bitcoin.address] ?? []
-                        let pearlTokens = tokens[wallet.pearl.address] ?? []
-                        let evmTokens = tokens[wallet.evm.address] ?? []
-                        let solanaTokens = tokens[wallet.solana.address] ?? []
-                        let allTokens = bitcoinTokens + pearlTokens + evmTokens + solanaTokens
-                        
-                        let name = walletNames[wallet.bitcoin.address]
-                        ?? walletNames[wallet.pearl.address]
-                        ?? walletNames[wallet.evm.address]
-                        ?? walletNames[wallet.solana.address]
-                        
-                        if allTokens.isEmpty && name == nil  {
-                            return nil
-                        } else {
-                            return WalletCandidate(
-                                bitcoinWallet: wallet.bitcoin,
-                                pearlWallet: wallet.pearl,
-                                evmWallet: wallet.evm,
-                                solanaWallet: wallet.solana,
-                                tokens: allTokens,
-                                importedAsName: name
-                            )
-                        }
+                }
+                await MainActor.run { [weak self, newCandidates] in
+                    guard let self else {
+                        return
                     }
-                    DispatchQueue.main.async {
-                        guard let self else {
-                            return
+                    self.isSearching = false
+                    self.lastPathIndex = indices.upperBound
+                    if !newCandidates.isEmpty {
+                        let newItems = (self.candidates.count..<self.candidates.count + newCandidates.count)
+                        let newIndexPaths = newItems.map { item in
+                            IndexPath(item: item, section: 0)
                         }
-                        self.isSearching = false
-                        self.lastPathIndex = indices.upperBound
-                        if !newCandidates.isEmpty {
-                            let newItems = (self.candidates.count..<self.candidates.count + newCandidates.count)
-                            let newIndexPaths = newItems.map { item in
-                                IndexPath(item: item, section: 0)
+                        self.candidates.append(contentsOf: newCandidates)
+                        self.nameIndices = Self.nameIndices(candidates: self.candidates, firstNameIndex: self.firstNameIndex)
+                        self.collectionView.insertItems(at: newIndexPaths)
+                        for indexPath in newIndexPaths {
+                            guard self.candidates[indexPath.item].isImportable else {
+                                continue
                             }
-                            self.candidates.append(contentsOf: newCandidates)
-                            self.nameIndices = Self.nameIndices(candidates: self.candidates, firstNameIndex: self.firstNameIndex)
-                            self.collectionView.insertItems(at: newIndexPaths)
-                            for indexPath in newIndexPaths {
-                                guard self.candidates[indexPath.item].isImportable else {
-                                    continue
-                                }
-                                self.collectionView.selectItem(at: indexPath, animated: false, scrollPosition: [])
-                            }
-                            self.updateViewsWithSelectionCount()
+                            self.collectionView.selectItem(at: indexPath, animated: false, scrollPosition: [])
                         }
+                        self.updateViewsWithSelectionCount()
                     }
-                case let .failure(error):
-                    DispatchQueue.main.async {
-                        self?.showError(error.localizedDescription)
-                    }
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.isSearching = false
+                    self?.showError(error.localizedDescription)
                 }
             }
         }

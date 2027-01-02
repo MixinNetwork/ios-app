@@ -1,16 +1,18 @@
+import MessagingEngine
 import UIKit
-import MixinServices
+import MixinClient
 
 final class TranscriptPreviewViewController: StaticMessagesViewController {
     
     let transcriptMessage: MessageItem
     
-    private var childMessages: [TranscriptMessage] = []
-    
-    init(transcriptMessage: MessageItem) {
+    init(session: SignedInSession, transcriptMessage: MessageItem) {
         self.transcriptMessage = transcriptMessage
-        let audioManager = TranscriptAudioMessagePlayingManager(transcriptId: transcriptMessage.messageId)
-        super.init(conversationId: transcriptMessage.conversationId, audioManager: audioManager)
+        let audioManager = StaticAudioMessagePlayingManager(
+            client: session.client,
+            transcriptID: transcriptMessage.messageId,
+        )
+        super.init(session: session, conversationId: transcriptMessage.conversationId, audioManager: audioManager)
     }
     
     required init?(coder: NSCoder) {
@@ -19,29 +21,23 @@ final class TranscriptPreviewViewController: StaticMessagesViewController {
     
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(messageFontsDidChange),
+            name: MessageFontSet.didChange,
+            object: session.messageFonts,
+        )
         factory.delegate = self
         titleLabel.text = R.string.localizable.transcript()
         reloadData()
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(mediaStatusDidUpdate(_:)),
-                                               name: TranscriptMessageDAO.mediaStatusDidUpdateNotification,
-                                               object: nil)
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(expiredMessageDidDelete(_:)),
-                                               name: ExpiredMessageDAO.expiredMessageDidDeleteNotification,
-                                               object: nil)
     }
     
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        guard traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory else {
-            return
-        }
+    @objc private func messageFontsDidChange() {
         reloadData()
     }
     
     override func attachmentURL(withFilename filename: String) -> URL? {
-        return AttachmentContainer.url(transcriptId: transcriptMessage.messageId, filename: filename)
+        return client.attachments.transcriptFileURL(transcriptID: transcriptMessage.messageId, filename: filename)
     }
     
     override func contextMenuActions(for viewModel: MessageViewModel) -> [UIAction]? {
@@ -57,13 +53,47 @@ final class TranscriptPreviewViewController: StaticMessagesViewController {
         }
     }
     
+    override func conversationDidChange(_ event: MessagingEvent) {
+        super.conversationDidChange(event)
+        switch event {
+        case let .messageRecalled(id, _, _) where id == transcriptMessage.messageId:
+            presentingViewController?.dismiss(animated: true)
+        case let .messagesExpired(_, ids) where ids.contains(transcriptMessage.messageId),
+             let .messagesDeleted(_, ids) where ids.contains(transcriptMessage.messageId):
+            presentingViewController?.dismiss(animated: true)
+        case let .transcriptMediaStatusUpdated(id, messageId, mediaStatus, mediaUrl) where id == transcriptMessage.messageId:
+            if let indexPath = self.indexPath(where: { $0.messageId == messageId }), let viewModel = viewModel(at: indexPath) {
+                if let mediaUrl {
+                    viewModel.message.mediaUrl = mediaUrl
+                }
+                if let viewModel = viewModel as? AttachmentLoadingViewModel {
+                    viewModel.mediaStatus = mediaStatus.rawValue
+                }
+                if let viewModel = viewModel as? PhotoRepresentableMessageViewModel {
+                    viewModel.update(mediaUrl: viewModel.message.mediaUrl,
+                                     mediaSize: viewModel.message.mediaSize,
+                                     mediaDuration: viewModel.message.mediaDuration)
+                } else if viewModel is AudioMessageViewModel || viewModel is DataMessageViewModel {
+                    if let mediaUrl = mediaUrl {
+                        viewModel.message.mediaUrl = mediaUrl
+                    }
+                }
+                if let cell = tableView.cellForRow(at: indexPath) as? MessageCell {
+                    cell.render(viewModel: viewModel)
+                }
+            }
+        default:
+            break
+        }
+    }
+    
 }
 
 // MARK: - MessageViewModelFactoryDelegate
 extension TranscriptPreviewViewController: MessageViewModelFactoryDelegate {
     
     func messageViewModelFactory(_ factory: MessageViewModelFactory, showUsernameForMessageIfNeeded message: MessageItem) -> Bool {
-        message.userId != myUserId
+        message.userId != client.userID
     }
     
     func messageViewModelFactory(_ factory: MessageViewModelFactory, isMessageForwardedByBot message: MessageItem) -> Bool {
@@ -82,95 +112,28 @@ extension TranscriptPreviewViewController: MessageViewModelFactoryDelegate {
     
 }
 
-// MARK: - Callbacks
-extension TranscriptPreviewViewController {
-    
-    override func conversationDidChange(_ sender: Notification) {
-        super.conversationDidChange(sender)
-        guard
-            let change = sender.object as? ConversationChange,
-            case .recallMessage(let messageId) = change.action,
-            messageId == transcriptMessage.messageId
-        else {
-            return
-        }
-        presentingViewController?.dismiss(animated: true, completion: nil)
-    }
-    
-    @objc private func mediaStatusDidUpdate(_ notification: Notification) {
-        guard
-            let transcriptId = notification.userInfo?[TranscriptMessageDAO.UserInfoKey.transcriptId] as? String,
-            let messageId = notification.userInfo?[TranscriptMessageDAO.UserInfoKey.messageId] as? String,
-            let mediaStatus = notification.userInfo?[TranscriptMessageDAO.UserInfoKey.mediaStatus] as? MediaStatus,
-            transcriptId == transcriptMessage.messageId,
-            let child = childMessages.first(where: { $0.messageId == messageId })
-        else {
-            return
-        }
-        let mediaUrl = notification.userInfo?[TranscriptMessageDAO.UserInfoKey.mediaUrl] as? String
-        child.mediaStatus = mediaStatus.rawValue
-        if let mediaUrl = mediaUrl {
-            child.mediaUrl = mediaUrl
-        }
-        if let indexPath = self.indexPath(where: { $0.messageId == messageId }), let viewModel = viewModel(at: indexPath) {
-            if let viewModel = viewModel as? AttachmentLoadingViewModel {
-                viewModel.mediaStatus = mediaStatus.rawValue
-            }
-            if let viewModel = viewModel as? PhotoRepresentableMessageViewModel {
-                viewModel.update(mediaUrl: child.mediaUrl,
-                                 mediaSize: viewModel.message.mediaSize,
-                                 mediaDuration: viewModel.message.mediaDuration)
-            } else if viewModel is AudioMessageViewModel || viewModel is DataMessageViewModel {
-                if let mediaUrl = mediaUrl {
-                    viewModel.message.mediaUrl = mediaUrl
-                }
-            }
-            if let cell = tableView.cellForRow(at: indexPath) as? MessageCell {
-                cell.render(viewModel: viewModel)
-            }
-        }
-    }
-    
-    @objc private func expiredMessageDidDelete(_ notification: Notification) {
-        guard let messageId = notification.userInfo?[ExpiredMessageDAO.messageIdKey] as? String, messageId == transcriptMessage.messageId else {
-            return
-        }
-        presentingViewController?.dismiss(animated: true, completion: nil)
-    }
-    
-}
-
 // MARK: - Helper
 extension TranscriptPreviewViewController {
     
     private func addSticker(stickerId: String) {
-        StickerAPI.addSticker(stickerId: stickerId, completion: { (result) in
-            switch result {
-            case let .success(sticker):
-                DispatchQueue.global().async {
-                    StickerDAO.shared.insertOrUpdateFavoriteSticker(sticker: sticker)
-                    showAutoHiddenHud(style: .notification, text: R.string.localizable.added())
-                }
-            case let .failure(error):
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
-            }
-        })
+        session.stickers.addFavorite(id: stickerId)
     }
     
     private func reloadData() {
         let layoutWidth = view.bounds.width
-        queue.async { [weak self] in
+        Task { [weak self] in
             guard let self = self else {
                 return
             }
             let transcriptId = self.transcriptMessage.messageId
-            let items = TranscriptMessageDAO.shared.messageItems(transcriptId: transcriptId)
-            let children = items.compactMap { item in
-                TranscriptMessage(transcriptId: transcriptId, mediaUrl: item.mediaUrl, thumbImage: item.thumbImage, messageItem: item)
+            guard let items = try? await client.transcriptMessages.fetchItems(
+                id: transcriptId,
+                messageID: nil,
+            ) else {
+                return
             }
             let (dates, viewModels) = self.categorizedViewModels(with: items, fits: layoutWidth)
             DispatchQueue.main.async {
-                self.childMessages = children
                 self.dates = dates
                 self.viewModels = viewModels
                 self.tableView.reloadData()

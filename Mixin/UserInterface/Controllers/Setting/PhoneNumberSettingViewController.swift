@@ -1,7 +1,10 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class PhoneNumberSettingViewController: SettingsTableViewController {
+    
+    private let client: MixinClient
+    private var account: Account
     
     private let section = SettingsRadioSection(header: R.string.localizable.phone_number_privacy(), rows: [
         SettingsRow(title: R.string.localizable.everybody()),
@@ -12,9 +15,6 @@ class PhoneNumberSettingViewController: SettingsTableViewController {
     private lazy var dataSource = SettingsDataSource(sections: [section])
     
     private var currentSelectedRowIndex: Int {
-        guard let account = LoginManager.shared.account else {
-            return 0
-        }
         switch account.acceptSearchSource {
         case AcceptSearchSource.everybody.rawValue:
             return 0
@@ -25,6 +25,16 @@ class PhoneNumberSettingViewController: SettingsTableViewController {
         default:
             return 0
         }
+    }
+    
+    init(client: MixinClient, account: Account) {
+        self.client = client
+        self.account = account
+        super.init(nibName: nil, bundle: nil)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
     }
     
     override func viewDidLoad() {
@@ -52,27 +62,25 @@ extension PhoneNumberSettingViewController: UITableViewDelegate {
             newSource = .nobody
         }
         
-        guard newSource.rawValue != LoginManager.shared.account?.acceptSearchSource else {
+        guard newSource.rawValue != account.acceptSearchSource else {
             return
         }
         let indexBefore = self.currentSelectedRowIndex
         tableView.isUserInteractionEnabled = false
         section.setAccessory(.busy, forRowAt: indexPath.row)
-        let request = UserPreferenceRequest(accept_search_source: newSource.rawValue)
-        AccountAPI.preferences(preferenceRequest: request, completion: { [weak self] (result) in
-            guard let self = self else {
-                return
+        Task {
+            defer { tableView.isUserInteractionEnabled = true }
+            do {
+                let updated = try await client.http.updatePreference(.acceptSearchSource(newSource.rawValue))
+                account = try await client.updateAccount(updated)
+                section.setAccessory(.checkmark, forRowAt: indexPath.row)
+            } catch {
+                section.setAccessory(.checkmark, forRowAt: indexBefore)
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
+                }
             }
-            self.tableView.isUserInteractionEnabled = true
-            switch result {
-            case .success(let account):
-                self.section.setAccessory(.checkmark, forRowAt: indexPath.row)
-                LoginManager.shared.setAccount(account)
-            case let .failure(error):
-                self.section.setAccessory(.checkmark, forRowAt: indexBefore)
-                showAutoHiddenHud(style: .error, text: error.localizedDescription)
-            }
-        })
+        }
     }
     
 }

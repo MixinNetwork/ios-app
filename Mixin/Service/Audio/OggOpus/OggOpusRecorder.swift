@@ -1,6 +1,7 @@
+import os
 import Foundation
 import AVFoundation
-import MixinServices
+import MixinFoundation
 
 protocol OggOpusRecorderDelegate: AnyObject {
     func oggOpusRecorderIsWaitingForActivation(_ recorder: OggOpusRecorder)
@@ -58,13 +59,20 @@ final class OggOpusRecorder {
     
     weak var delegate: OggOpusRecorderDelegate?
     
-    @Synchronized(value: false)
-    private(set) var isRecording: Bool
+    private(set) var isRecording: Bool {
+        get {
+            isRecordingLock.withLock { $0 }
+        }
+        set {
+            isRecordingLock.withLock { $0 = newValue }
+        }
+    }
     
     private let writer: OggOpusWriter
     private let processingQueue = DispatchQueue(label: "one.mixin.messenger.OggOpusRecorder")
     private let waveformPeakSampleScope = 100
     private let numberOfWaveformIntensities = 63
+    private let isRecordingLock = OSAllocatedUnfairLock(initialState: false)
     
     fileprivate var audioUnit: AudioUnit?
     

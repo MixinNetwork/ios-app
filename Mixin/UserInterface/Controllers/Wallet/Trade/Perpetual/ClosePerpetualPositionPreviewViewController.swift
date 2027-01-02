@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthenticationPreviewViewController {
     
@@ -20,6 +20,7 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
     private var hasSucceeded = false
     
     init?(
+        session: SignedInSession,
         viewModels: [PerpetualPositionViewModel]
     ) {
         guard let wallet = viewModels.first?.wallet else {
@@ -34,10 +35,11 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
         self.wallet = wallet
         self.position = .batch(viewModels)
         self.onDismissAfterSuccess = nil
-        super.init(wallet: wallet, warnings: [])
+        super.init(session: session, wallet: wallet, warnings: [])
     }
     
     init(
+        session: SignedInSession,
         reducing viewModel: PerpetualPositionViewModel,
         quantity: Decimal,
         canonicalFormatStyle: Decimal.FormatStyle,
@@ -52,7 +54,7 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
             feeRate: feeRate,
         )
         self.onDismissAfterSuccess = onDismissAfterSuccess
-        super.init(wallet: viewModel.wallet, warnings: [])
+        super.init(session: session, wallet: viewModel.wallet, warnings: [])
     }
     
     @MainActor required init?(coder: NSCoder) {
@@ -283,9 +285,9 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
         super.confirm(sender)
         switch position {
         case .batch:
-            reporter.report(event: .tradePerpsClosePreviewConfirm)
+            EventReporting.report(event: .tradePerpsClosePreviewConfirm)
         case .single:
-            reporter.report(event: .tradePerpsReducePositionPreviewConfirm)
+            EventReporting.report(event: .tradePerpsReducePositionPreviewConfirm)
         }
     }
     
@@ -294,9 +296,9 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
         if !hasSucceeded {
             switch position {
             case .batch:
-                reporter.report(event: .tradePerpsClosePreviewCancel)
+                EventReporting.report(event: .tradePerpsClosePreviewCancel)
             case .single:
-                reporter.report(event: .tradePerpsReducePositionPreviewCancel)
+                EventReporting.report(event: .tradePerpsReducePositionPreviewCancel)
             }
         }
     }
@@ -311,16 +313,16 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
         replaceTrayView(with: nil, animation: .vertical)
         Task {
             do {
-                try await AccountAPI.verify(pin: pin)
+                try await session.tip.verifyPIN(pin)
                 switch position {
                 case .batch(let viewModels):
                     let errors = await withTaskGroup(of: Error?.self) { group in
                         for viewModel in viewModels {
                             let positionID = viewModel.position.positionID
                             let quantity = viewModel.position.quantity
-                            group.addTask {
+                            group.addTask { [session] in
                                 do {
-                                    _ = try await RouteAPI.closePerpsOrder(
+                                    _ = try await session.route.perps.closeOrder(
                                         positionID: positionID,
                                         quantity: quantity,
                                     )
@@ -347,69 +349,64 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
                     } else {
                         reducingQuantity.formatted(canonicalFormatStyle)
                     }
-                    _ = try await RouteAPI.closePerpsOrder(
+                    _ = try await session.route.perps.closeOrder(
                         positionID: viewModel.position.positionID,
                         quantity: quantity,
                     )
                 }
                 UIDevice.current.playPaymentSuccess()
-                await MainActor.run {
-                    canDismissInteractively = true
-                    hasSucceeded = true
-                    tableHeaderView.setIcon(progress: .success)
-                    switch position {
-                    case .batch:
-                        layoutTableHeaderView(
-                            title: R.string.localizable.position_closed(),
-                            subtitle: R.string.localizable.position_closed_description()
-                        )
-                    case .single:
-                        layoutTableHeaderView(
-                            title: R.string.localizable.perps_close_submitted(),
-                            subtitle: R.string.localizable.position_submitted_description()
-                        )
-                    }
-                    tableView.setContentOffset(.zero, animated: true)
-                    loadFinishedTrayView()
-                    switch position {
-                    case .batch:
-                        reporter.report(event: .tradePerpsCloseEnd)
-                    case .single:
-                        onDismiss = onDismissAfterSuccess
-                        reporter.report(event: .tradePerpsReducePositionEnd)
-                    }
+                canDismissInteractively = true
+                hasSucceeded = true
+                tableHeaderView.setIcon(progress: .success)
+                switch position {
+                case .batch:
+                    layoutTableHeaderView(
+                        title: R.string.localizable.position_closed(),
+                        subtitle: R.string.localizable.position_closed_description()
+                    )
+                case .single:
+                    layoutTableHeaderView(
+                        title: R.string.localizable.perps_close_submitted(),
+                        subtitle: R.string.localizable.position_submitted_description()
+                    )
+                }
+                tableView.setContentOffset(.zero, animated: true)
+                loadFinishedTrayView()
+                switch position {
+                case .batch:
+                    EventReporting.report(event: .tradePerpsCloseEnd)
+                case .single:
+                    onDismiss = onDismissAfterSuccess
+                    EventReporting.report(event: .tradePerpsReducePositionEnd)
                 }
             } catch {
-                let errorDescription = if let error = error as? MixinAPIError, PINVerificationFailureHandler.canHandle(error: error) {
-                    await PINVerificationFailureHandler.handle(error: error)
-                } else {
-                    error.localizedDescription
-                }
-                await MainActor.run {
-                    canDismissInteractively = true
-                    tableHeaderView.setIcon(progress: .failure)
-                    let title = R.string.localizable.position_closing_failed()
-                    layoutTableHeaderView(
-                        title: title,
-                        subtitle: errorDescription,
-                        style: .destructive
+                let errorDescription = await PINVerificationFailureHandler.handle(error: error, client: session.client)
+                canDismissInteractively = true
+                tableHeaderView.setIcon(progress: .failure)
+                let title = R.string.localizable.position_closing_failed()
+                layoutTableHeaderView(
+                    title: title,
+                    subtitle: errorDescription,
+                    style: .destructive
+                )
+                tableView.setContentOffset(.zero, animated: true)
+                switch error {
+                case HTTPClient.HTTPClientError.response(.malformedPin),
+                     HTTPClient.HTTPClientError.response(.incorrectPIN),
+                     TIPNode.Error.response(.incorrectPIN),
+                     TIPNode.Error.response(.internalServer):
+                    loadDoubleButtonTrayView(
+                        leftTitle: R.string.localizable.cancel(),
+                        leftAction: #selector(close(_:)),
+                        rightTitle: R.string.localizable.retry(),
+                        rightAction: #selector(confirm(_:)),
+                        animation: .vertical
                     )
-                    tableView.setContentOffset(.zero, animated: true)
-                    switch error {
-                    case MixinAPIResponseError.malformedPin, MixinAPIResponseError.incorrectPin, TIPNode.Error.response(.incorrectPIN), TIPNode.Error.response(.internalServer):
-                        loadDoubleButtonTrayView(
-                            leftTitle: R.string.localizable.cancel(),
-                            leftAction: #selector(close(_:)),
-                            rightTitle: R.string.localizable.retry(),
-                            rightAction: #selector(confirm(_:)),
-                            animation: .vertical
-                        )
-                    default:
-                        loadSingleButtonTrayView(
-                            title: R.string.localizable.got_it(),
-                            action: #selector(close(_:))
-                        )
-                    }
+                default:
+                    loadSingleButtonTrayView(
+                        title: R.string.localizable.got_it(),
+                        action: #selector(close(_:))
+                    )
                 }
             }
         }
@@ -418,7 +415,7 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
     private func introducePositionSize() {
         let manual = PerpsManual.viewController(initialPage: .size)
         present(manual, animated: true)
-        reporter.report(
+        EventReporting.report(
             event: .tradePerpsGuide,
             tags: ["source": "perps_reduce_position_preview_size"]
         )
@@ -433,7 +430,7 @@ final class ClosePerpetualPositionPreviewViewController: WalletIdentifyingAuthen
         case .single:
             "perps_reduce_position_preview_fee"
         }
-        reporter.report(event: .tradePerpsGuide, tags: ["source": source])
+        EventReporting.report(event: .tradePerpsGuide, tags: ["source": source])
     }
     
 }

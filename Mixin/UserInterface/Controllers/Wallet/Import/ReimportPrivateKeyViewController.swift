@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 import TIP
 
 final class ReimportPrivateKeyViewController: InputOnChainInfoViewController {
@@ -24,11 +25,11 @@ final class ReimportPrivateKeyViewController: InputOnChainInfoViewController {
         }
     }
     
-    init(wallet: Web3Wallet, kind: Web3Chain.Kind, encryptionKey: Data) {
+    init(session: SignedInSession, wallet: Web3Wallet, kind: Web3Chain.Kind, encryptionKey: Data) {
         self.wallet = wallet
         self.kind = kind
         self.encryptionKey = encryptionKey
-        super.init()
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -57,14 +58,16 @@ final class ReimportPrivateKeyViewController: InputOnChainInfoViewController {
         descriptionLabel.text = R.string.localizable.private_key_storage_description()
         contentStackView.addArrangedSubview(descriptionLabel)
         continueButton.configuration?.title = R.string.localizable.import()
-        DispatchQueue.global().async { [weak self, walletID=wallet.walletID] in
-            let addresses = Web3AddressDAO.shared.addresses(walletID: walletID)
-            DispatchQueue.main.async {
+        Task { [weak self, session, walletID=wallet.walletID] in
+            do {
+                let addresses = try await session.web3Store.addresses.addresses(walletID: walletID)
                 guard let self else {
                     return
                 }
                 self.addresses = addresses
                 self.detectInput()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "ReimportPrivateKeyViewController")
             }
         }
     }
@@ -73,8 +76,16 @@ final class ReimportPrivateKeyViewController: InputOnChainInfoViewController {
         guard let encryptedPrivateKey else {
             return
         }
-        AppGroupKeychain.setImportedPrivateKey(encryptedPrivateKey, forWalletID: wallet.walletID)
-        navigationController?.popViewController(animated: true)
+        Task {
+            do {
+                try await session.client.secrets { [walletID = wallet.walletID, encryptedPrivateKey] store in
+                    try store.setImportedPrivateKey(encryptedPrivateKey, forWalletID: walletID)
+                }
+                navigationController?.popViewController(animated: true)
+            } catch {
+                errorDescriptionLabel.text = error.localizedDescription
+            }
+        }
     }
     
     override func reloadViews(chain: Web3Chain) {
@@ -256,7 +267,7 @@ final class ReimportPrivateKeyViewController: InputOnChainInfoViewController {
             encryptedPrivateKey = nil
             errorDescriptionLabel.text = R.string.localizable.invalid_secret_for_wallet(R.string.localizable.private_key())
         } catch {
-            Logger.web3.debug(category: "ReimportPrivateKey", message: "\(error)")
+            session.client.logs.web3.debug(category: "ReimportPrivateKey", message: "\(error)")
             encryptedPrivateKey = nil
             errorDescriptionLabel.text = R.string.localizable.invalid_format()
         }

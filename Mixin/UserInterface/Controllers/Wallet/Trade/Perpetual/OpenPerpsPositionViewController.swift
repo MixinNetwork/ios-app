@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 
 final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
     
@@ -123,6 +124,7 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
     }
     
     init(
+        session: SignedInSession,
         wallet: Wallet,
         side: PerpetualOrderSide,
         presentMarketViewOnSuccess: Bool,
@@ -131,7 +133,7 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
     ) {
         var leverageMultiplier = Decimal(
             leaderPosition?.leverage
-            ?? AppGroupUserDefaults.Wallet.lastPerpsLeverageMultiplier[viewModel.market.marketID]
+            ?? session.client.userDefaults.wallet[.lastPerpsLeverageMultiplier][viewModel.market.marketID]
             ?? 10
         )
         if leverageMultiplier > viewModel.maxLeverageMultiplier {
@@ -142,6 +144,7 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
         self.side = side
         self.presentMarketViewOnSuccess = presentMarketViewOnSuccess
         self.marketLoader = PerpetualMarketLoader(
+            session: session,
             request: .single(marketID: viewModel.market.marketID),
             timeInterval: 3,
         )
@@ -163,11 +166,12 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
         self.viewModel = viewModel
         self.leverageMultiplier = leverageMultiplier
         self.liquidationPriceRequester = OpenPerpsPositionLiquidationPriceRequester(
+            session: session,
             marketID: viewModel.market.marketID,
             side: side
         )
         let nib = R.nib.openPerpsPositionView
-        super.init(leaderPosition: leaderPosition, nibName: nib.name, bundle: nib.bundle)
+        super.init(session: session, leaderPosition: leaderPosition, nibName: nib.name, bundle: nib.bundle)
     }
     
     required init?(coder: NSCoder) {
@@ -265,7 +269,7 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
         
         var tags = ["direction": side.rawValue]
         tags["source"] = UserOperationAnalytics.tradeSource?.rawValue
-        reporter.report(event: .tradePerpsOpenStart, tags: tags)
+        EventReporting.report(event: .tradePerpsOpenStart, tags: tags)
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -289,7 +293,7 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
     
     override func inputTokenBalance(_ sender: Any) {
         inputAmount(withBalanceMultipliedBy: 1)
-        reporter.report(event: .tradePerpsOpenAmountBalance)
+        EventReporting.report(event: .tradePerpsOpenAmountBalance)
     }
     
     override func inputAmount(withBalanceMultipliedBy balanceMultiplier: Decimal) {
@@ -310,6 +314,7 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
             return
         }
         let editor = EditPerpClosingConditionViewController(
+            session: session,
             viewModel: viewModel,
             side: side,
             margin: marginAmount,
@@ -334,6 +339,7 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
             return
         }
         let editor = EditPerpClosingConditionViewController(
+            session: session,
             viewModel: viewModel,
             side: side,
             margin: marginAmount,
@@ -352,26 +358,26 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
     @IBAction func presentAutoClosingManual(_ sender: Any) {
         let manual = PerpsManual.viewController(initialPage: .autoClosing)
         present(manual, animated: true)
-        reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_open_position_auto_closing"])
+        EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_open_position_auto_closing"])
     }
     
     @IBAction func presentOrderValueManual(_ sender: Any) {
         let manual = PerpsManual.viewController(initialPage: .size)
         present(manual, animated: true)
-        reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_open_position_size"])
+        EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_open_position_size"])
     }
     
     @IBAction func presentLiquidationPriceManual(_ sender: Any) {
         let manual = PerpsManual.viewController(initialPage: .liquidation)
         present(manual, animated: true)
-        reporter.report(event: .tradePerpsGuide, tags: ["source": "perps_open_liquidation_price"])
+        EventReporting.report(event: .tradePerpsGuide, tags: ["source": "perps_open_liquidation_price"])
     }
     
     @IBAction func review(_ sender: ConfigurationBasedBusyButton) {
         guard let marginToken, let liquidationPrice = validatedInput?.liquidationPrice else {
             return
         }
-        reporter.report(event: .tradePerpsOpenPreview)
+        EventReporting.report(event: .tradePerpsOpenPreview)
         marginAmountTextField.resignFirstResponder()
         let request = OpenPerpetualOrderRequest(
             orderID: leaderPosition?.orderID,
@@ -382,7 +388,7 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
                 MixinToken.transferCanonicalFormatStyle
             ),
             leverage: (leverageMultiplier as NSDecimalNumber).intValue,
-            walletID: wallet.tradingWalletID,
+            walletID: wallet.tradingWalletID(userID: session.client.userID),
             destination: nil,
             takeProfitPrice: takeProfitPrice?.formatted(
                 viewModel.market.canonicalPriceFormatStyle
@@ -405,46 +411,32 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
             onDismissAfterSuccess: nil,
         )
         sender.isBusy = true
-        RouteAPI.openPerpsOrder(orderRequest: request) { [weak self] result in
-            switch result {
-            case .success(let response):
-                guard let url = URL(string: response.paymentURL) else {
-                    if let self {
-                        self.showError(description: R.string.localizable.invalid_payment_link())
-                        self.reviewButton.isBusy = false
-                    }
-                    return
-                }
-                let source: UrlWindow.Source = .perps(context: context) { description in
-                    guard let self else {
-                        return
-                    }
+        Task {
+            do {
+                let response = try await session.route.perps.openOrder(orderRequest: request)
+                session.urlRouter.open(response.paymentURL, order: .perps(context), on: self) { [weak self] description in
                     if let description {
-                        self.showError(description: description)
+                        self?.showError(description: description)
                     }
-                    self.reviewButton.isBusy = false
+                    sender.isBusy = false
                 }
-                _ = UrlWindow.checkUrl(url: url, from: source)
-            case .failure(let error):
-                guard let self else {
-                    return
-                }
-                self.showError(description: error.localizedDescription)
-                self.reviewButton.isBusy = false
+            } catch {
+                showError(description: error.localizedDescription)
+                sender.isBusy = false
             }
         }
     }
     
     override func reportPercentageInput(percent: String) {
-        reporter.report(event: .tradePerpsOpenAmountPercent, tags: ["percent": percent])
+        EventReporting.report(event: .tradePerpsOpenAmountPercent, tags: ["percent": percent])
     }
     
     override func reportMarginTokenSelection(tags: [String : String]) {
-        reporter.report(event: .tradePerpsOpenTokenSelect, tags: tags)
+        EventReporting.report(event: .tradePerpsOpenTokenSelect, tags: tags)
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: ["source": "perps_open_position"])
+        CustomerServiceViewController.invoke(session: session, reportingTags: ["source": "perps_open_position"])
     }
     
     @objc private func reloadMarket(_ notification: Notification) {
@@ -510,7 +502,7 @@ final class OpenPerpsPositionViewController: PerpsMarginInputViewController {
             leverageMultiplier: value,
             underlyingAsset: viewModel
         )
-        AppGroupUserDefaults.Wallet.lastPerpsLeverageMultiplier[viewModel.market.marketID] = (value as NSDecimalNumber).intValue
+        session.client.userDefaults.wallet[.lastPerpsLeverageMultiplier][viewModel.market.marketID] = (value as NSDecimalNumber).intValue
     }
     
     private func updateDescriptions(
@@ -655,7 +647,7 @@ extension OpenPerpsPositionViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         switch multipliers[indexPath.item] {
         case .custom:
-            reporter.report(event: .tradePerpsOpenLeverageSelect, tags: ["leverage": "custom_tab"])
+            EventReporting.report(event: .tradePerpsOpenLeverageSelect, tags: ["leverage": "custom_tab"])
             inputCustomLeverageMultiplier()
             return false
         default:
@@ -666,7 +658,7 @@ extension OpenPerpsPositionViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, shouldDeselectItemAt indexPath: IndexPath) -> Bool {
         switch multipliers[indexPath.item] {
         case .custom:
-            reporter.report(event: .tradePerpsOpenLeverageSelect, tags: ["leverage": "custom_tab"])
+            EventReporting.report(event: .tradePerpsOpenLeverageSelect, tags: ["leverage": "custom_tab"])
             inputCustomLeverageMultiplier()
         default:
             break
@@ -678,10 +670,10 @@ extension OpenPerpsPositionViewController: UICollectionViewDelegate {
         marginAmountTextField.resignFirstResponder()
         switch multipliers[indexPath.item] {
         case .fixed(let leverage):
-            reporter.report(event: .tradePerpsOpenLeverageSelect, tags: ["leverage": "\(leverage)x"])
+            EventReporting.report(event: .tradePerpsOpenLeverageSelect, tags: ["leverage": "\(leverage)x"])
             inputLeverageMultiplier(value: leverage)
         case .max:
-            reporter.report(event: .tradePerpsOpenLeverageSelect, tags: ["leverage": "max"])
+            EventReporting.report(event: .tradePerpsOpenLeverageSelect, tags: ["leverage": "max"])
             inputLeverageMultiplier(value: viewModel.maxLeverageMultiplier)
         case .custom:
             break
@@ -693,7 +685,7 @@ extension OpenPerpsPositionViewController: UICollectionViewDelegate {
 extension OpenPerpsPositionViewController: UITextFieldDelegate {
     
     func textFieldShouldBeginEditing(_ textField: UITextField) -> Bool {
-        reporter.report(event: .tradePerpsOpenLeverageSelect, tags: ["leverage": "custom_input"])
+        EventReporting.report(event: .tradePerpsOpenLeverageSelect, tags: ["leverage": "custom_input"])
         inputCustomLeverageMultiplier()
         return false
     }

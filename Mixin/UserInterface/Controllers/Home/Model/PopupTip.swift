@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 enum PopupTip {
     
@@ -51,21 +52,21 @@ enum PopupTip {
 
 extension PopupTip {
     
-    static func inspect() async -> PopupTip? {
-        guard let firstLaunchDate = AppGroupUserDefaults.firstLaunchDate else {
-            AppGroupUserDefaults.firstLaunchDate = Date()
+    static func inspect(client: MixinClient) async -> PopupTip? {
+        let defaults = client.userDefaults
+        guard let firstLaunchDate = defaults.global[.firstLaunchDate] else {
+            defaults.global[.firstLaunchDate] = Date()
             return nil
         }
         guard -firstLaunchDate.timeIntervalSinceNow > .hour else {
             return nil
         }
         
-        guard let account = LoginManager.shared.account else {
-            return nil
-        }
+        let account = await client.account
         
-        if userDismissalOutdates(tip: .appUpdate, dismissalDate: AppGroupUserDefaults.appUpdateTipDismissalDate),
-           let latestVersion = account.system?.messenger.version,
+        if userDismissalOutdates(tip: .appUpdate, dismissalDate: defaults.global[.appUpdateTipDismissalDate]),
+           let version = account.system?.messenger.version,
+           let latestVersion = SemanticVersion(string: version),
            let currentVersion = Bundle.main.shortVersion,
            currentVersion < latestVersion
         {
@@ -75,29 +76,31 @@ extension PopupTip {
         let enabledOptions = AccountRecoveryOption.enabledOptions(account: account)
         let context = RecoveryContext(intent: .homePageInspection, enabledOptions: enabledOptions)
         if enabledOptions.count < 2,
-           userDismissalOutdates(tip: .recovery(context), dismissalDate: AppGroupUserDefaults.User.recoveryKitTipDismissalDate)
+           userDismissalOutdates(tip: .recovery(context), dismissalDate: defaults.user[.recoveryKitTipDismissalDate])
         {
             return .recovery(context)
         }
         
-        if userDismissalOutdates(tip: .notification, dismissalDate: AppGroupUserDefaults.notificationTipDismissalDate),
+        if userDismissalOutdates(tip: .notification, dismissalDate: defaults.global[.notificationTipDismissalDate]),
            await !NotificationManager.shared.getAuthorized()
         {
             return .notification
         }
         
-        if AppGroupUserDefaults.User.hasPerformedTransfer,
-           userDismissalOutdates(tip: .appRating, dismissalDate: AppGroupUserDefaults.appRatingRequestDate),
+        if defaults.user[.hasPerformedTransfer],
+           userDismissalOutdates(tip: .appRating, dismissalDate: defaults.global[.appRatingRequestDate]),
            -firstLaunchDate.timeIntervalSinceNow > 7 * .day
         {
             return .appRating
         }
         
+        let verifiedAt = account.phoneVerifiedAt.flatMap { Date(rfc3339: $0) }
+        let isPhoneVerificationValid = verifiedAt.map { -$0.timeIntervalSinceNow <= 60 * .day } ?? false
         if !account.isAnonymous,
            let number = account.phone,
            !number.isEmpty,
-           !account.isPhoneVerificationValid,
-           userDismissalOutdates(tip: .verifyMobileNumber, dismissalDate: AppGroupUserDefaults.User.verifyPhoneTipDismissalDate)
+           !isPhoneVerificationValid,
+           userDismissalOutdates(tip: .verifyMobileNumber, dismissalDate: defaults.user[.verifyPhoneTipDismissalDate])
         {
             return .verifyMobileNumber
         }

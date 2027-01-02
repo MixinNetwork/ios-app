@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class WalletIdentifyingAuthenticationPreviewViewController: AuthenticationPreviewViewController {
     
@@ -9,9 +9,9 @@ class WalletIdentifyingAuthenticationPreviewViewController: AuthenticationPrevie
     private weak var walletIdentifyingContentView: UIStackView!
     private weak var walletNameLabel: UILabel!
     
-    init(wallet: Wallet, warnings: [String]) {
+    init(session: SignedInSession, wallet: Wallet, warnings: [String]) {
         self.wallet = wallet
-        super.init(warnings: warnings)
+        super.init(session: session, warnings: warnings)
     }
     
     required init?(coder: NSCoder) {

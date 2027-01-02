@@ -1,6 +1,6 @@
 import UIKit
 import Combine
-import MixinServices
+import MixinClient
 
 final class Web3SignViewController: WalletIdentifyingAuthenticationPreviewViewController {
     
@@ -12,9 +12,9 @@ final class Web3SignViewController: WalletIdentifyingAuthenticationPreviewViewCo
     
     private var stateObserver: AnyCancellable?
     
-    init(operation: Web3SignOperation) {
+    init(session: SignedInSession, operation: Web3SignOperation) {
         self.operation = operation
-        super.init(wallet: .common(operation.wallet), warnings: [])
+        super.init(session: session, wallet: .common(operation.wallet), warnings: [])
     }
     
     required init?(coder: NSCoder) {
@@ -45,7 +45,7 @@ final class Web3SignViewController: WalletIdentifyingAuthenticationPreviewViewCo
             guard presentedViewController == nil, transitionCoordinator == nil else {
                 return
             }
-            let preview = TextPreviewViewController(text: .plain(message))
+            let preview = TextPreviewViewController(client: session.client, text: .plain(message))
             present(preview, animated: true)
         default:
             break
@@ -53,7 +53,7 @@ final class Web3SignViewController: WalletIdentifyingAuthenticationPreviewViewCo
     }
     
     override func performAction(with pin: String) {
-        operation.start(with: pin)
+        operation.start(session: session, with: pin)
     }
     
     private func reloadData(state: Web3SignOperation.State) {
@@ -69,7 +69,12 @@ final class Web3SignViewController: WalletIdentifyingAuthenticationPreviewViewCo
             layoutTableHeaderView(title: R.string.localizable.web3_message_request(),
                                   subtitle: R.string.localizable.web3_ensure_trust())
             let feeTokenValue = CurrencyFormatter.localizedString(from: Decimal(0), format: .precision, sign: .never)
-            let feeFiatMoneyValue = CurrencyFormatter.localizedString(from: Decimal(0), format: .fiatMoneyPrecision, sign: .never, symbol: .currencySymbol)
+            let feeFiatMoneyValue = CurrencyFormatter.localizedString(
+                from: Decimal(0),
+                format: .fiatMoneyPrecision,
+                sign: .never,
+                symbol: .currencySymbol(session.client.fiatCurrency),
+            )
             reloadData(with: [
                 .web3Message(caption: R.string.localizable.unsigned_message(), message: operation.humanReadableMessage),
                 .amount(caption: .fee, token: feeTokenValue, fiatMoney: feeFiatMoneyValue, display: .byToken, boldPrimaryAmount: false),

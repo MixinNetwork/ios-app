@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinClient
 
 struct DeviceTransferMessage {
     
@@ -37,9 +37,9 @@ struct DeviceTransferMessage {
     init(message: Message, to platform: DeviceTransferPlatform) {
         let content: String?
         switch message.category {
-        case MessageCategory.APP_CARD.rawValue:
+        case MessageCategory.appCard.rawValue:
             content = AppCardContentConverter.generalAppCard(from: message.content)
-        case MessageCategory.APP_BUTTON_GROUP.rawValue:
+        case MessageCategory.appButtonGroup.rawValue:
             content = AppButtonGroupContentConverter.generalAppButtonGroup(from: message.content)
         default:
             content = message.content
@@ -52,12 +52,12 @@ struct DeviceTransferMessage {
             duration = nil
         }
         
-        self.messageId = message.messageId
-        self.conversationId = message.conversationId
-        self.userId = message.userId
+        self.messageId = message.messageID
+        self.conversationId = message.conversationID
+        self.userId = message.userID
         self.category = message.category
         self.content = content
-        self.mediaUrl = message.mediaUrl
+        self.mediaUrl = message.mediaURL
         self.mediaMimeType = message.mediaMimeType
         self.mediaSize = message.mediaSize
         self.mediaDuration = duration
@@ -70,35 +70,35 @@ struct DeviceTransferMessage {
         case .iOS:
             self.mediaStatus = message.mediaStatus
         case .other:
-            if message.mediaStatus == MediaStatus.PENDING.rawValue {
-                self.mediaStatus = MediaStatus.CANCELED.rawValue
+            if message.mediaStatus == MediaStatus.pending.rawValue {
+                self.mediaStatus = MediaStatus.canceled.rawValue
             } else {
                 self.mediaStatus = message.mediaStatus
             }
         }
         self.mediaWaveform = message.mediaWaveform
         self.thumbImage = message.thumbImage
-        self.thumbUrl = message.thumbUrl
+        self.thumbUrl = message.thumbURL
         self.status = message.status
         self.action = message.action
-        self.participantId = message.participantId
-        self.snapshotId = message.snapshotId
+        self.participantId = message.participantID
+        self.snapshotId = message.snapshotID
         self.name = message.name
-        self.stickerId = message.stickerId
-        self.sharedUserId = message.sharedUserId
-        self.quoteMessageId = message.quoteMessageId
+        self.stickerId = message.stickerID
+        self.sharedUserId = message.sharedUserID
+        self.quoteMessageId = message.quoteMessageID
         self.quoteContent = QuoteContentConverter.generalQuoteContent(from: message.quoteContent)
         self.createdAt = message.createdAt
-        self.albumId = message.albumId
+        self.albumId = message.albumID
         self.caption = message.caption
     }
     
     func toMessage() -> Message {
         let localContent: String?
         switch category {
-        case MessageCategory.APP_CARD.rawValue:
+        case MessageCategory.appCard.rawValue:
             localContent = AppCardContentConverter.localAppCard(from: content)
-        case MessageCategory.APP_BUTTON_GROUP.rawValue:
+        case MessageCategory.appButtonGroup.rawValue:
             localContent = AppButtonGroupContentConverter.localAppButtonGroup(from: content)
         default:
             localContent = content
@@ -112,12 +112,12 @@ struct DeviceTransferMessage {
         }
         
         return Message(
-            messageId: messageId,
-            conversationId: conversationId,
-            userId: userId,
+            messageID: messageId,
+            conversationID: conversationId,
+            userID: userId,
             category: category,
             content: localContent,
-            mediaUrl: mediaUrl,
+            mediaURL: mediaUrl,
             mediaMimeType: mediaMimeType,
             mediaSize: mediaSize,
             mediaDuration: duration,
@@ -129,18 +129,18 @@ struct DeviceTransferMessage {
             mediaStatus: mediaStatus,
             mediaWaveform: mediaWaveform,
             thumbImage: thumbImage,
-            thumbUrl: thumbUrl,
-            status: MessageStatus.READ.rawValue,
+            thumbURL: thumbUrl,
+            status: MessageStatus.read.rawValue,
             action: action,
-            participantId: participantId,
-            snapshotId: snapshotId,
+            participantID: participantId,
+            snapshotID: snapshotId,
             name: name,
-            stickerId: stickerId,
-            sharedUserId: sharedUserId,
-            quoteMessageId: quoteMessageId,
+            stickerID: stickerId,
+            sharedUserID: sharedUserId,
+            quoteMessageID: quoteMessageId,
             quoteContent: QuoteContentConverter.localQuoteContent(from: quoteContent),
             createdAt: createdAt,
-            albumId: albumId,
+            albumID: albumId,
             caption: caption,
         )
     }

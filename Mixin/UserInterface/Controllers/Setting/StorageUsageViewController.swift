@@ -1,6 +1,6 @@
 import Foundation
 import UIKit
-import MixinServices
+import MixinClient
 
 final class StorageUsageViewController: UIViewController {
     
@@ -9,9 +9,13 @@ final class StorageUsageViewController: UIViewController {
     
     @IBOutlet weak var activityIndicatorHeightConstraint: NSLayoutConstraint!
     
+    static let didChangeNotification = Notification.Name("one.mixin.services.storageUsageDidChange")
+    
+    private let client: MixinClient
     private var conversations = [ConversationStorageUsage]()
     
-    init() {
+    init(client: MixinClient) {
+        self.client = client
         let nib = R.nib.storageUsageView
         super.init(nibName: nib.name, bundle: nib.bundle)
     }
@@ -30,22 +34,24 @@ final class StorageUsageViewController: UIViewController {
         fetchConversations()
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(fetchConversations),
-                                               name: MixinServices.storageUsageDidChangeNotification,
+                                               name: Self.didChangeNotification,
                                                object: nil)
     }
     
     @objc private func fetchConversations() {
         let startTime = Date()
-        DispatchQueue.global().async { [weak self] in
-            let conversations = ConversationDAO.shared.storageUsageConversations()
-            DispatchQueue.main.async {
-                let time = Date().timeIntervalSince(startTime)
-                if time < 1.5 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + (1.5 - time), execute: {
-                        self?.reload(conversations: conversations)
-                    })
-                } else {
-                    self?.reload(conversations: conversations)
+        Task {
+            do {
+                let conversations = try await client.storageUsageConversations()
+                let remaining = 1.5 - Date().timeIntervalSince(startTime)
+                if remaining > 0 {
+                    try await Task.sleep(for: .seconds(remaining))
+                }
+                reload(conversations: conversations)
+            } catch {
+                activityIndicatorView.stopAnimating()
+                if !MixinClientError.isLifecycleInterruption(error) {
+                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
                 }
             }
         }
@@ -75,17 +81,17 @@ extension StorageUsageViewController: UITableViewDataSource {
         let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.storage_usage, for: indexPath)!
         let conversation = conversations[indexPath.row]
         switch conversation.category.flatMap(ConversationCategory.init(rawValue:)) {
-        case .CONTACT:
-            cell.avatarImageView.setImage(with: conversation.ownerAvatarUrl ?? "",
-                                          userId: conversation.ownerId ?? "",
+        case .contact:
+            cell.avatarImageView.setImage(with: conversation.ownerAvatarURL ?? "",
+                                          userId: conversation.ownerID ?? "",
                                           name: conversation.ownerFullName ?? "")
             cell.badgeImageView.image = UserBadgeIcon.smallImage(
                 membership: conversation.ownerMembership,
                 isVerified: conversation.ownerIsVerified ?? false,
                 identityNumber: conversation.ownerIdentityNumber
             )
-        case .GROUP:
-            cell.avatarImageView.setGroupImage(with: conversation.iconUrl ?? "")
+        case .group:
+            cell.avatarImageView.setGroupImage(with: conversation.iconURL ?? "")
             cell.badgeImageView.image = R.image.group_indicator_small()
         case .none:
             break
@@ -102,7 +108,7 @@ extension StorageUsageViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        navigationController?.pushViewController(ClearStorageViewController.instance(conversation: conversations[indexPath.row]), animated: true)
+        navigationController?.pushViewController(ClearStorageViewController.instance(client: client, conversation: conversations[indexPath.row]), animated: true)
     }
     
 }

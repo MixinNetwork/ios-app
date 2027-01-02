@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ExploreSearchCategoryViewController: UIViewController, ExploreSearchViewController {
     
@@ -14,15 +14,18 @@ final class ExploreSearchCategoryViewController: UIViewController, ExploreSearch
     
     private let category: Category
     private let inheritedKeyword: String?
-    private let queue = OperationQueue()
     private let searchBoxView = SearchBoxView()
     
     private weak var tableView: UITableView!
     
+    private var searchTask: Task<Void, Never>?
     private var lastKeyword: String?
     private var models: [Any] = []
     
-    init(category: Category, keyword: String?) {
+    let session: SignedInSession
+    
+    init(session: SignedInSession, category: Category, keyword: String?) {
+        self.session = session
         self.category = category
         self.inheritedKeyword = keyword
         super.init(nibName: nil, bundle: nil)
@@ -30,6 +33,10 @@ final class ExploreSearchCategoryViewController: UIViewController, ExploreSearch
     
     required init?(coder: NSCoder) {
         fatalError("Storyboard not supported")
+    }
+    
+    deinit {
+        searchTask?.cancel()
     }
     
     override func viewDidLoad() {
@@ -80,7 +87,6 @@ final class ExploreSearchCategoryViewController: UIViewController, ExploreSearch
         tableView.dataSource = self
         tableView.delegate = self
         
-        queue.maxConcurrentOperationCount = 1
         searchAction(self)
     }
     
@@ -100,7 +106,7 @@ final class ExploreSearchCategoryViewController: UIViewController, ExploreSearch
     }
     
     @objc private func searchAction(_ sender: Any) {
-        queue.cancelAllOperations()
+        searchTask?.cancel()
         guard let keyword = trimmedKeyword else {
             models = []
             tableView.reloadData()
@@ -115,38 +121,40 @@ final class ExploreSearchCategoryViewController: UIViewController, ExploreSearch
         }
         searchBoxView.isBusy = true
         let category = self.category
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op, weak self] in
-            Thread.sleep(forTimeInterval: 0.5)
-            guard !op.isCancelled, self != nil else {
-                return
-            }
-            let models: [Any]
-            switch category {
-            case .asset:
-                models = TokenDAO.shared.search(
-                    keyword: keyword,
-                    includesZeroBalanceItems: false,
-                    sorting: true,
-                    limit: nil
-                ).map { token in
-                    AssetSearchResult(asset: token, keyword: keyword)
+        let client = session.client
+        searchTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+                let models: [Any]
+                switch category {
+                case .asset:
+                    models = try await client.tokens.search(
+                        keyword: keyword,
+                        limit: nil,
+                    ).map { token in
+                        AssetSearchResult(asset: token, keyword: keyword)
+                    }
+                case .bot:
+                    models = try await client.users.appUsers(keyword: keyword, limit: nil)
+                        .map { user in UserSearchResult(user: user, keyword: keyword) }
                 }
-            case .bot:
-                models = UserDAO.shared.getAppUsers(keyword: keyword, limit: nil)
-                    .map { user in UserSearchResult(user: user, keyword: keyword) }
-            }
-            DispatchQueue.main.sync {
-                guard !op.isCancelled, let self else {
+                guard let self, !Task.isCancelled else {
                     return
                 }
                 self.models = models
                 self.reloadTableViewData(showEmptyIndicatorIfEmpty: false)
                 self.lastKeyword = keyword
                 self.searchBoxView.isBusy = false
+            } catch {
+                if !Task.isCancelled, !MixinClientError.isLifecycleInterruption(error) {
+                    client.logs.general.warning(category: "ExploreSearch", message: "Search category: \(error)")
+                }
+                guard let self, !Task.isCancelled else {
+                    return
+                }
+                self.searchBoxView.isBusy = false
             }
         }
-        queue.addOperation(op)
     }
     
     private func reloadTableViewData(showEmptyIndicatorIfEmpty: Bool) {
@@ -177,7 +185,7 @@ extension ExploreSearchCategoryViewController: UITableViewDataSource {
         case .asset:
             let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.asset, for: indexPath)!
             let result = model as! AssetSearchResult
-            cell.render(token: result.asset, attributedSymbol: result.attributedSymbol)
+            cell.render(token: result.asset, attributedSymbol: result.attributedSymbol, currency: session.client.fiatCurrency)
             return cell
         case .bot:
             let cell = tableView.dequeueReusableCell(withIdentifier: R.reuseIdentifier.peer, for: indexPath)!
@@ -199,7 +207,7 @@ extension ExploreSearchCategoryViewController: UITableViewDelegate {
         switch category {
         case .asset:
             let result = model as! AssetSearchResult
-            pushTokenViewController(token: result.asset)
+            pushTokenViewController(assetID: result.asset.assetID)
         case .bot:
             let result = models[indexPath.row] as! UserSearchResult
             pushConversationViewController(userItem: result.user)

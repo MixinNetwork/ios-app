@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class AssetCell: ModernSelectedBackgroundCell {
     
@@ -33,11 +33,11 @@ class AssetCell: ModernSelectedBackgroundCell {
         assetIconView.prepareForReuse()
     }
     
-    func render(token: MixinTokenItem, attributedSymbol: NSAttributedString? = nil) {
+    func render(token: MixinTokenItem, attributedSymbol: NSAttributedString?, currency: FiatCurrency) {
         assetIconView.setIcon(token: token)
         maliciousWarningImageView.isHidden = !token.isMalicious
         balanceLabel.text = if token.decimalBalance.isZero {
-            zeroWith2Fractions
+            0.formatted(.number.precision(.fractionLength(2)))
         } else {
             CurrencyFormatter.localizedString(
                 from: token.decimalBalance,
@@ -56,7 +56,7 @@ class AssetCell: ModernSelectedBackgroundCell {
         if token.decimalUSDPrice > 0 {
             changeLabel.text = token.localizedUSDChange
             changeLabel.marketColor = .byValue(token.decimalUSDChange)
-            fiatMoneyPriceLabel.text = token.localizedFiatMoneyPrice
+            fiatMoneyPriceLabel.text = token.localizeFiatMoneyPrice(currency: currency)
             changeLabel.alpha = 1
             fiatMoneyPriceLabel.alpha = 1
             noFiatMoneyPriceIndicatorLabel.alpha = 0
@@ -67,14 +67,14 @@ class AssetCell: ModernSelectedBackgroundCell {
             fiatMoneyPriceLabel.alpha = 0
             noFiatMoneyPriceIndicatorLabel.alpha = 1
         }
-        fiatMoneyBalanceLabel.text = token.estimatedFiatMoneyBalance
+        fiatMoneyBalanceLabel.text = token.estimateFiatMoneyBalance(currency: currency)
     }
     
-    func render(web3Token token: Web3TokenItem) {
+    func render(web3Token token: Web3TokenItem, currency: FiatCurrency) {
         assetIconView.setIcon(web3Token: token)
         maliciousWarningImageView.isHidden = !token.isMalicious
         balanceLabel.text = if token.decimalBalance.isZero {
-            zeroWith2Fractions
+            0.formatted(.number.precision(.fractionLength(2)))
         } else {
             CurrencyFormatter.localizedString(
                 from: token.decimalBalance,
@@ -89,7 +89,7 @@ class AssetCell: ModernSelectedBackgroundCell {
         if token.decimalUSDPrice > 0 {
             changeLabel.text = token.localizedUSDChange
             changeLabel.marketColor = .byValue(token.decimalUSDChange)
-            fiatMoneyPriceLabel.text = token.localizedFiatMoneyPrice
+            fiatMoneyPriceLabel.text = token.localizeFiatMoneyPrice(currency: currency)
             changeLabel.alpha = 1
             fiatMoneyPriceLabel.alpha = 1
             noFiatMoneyPriceIndicatorLabel.alpha = 0
@@ -100,7 +100,7 @@ class AssetCell: ModernSelectedBackgroundCell {
             fiatMoneyPriceLabel.alpha = 0
             noFiatMoneyPriceIndicatorLabel.alpha = 1
         }
-        fiatMoneyBalanceLabel.text = token.estimatedFiatMoneyBalance
+        fiatMoneyBalanceLabel.text = token.estimateFiatMoneyBalance(currency: currency)
     }
     
 }

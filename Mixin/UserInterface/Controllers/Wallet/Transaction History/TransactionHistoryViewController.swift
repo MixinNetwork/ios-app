@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class TransactionHistoryViewController: UIViewController {
     
@@ -12,14 +12,16 @@ class TransactionHistoryViewController: UIViewController {
     @IBOutlet weak var tableView: UITableView!
     
     let headerReuseIdentifier = "h"
-    let queue = OperationQueue()
+    
+    let historyLoader = TransactionHistoryLoader()
+    let session: SignedInSession
     
     private let navigationTitleView = NavigationTitleView(title: R.string.localizable.transaction_history())
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
         let nib = R.nib.transactionHistoryView
         super.init(nibName: nib.name, bundle: nib.bundle)
-        self.queue.maxConcurrentOperationCount = 1
     }
     
     required init?(coder: NSCoder) {
@@ -62,13 +64,13 @@ class TransactionHistoryViewController: UIViewController {
         tableView.layoutIfNeeded() // Important, ensures `tableView.contentSize` is correct
         let contentOffset: CGPoint
         if wasAtTableTop {
-            Logger.general.debug(category: "TxnHistory", message: "Going to table top")
+            session.client.logs.general.debug(category: "TxnHistory", message: "Going to table top")
             contentOffset = .zero
         } else if wasAtTableBottom {
-            Logger.general.debug(category: "TxnHistory", message: "Going to table bottom")
+            session.client.logs.general.debug(category: "TxnHistory", message: "Going to table bottom")
             contentOffset = CGPoint(x: 0, y: tableBottomContentOffsetY)
         } else {
-            Logger.general.debug(category: "TxnHistory", message: "Going to managed offset")
+            session.client.logs.general.debug(category: "TxnHistory", message: "Going to managed offset")
             let contentSizeAfter = tableView.contentSize
             contentOffset = CGPoint(
                 x: tableView.contentOffset.x,

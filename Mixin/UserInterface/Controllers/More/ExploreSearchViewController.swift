@@ -1,7 +1,8 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol ExploreSearchViewController {
+    var session: SignedInSession { get }
     var searchTextField: UITextField! { get }
 }
 
@@ -23,22 +24,27 @@ extension ExploreSearchViewController where Self: UIViewController {
         navigationController?.viewControllers.first(where: { $0 is ExploreMoreViewController }) as? ExploreMoreViewController
     }
     
-    func pushTokenViewController(token: MixinTokenItem) {
-        guard let navigationController else {
-            return
+    func pushTokenViewController(assetID: String) {
+        let session = self.session
+        Task { @MainActor [weak navigationController] in
+            guard let token = try? await session.client.tokenItem(assetID: assetID),
+                  let navigationController
+            else {
+                return
+            }
+            let viewController = MixinTokenViewController(session: session, token: token)
+            navigationController.pushViewController(viewController, animated: true)
+            session.client.userDefaults.user.insertRecentSearch(.mixinToken(assetID: token.assetID))
         }
-        let viewController = MixinTokenViewController(token: token)
-        navigationController.pushViewController(viewController, animated: true)
-        AppGroupUserDefaults.User.insertRecentSearch(.mixinToken(assetID: token.assetID))
     }
     
     func pushConversationViewController(userItem: UserItem) {
         guard let navigationController else {
             return
         }
-        let vc = ConversationViewController.instance(ownerUser: userItem)
+        let vc = ConversationViewController.instance(session: session, ownerUser: userItem)
         navigationController.pushViewController(vc, animated: true)
-        AppGroupUserDefaults.User.insertRecentSearch(.app(userID: userItem.userId))
+        session.client.userDefaults.user.insertRecentSearch(.app(userID: userItem.userId))
     }
     
     func presentDapp(app: Web3Dapp) {
@@ -47,7 +53,7 @@ extension ExploreSearchViewController where Self: UIViewController {
         }
         let context = MixinWebContext(conversationID: "", initialURL: app.homeURL)
         navigationController.pushWebViewController(context: context)
-        AppGroupUserDefaults.User.insertRecentSearch(.dapp(name: app.name))
+        session.client.userDefaults.user.insertRecentSearch(.dapp(name: app.name))
     }
     
 }

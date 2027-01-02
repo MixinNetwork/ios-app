@@ -1,5 +1,6 @@
+import MessagingEngine
 import UIKit
-import MixinServices
+import MixinClient
 
 protocol PinMessagesPreviewViewControllerDelegate: AnyObject {
     func pinMessagesPreviewViewController(_ controller: PinMessagesPreviewViewController, needsShowMessage messageId: String)
@@ -15,20 +16,18 @@ final class PinMessagesPreviewViewController: StaticMessagesViewController {
     
     private var showMessageButtons: [MessageCell: UIButton] = [:]
     private var pinnedMessageItems: [MessageItem] = []
-    private var ignoresPinMessageChangeNotification = false
+    private var ignoresPinMessageChanges = false
     private var canUnpinMessages = false
-    
-    private var layoutWidth: CGFloat {
-        Queue.main.autoSync {
-            view.bounds.width
-        }
-    }
     
     private weak var bottomBarViewIfAdded: UIView?
     
-    init(conversationId: String, isGroup: Bool) {
+    init(session: SignedInSession, conversationId: String, isGroup: Bool) {
         self.isGroup = isGroup
-        super.init(conversationId: conversationId, audioManager: StaticAudioMessagePlayingManager())
+        super.init(
+            session: session,
+            conversationId: conversationId,
+            audioManager: StaticAudioMessagePlayingManager(client: session.client, transcriptID: nil),
+        )
     }
     
     required init?(coder: NSCoder) {
@@ -37,19 +36,18 @@ final class PinMessagesPreviewViewController: StaticMessagesViewController {
     
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(messageFontsDidChange),
+            name: MessageFontSet.didChange,
+            object: session.messageFonts,
+        )
         factory.delegate = self
         reloadData(scrollToBottom: true)
-        NotificationCenter.default.addObserver(self, selector: #selector(pinMessagesDidChange(_:)), name: PinMessageDAO.didSaveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(pinMessagesDidChange(_:)), name: PinMessageDAO.didDeleteNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(participantDidChange(_:)), name: ParticipantDAO.participantDidChangeNotification, object: nil)
     }
     
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        guard traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory else {
-            return
-        }
-        reloadData()
+    @objc private func messageFontsDidChange() {
+        reloadData(scrollToBottom: false)
     }
     
     override func contextMenuActions(for viewModel: MessageViewModel) -> [UIAction]? {
@@ -58,12 +56,26 @@ final class PinMessagesPreviewViewController: StaticMessagesViewController {
         }
         var actions = super.contextMenuActions(for: viewModel) ?? []
         let unpinAction = UIAction(title: R.string.localizable.unpin(), image: R.image.conversation.ic_action_unpin()) { (_) in
-            SendMessageService.shared.sendPinMessages(items: [viewModel.message],
-                                                      conversationId: self.conversationId,
-                                                      action: .unpin)
+            self.unpin([viewModel.message])
         }
         actions.append(unpinAction)
         return actions
+    }
+    
+    override func conversationDidChange(_ event: MessagingEvent) {
+        super.conversationDidChange(event)
+        guard !ignoresPinMessageChanges else {
+            return
+        }
+        switch event {
+        case .messagesPinned(conversationId, _, _), .messagesUnpinned(conversationId, _),
+             .groupParticipantsChanged(conversationId), .messagesExpired(conversationId, _),
+             .messagesDeleted(conversationId, _),
+             .messageRecalled(_, conversationId, _):
+            reloadData(scrollToBottom: false)
+        default:
+            break
+        }
     }
     
 }
@@ -85,7 +97,7 @@ extension PinMessagesPreviewViewController {
             showMessageButton.addTarget(self, action: #selector(showMessageAction(_:)), for: .touchUpInside)
             showMessageButtons[cell] = showMessageButton
         }
-        let isSentByMe = viewModel.message.userId == myUserId
+        let isSentByMe = viewModel.message.userId == client.userID
         let size = CGSize(width: 36, height: 36)
         let origin = CGPoint(x: isSentByMe ? cell.contentFrame.minX - size.width : cell.contentFrame.maxX,
                              y: cell.contentFrame.midY - size.height / 2)
@@ -112,7 +124,7 @@ extension PinMessagesPreviewViewController {
 extension PinMessagesPreviewViewController: MessageViewModelFactoryDelegate {
     
     func messageViewModelFactory(_ factory: MessageViewModelFactory, showUsernameForMessageIfNeeded message: MessageItem) -> Bool {
-        message.userId != myUserId
+        message.userId != client.userID
     }
     
     func messageViewModelFactory(_ factory: MessageViewModelFactory, isMessageForwardedByBot message: MessageItem) -> Bool {
@@ -136,8 +148,8 @@ extension PinMessagesPreviewViewController {
         let controller = UIAlertController(title: R.string.localizable.unpin_all_messages_confirmation(), message: nil, preferredStyle: .alert)
         controller.addAction(UIAlertAction(title: R.string.localizable.cancel(), style: .cancel, handler: nil))
         controller.addAction(UIAlertAction(title: R.string.localizable.unpin(), style: .default) { _ in
-            self.ignoresPinMessageChangeNotification = true
-            SendMessageService.shared.sendPinMessages(items: self.pinnedMessageItems, conversationId: self.conversationId, action: .unpin)
+            self.ignoresPinMessageChanges = true
+            self.unpin(self.pinnedMessageItems)
             self.presentingViewController?.dismiss(animated: true, completion: nil)
         })
         present(controller, animated: true, completion: nil)
@@ -154,44 +166,12 @@ extension PinMessagesPreviewViewController {
         delegate?.pinMessagesPreviewViewController(self, needsShowMessage: viewModel.message.messageId)
     }
     
-    @objc private func pinMessagesDidChange(_ notification: Notification) {
-        guard !ignoresPinMessageChangeNotification else {
-            return
-        }
-        guard let conversationId = notification.userInfo?[PinMessageDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard conversationId == self.conversationId else {
-            return
-        }
-        queue.async {
-            guard PinMessageDAO.shared.hasMessage(conversationId: conversationId) else {
-                DispatchQueue.main.async {
-                    self.presentingViewController?.dismiss(animated: true, completion: nil)
-                }
-                return
+    private func unpin(_ items: [MessageItem]) {
+        let ids = items.map(\.messageId)
+        client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [client, conversationId] in
+            try await client.withMessaging { engine in
+                try await engine.unpinMessages(messageIDs: ids, conversationID: conversationId)
             }
-            let pinnedMessageItems = PinMessageDAO.shared.messageItems(conversationId: conversationId)
-            let (dates, viewModels) = self.categorizedViewModels(with: pinnedMessageItems, fits: self.layoutWidth)
-            DispatchQueue.main.async {
-                self.pinnedMessageItems = pinnedMessageItems
-                self.titleLabel.text = R.string.localizable.pinned_message_title_count(pinnedMessageItems.count)
-                self.dates = dates
-                self.viewModels = viewModels
-                self.tableView.reloadData()
-            }
-        }
-    }
-    
-    @objc private func participantDidChange(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[ParticipantDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard conversationId == self.conversationId else {
-            return
-        }
-        queue.async {
-            self.updateUnpinAllButtonVisibility()
         }
     }
     
@@ -227,12 +207,19 @@ extension PinMessagesPreviewViewController {
         bottomBarViewIfAdded = bottomBarView
     }
     
-    private func reloadData(scrollToBottom: Bool = false) {
+    private func reloadData(scrollToBottom: Bool) {
         let conversationId = self.conversationId
-        queue.async {
-            let pinnedMessageItems = PinMessageDAO.shared.messageItems(conversationId: conversationId)
-            let (dates, viewModels) = self.categorizedViewModels(with: pinnedMessageItems, fits: self.layoutWidth)
-            self.updateUnpinAllButtonVisibility()
+        client.runTaskIgnoringLifecycleInterruption(category: "Chat") { [self] in
+            let (pinnedMessageItems, canUnpinMessages) = try await client.readChat { [isGroup, userID = client.userID] db in
+                let items = try db.pinned(MessageItem.self, conversationID: conversationId)
+                let canUnpin = try !isGroup || db.isAdmin(conversationID: conversationId, userID: userID)
+                return (items, canUnpin)
+            }
+            guard !pinnedMessageItems.isEmpty else {
+                presentingViewController?.dismiss(animated: true)
+                return
+            }
+            let (dates, viewModels) = self.categorizedViewModels(with: pinnedMessageItems, fits: self.view.bounds.width)
             DispatchQueue.main.async {
                 self.pinnedMessageItems = pinnedMessageItems
                 self.titleLabel.text = R.string.localizable.pinned_message_title_count(self.pinnedMessageItems.count)
@@ -242,23 +229,17 @@ extension PinMessagesPreviewViewController {
                 if scrollToBottom, let indexPath = self.indexPath(where: { $0.messageId == pinnedMessageItems.last?.messageId }) {
                     self.tableView.scrollToRow(at: indexPath, at: .bottom, animated: false)
                 }
+                self.canUnpinMessages = canUnpinMessages
+                if canUnpinMessages {
+                    self.addBottomBarViewIfNeverAdded()
+                    self.tableView.contentInset.bottom = self.unpinAllButtonHeight
+                        + self.additionalBottomInsetWhenUnpinAllIsAvailable
+                } else {
+                    self.bottomBarViewIfAdded?.removeFromSuperview()
+                    self.tableView.contentInset.bottom = 0
+                }
             }
         }
+        
     }
-    
-    private func updateUnpinAllButtonVisibility() {
-        let canUnpinMessages = !isGroup || ParticipantDAO.shared.isAdmin(conversationId: conversationId, userId: myUserId)
-        DispatchQueue.main.async {
-            self.canUnpinMessages = canUnpinMessages
-            if canUnpinMessages {
-                self.addBottomBarViewIfNeverAdded()
-                self.tableView.contentInset.bottom = self.unpinAllButtonHeight
-                    + self.additionalBottomInsetWhenUnpinAllIsAvailable
-            } else {
-                self.bottomBarViewIfAdded?.removeFromSuperview()
-                self.tableView.contentInset.bottom = 0
-            }
-        }
-    }
-    
 }

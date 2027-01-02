@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class PopupTipViewController: UIViewController {
     
@@ -11,6 +11,7 @@ final class PopupTipViewController: UIViewController {
     @IBOutlet weak var continueButton: UIButton!
     @IBOutlet weak var cancelButton: UIButton!
     
+    private let session: SignedInSession
     private let tip: PopupTip
     private let presentationManager = PopupPresentationManager()
     
@@ -27,7 +28,8 @@ final class PopupTipViewController: UIViewController {
         ]
     }
     
-    init(tip: PopupTip) {
+    init(session: SignedInSession, tip: PopupTip) {
+        self.session = session
         self.tip = tip
         let nib = R.nib.popupTipView
         super.init(nibName: nib.name, bundle: nib.bundle)
@@ -200,10 +202,9 @@ final class PopupTipViewController: UIViewController {
             UIApplication.shared.open(.mixinMessenger, options: [:], completionHandler: nil)
             presentingViewController?.dismiss(animated: true)
         case .recovery:
-            presentingViewController?.dismiss(animated: true) {
-                let recovery = RecoveryKitViewController()
-                UIApplication.shared.homeNavigationController?.pushViewController(recovery, animated: true)
-            }
+            presentingViewController?.dismiss(animated: true)
+            let recovery = RecoveryKitViewController(session: session)
+            UIApplication.shared.homeNavigationController?.pushViewController(recovery, animated: true)
         case .notification:
             presentingViewController?.dismiss(animated: true)
             let center: UNUserNotificationCenter = .current()
@@ -220,25 +221,31 @@ final class PopupTipViewController: UIViewController {
                 }
             }
         case .verifyMobileNumber:
+            let pin = VerifyMobileNumberPINValidationViewController(session: session, intent: .periodicVerification)
             presentingViewController?.dismiss(animated: true) {
-                let pin = VerifyMobileNumberPINValidationViewController(intent: .periodicVerification)
                 UIApplication.shared.homeNavigationController?.pushViewController(pin, animated: true)
             }
         case .appRating:
             break
         case let .importPrivateKey(wallet, kind):
+            let validation = AddWalletPINValidationViewController(
+                session: session,
+                action: .reimportPrivateKey(wallet, kind),
+            )
             presentingViewController?.dismiss(animated: true) {
-                let validation = AddWalletPINValidationViewController(action: .reimportPrivateKey(wallet, kind))
                 UIApplication.shared.homeNavigationController?.pushViewController(validation, animated: true)
             }
         case let .importMnemonics(wallet):
+            let validation = AddWalletPINValidationViewController(
+                session: session,
+                action: .reimportMnemonics(wallet),
+            )
             presentingViewController?.dismiss(animated: true) {
-                let validation = AddWalletPINValidationViewController(action: .reimportMnemonics(wallet))
                 UIApplication.shared.homeNavigationController?.pushViewController(validation, animated: true)
             }
         case .addMobileNumber:
+            let introduction = MobileNumberIntroductionViewController(session: session, action: .add)
             presentingViewController?.dismiss(animated: true) {
-                let introduction = MobileNumberIntroductionViewController(action: .add)
                 UIApplication.shared.homeNavigationController?.pushViewController(introduction, animated: true)
             }
         }
@@ -247,11 +254,11 @@ final class PopupTipViewController: UIViewController {
     @IBAction func cancel(_ sender: Any) {
         switch tip {
         case .appUpdate:
-            AppGroupUserDefaults.appUpdateTipDismissalDate = Date()
+            session.client.userDefaults.global[.appUpdateTipDismissalDate] = Date()
         case .recovery(let context):
             switch context.intent {
             case .homePageInspection:
-                AppGroupUserDefaults.User.recoveryKitTipDismissalDate = Date()
+                session.client.userDefaults.user[.recoveryKitTipDismissalDate] = Date()
             case .logoutConfirmation:
                 presentingViewController?.dismiss(animated: true)
                 return
@@ -260,9 +267,9 @@ final class PopupTipViewController: UIViewController {
                 return
             }
         case .notification:
-            AppGroupUserDefaults.notificationTipDismissalDate = Date()
+            session.client.userDefaults.global[.notificationTipDismissalDate] = Date()
         case .verifyMobileNumber:
-            AppGroupUserDefaults.User.verifyPhoneTipDismissalDate = Date()
+            session.client.userDefaults.user[.verifyPhoneTipDismissalDate] = Date()
         case .appRating, .importPrivateKey, .importMnemonics, .addMobileNumber:
             break
         }

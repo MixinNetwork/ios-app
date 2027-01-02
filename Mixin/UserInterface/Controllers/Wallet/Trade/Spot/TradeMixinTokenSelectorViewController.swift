@@ -1,6 +1,6 @@
 import UIKit
+import MixinClient
 import OrderedCollections
-import MixinServices
 
 final class TradeMixinTokenSelectorViewController: TradeTokenSelectorViewController {
     
@@ -8,39 +8,35 @@ final class TradeMixinTokenSelectorViewController: TradeTokenSelectorViewControl
         super.viewDidLoad()
         let hasStockTokens = !stockTokens.isEmpty
         var remoteTokens = self.defaultTokens
-        queue.async { [recentAssetIDsKey] in
-            let comparator = TokenComparator<BalancedSwapToken>(keyword: nil)
-            var tokens = TokenDAO.shared
-                .notHiddenTokens(includesZeroBalanceItems: true, limit: nil)
-                .compactMap(BalancedSwapToken.init(tokenItem:))
-            var tokensMap = tokens.reduce(into: [:]) { results, token in
-                results[token.assetID] = token
-            }
-            remoteTokens.removeAll { token in
-                tokensMap[token.assetID] != nil
-            }
-            tokens.append(contentsOf: remoteTokens.sorted(using: comparator))
-            for token in remoteTokens {
-                tokensMap[token.assetID] = token
-            }
-            let chainIDs = Set(tokens.compactMap(\.chain.chainID))
-            var groups = Group.mixinChains(ids: chainIDs)
-            if hasStockTokens {
-                groups.insert(.byCategory(.stock), at: 0)
-            }
-            
-            let recentAssetIDs = PropertiesDAO.shared.jsonObject(
-                forKey: recentAssetIDsKey,
-                type: [String].self
-            ) ?? []
-            let recentTokens = recentAssetIDs.compactMap { id in
-                tokensMap[id]
-            }
-            let recentTokenChanges: [String: TokenChange] = MarketDAO.shared
-                .priceChangePercentage24H(assetIDs: recentAssetIDs)
-                .compactMapValues(TokenChange.init(change:))
-            
-            DispatchQueue.main.async {
+        Task { [session, recentAssetIDsKey] in
+            do {
+                let comparator = TokenComparator<BalancedSwapToken>(keyword: nil)
+                var tokens = try await session.client
+                    .tokenItems(hidden: false, includesZeroBalanceItems: true, limit: nil)
+                    .compactMap(BalancedSwapToken.init(tokenItem:))
+                var tokensMap = tokens.reduce(into: [:]) { results, token in
+                    results[token.assetID] = token
+                }
+                remoteTokens.removeAll { token in
+                    tokensMap[token.assetID] != nil
+                }
+                tokens.append(contentsOf: remoteTokens.sorted(using: comparator))
+                for token in remoteTokens {
+                    tokensMap[token.assetID] = token
+                }
+                let chainIDs = Set(tokens.compactMap(\.chain.chainID))
+                var groups = Group.mixinChains(ids: chainIDs)
+                if hasStockTokens {
+                    groups.insert(.byCategory(.stock), at: 0)
+                }
+                
+                let recentAssetIDs: [String] = try await session.client.properties.jsonObject(forKey: recentAssetIDsKey) ?? []
+                let recentTokens = recentAssetIDs.compactMap { id in
+                    tokensMap[id]
+                }
+                let recentTokenChanges: [String: TokenChange] = try await session.client.priceChanges(assetIDs: recentAssetIDs)
+                    .compactMapValues(TokenChange.init(change:))
+                
                 self.recentTokens = recentTokens
                 self.recentTokenChanges = recentTokenChanges
                 self.defaultTokens = tokens
@@ -53,33 +49,35 @@ final class TradeMixinTokenSelectorViewController: TradeTokenSelectorViewControl
                     text: R.string.localizable.dont_have_assets(),
                     photo: R.image.emptyIndicator.ic_hidden_assets()!
                 )
+            } catch {
+                session.client.logs.reportWalletError(error, category: "TradeMixinTokenSelectorViewController")
             }
         }
     }
     
     override func search(keyword: String) {
-        let op = BlockOperation()
-        op.addExecutionBlock { [unowned op, weak self, queue] in
-            guard !op.isCancelled else {
-                return
-            }
-            let comparator = TokenComparator<BalancedSwapToken>(keyword: keyword)
-            let localResults = TokenDAO.shared
-                .search(
-                    keyword: keyword,
-                    includesZeroBalanceItems: true,
-                    sorting: false,
-                    limit: nil
-                )
-                .compactMap(BalancedSwapToken.init(tokenItem:))
-                .sorted(using: comparator)
-            let chainIDs = Set(localResults.compactMap(\.chain.chainID))
-            let localResultGroups = Group.mixinChains(ids: chainIDs)
-            
-            guard !op.isCancelled else {
-                return
-            }
-            DispatchQueue.main.async {
+        searchRequest?.cancel()
+        searchRequest = Task { [weak self, session] in
+            do {
+                guard !Task.isCancelled else {
+                    return
+                }
+                let comparator = TokenComparator<BalancedSwapToken>(keyword: keyword)
+                let localResults = try await session.client
+                    .searchTokens(
+                        keyword: keyword,
+                        includesZeroBalanceItems: true,
+                        sorting: false,
+                        limit: nil
+                    )
+                    .compactMap(BalancedSwapToken.init(tokenItem:))
+                    .sorted(using: comparator)
+                let chainIDs = Set(localResults.compactMap(\.chain.chainID))
+                let localResultGroups = Group.mixinChains(ids: chainIDs)
+                
+                guard !Task.isCancelled else {
+                    return
+                }
                 guard let self, self.trimmedKeyword == keyword else {
                     return
                 }
@@ -97,35 +95,23 @@ final class TradeMixinTokenSelectorViewController: TradeTokenSelectorViewControl
                 self.reloadGroupSelection()
                 self.reloadTokenSelection()
                 
-                self.searchRequest = RouteAPI.search(
+                let remoteResults = try await session.route.spot.search(keyword: keyword, source: .mixin)
+                try Task.checkCancellation()
+                try await self.reloadSearchResults(
                     keyword: keyword,
-                    source: .mixin,
-                    queue: queue,
-                ) { [weak self] result in
-                    switch result {
-                    case .success(let remoteResults):
-                        self?.reloadSearchResults(
-                            keyword: keyword,
-                            groupBeforeSearch: groupBeforeSearch,
-                            localResults: localResults,
-                            remoteResults: remoteResults,
-                            comparator: comparator,
-                        )
-                    case .failure(.emptyResponse):
-                        self?.reloadSearchResults(
-                            keyword: keyword,
-                            groupBeforeSearch: groupBeforeSearch,
-                            localResults: localResults,
-                            remoteResults: [],
-                            comparator: comparator,
-                        )
-                    case .failure:
-                        break
-                    }
+                    groupBeforeSearch: groupBeforeSearch,
+                    localResults: localResults,
+                    remoteResults: remoteResults,
+                    comparator: comparator,
+                )
+            } catch {
+                guard !Task.isCancelled, let self, self.trimmedKeyword == keyword else {
+                    return
                 }
+                session.client.logs.reportWalletError(error, category: "TradeMixinTokenSelectorViewController")
+                self.searchBoxView.isBusy = false
             }
         }
-        operationQueue.addOperation(op)
     }
     
     private func reloadSearchResults(
@@ -134,8 +120,8 @@ final class TradeMixinTokenSelectorViewController: TradeTokenSelectorViewControl
         localResults: [BalancedSwapToken],
         remoteResults: [SwapToken],
         comparator: TokenComparator<BalancedSwapToken>,
-    ) {
-        assert(!Thread.isMainThread)
+    ) async throws {
+        try Task.checkCancellation()
         let mixedSearchResults: (items: [BalancedSwapToken], groups: OrderedSet<Group>)?
         if remoteResults.isEmpty {
             mixedSearchResults = nil
@@ -143,13 +129,14 @@ final class TradeMixinTokenSelectorViewController: TradeTokenSelectorViewControl
             let localResultsMap = localResults.reduce(into: [:]) { results, token in
                 results[token.assetID] = token
             }
+            let ids = remoteResults.map(\.assetID)
+            let items = try await session.client.tokenItems(with: ids)
+            let balances = Dictionary(uniqueKeysWithValues: items.map { ($0.assetID, $0.decimalBalance) })
             var hasStockTokens = false
             var allItems: [String: BalancedSwapToken] = remoteResults.reduce(into: [:]) { result, token in
                 let assetID = token.assetID
                 let localResult = localResultsMap[assetID]
-                let balance = localResult?.decimalBalance
-                    ?? TokenExtraDAO.shared.decimalBalance(assetID: assetID)
-                    ?? 0
+                let balance = localResult?.decimalBalance ?? balances[assetID] ?? 0
                 hasStockTokens = hasStockTokens || token.category == .stock
                 result[assetID] = BalancedSwapToken(
                     token: token,
@@ -169,37 +156,35 @@ final class TradeMixinTokenSelectorViewController: TradeTokenSelectorViewControl
             }
             mixedSearchResults = (sortedAllItems, groups)
         }
-        DispatchQueue.main.async {
-            guard self.trimmedKeyword == keyword else {
-                return
-            }
-            if let mixedSearchResults {
-                self.searchResultsKeyword = keyword
-                self.searchResults = mixedSearchResults.items
-                self.searchResultGroups = mixedSearchResults.groups
-                if let group = self.selectedGroup ?? groupBeforeSearch,
-                   mixedSearchResults.groups.contains(group)
-                {
-                    self.selectedGroup = group
-                    self.tokensForSelectedGroup = self.tokens(
-                        from: mixedSearchResults.items,
-                        filteredBy: group
-                    )
-                } else {
-                    self.selectedGroup = nil
-                    self.tokensForSelectedGroup = nil
-                }
-                self.collectionView.reloadData()
-                self.reloadGroupSelection()
-                self.reloadTokenSelection()
-            }
-            self.searchBoxView.isBusy = false
-            self.collectionView.checkEmpty(
-                dataCount: self.searchResults?.count ?? 0,
-                text: R.string.localizable.no_results(),
-                photo: R.image.emptyIndicator.ic_search_result()!
-            )
+        guard self.trimmedKeyword == keyword else {
+            return
         }
+        if let mixedSearchResults {
+            self.searchResultsKeyword = keyword
+            self.searchResults = mixedSearchResults.items
+            self.searchResultGroups = mixedSearchResults.groups
+            if let group = self.selectedGroup ?? groupBeforeSearch,
+               mixedSearchResults.groups.contains(group)
+            {
+                self.selectedGroup = group
+                self.tokensForSelectedGroup = self.tokens(
+                    from: mixedSearchResults.items,
+                    filteredBy: group
+                )
+            } else {
+                self.selectedGroup = nil
+                self.tokensForSelectedGroup = nil
+            }
+            self.collectionView.reloadData()
+            self.reloadGroupSelection()
+            self.reloadTokenSelection()
+        }
+        self.searchBoxView.isBusy = false
+        self.collectionView.checkEmpty(
+            dataCount: self.searchResults?.count ?? 0,
+            text: R.string.localizable.no_results(),
+            photo: R.image.emptyIndicator.ic_search_result()!
+        )
     }
     
 }

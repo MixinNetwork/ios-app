@@ -1,7 +1,14 @@
 import UIKit
-import MixinServices
+import GRDB
+import MixinClient
 
 final class GroupProfileViewController: ProfileViewController {
+    
+    struct IconParticipant: Decodable, FetchableRecord, Sendable, GroupIconMaker.Participant {
+        let userId: String
+        let userFullName: String
+        let userAvatarUrl: String
+    }
     
     override var conversationId: String {
         return conversation.conversationId
@@ -16,7 +23,7 @@ final class GroupProfileViewController: ProfileViewController {
     }
     
     private let conversation: ConversationItem
-    private let response: ConversationResponse?
+    private let previewParticipants: [IconParticipant]?
     private let codeId: String?
     
     private lazy var notMemberPaddingView = NotMemberPaddingView()
@@ -26,24 +33,33 @@ final class GroupProfileViewController: ProfileViewController {
     private var participantsCount: Int?
     private var isAdmin = false
     
-    init(conversation: ConversationItem, numberOfParticipants: Int?, isMember: Bool) {
+    private var eventsTask: Task<Void, Never>?
+    private var avatarTask: Task<Void, Never>?
+    
+    init(session: SignedInSession, conversation: ConversationItem, numberOfParticipants: Int?, isMember: Bool) {
         self.conversation = conversation
-        self.response = nil
+        self.previewParticipants = nil
         self.codeId = nil
         self.isMember = isMember
         self.participantsCount = numberOfParticipants
-        super.init(nibName: R.nib.profileView.name, bundle: R.nib.profileView.bundle)
+        super.init(session: session)
         modalPresentationStyle = .custom
         transitioningDelegate = BackgroundDismissablePopupPresentationManager.shared
     }
     
-    init(response: ConversationResponse, codeId: String, participants: [ParticipantUser], isMember: Bool) {
-        self.conversation = ConversationItem(response: response)
-        self.response = response
-        self.codeId = codeId
-        self.isMember = isMember
-        self.participantsCount = response.participants.count
-        super.init(nibName: R.nib.profileView.name, bundle: R.nib.profileView.bundle)
+    init(
+        session: SignedInSession,
+        conversation: ConversationItem,
+        codeID: String,
+        previewParticipants: [IconParticipant],
+        participantCount: Int,
+    ) {
+        self.conversation = conversation
+        self.previewParticipants = previewParticipants
+        self.codeId = codeID
+        self.isMember = false
+        self.participantsCount = participantCount
+        super.init(session: session)
         modalPresentationStyle = .custom
         transitioningDelegate = BackgroundDismissablePopupPresentationManager.shared
     }
@@ -52,54 +68,42 @@ final class GroupProfileViewController: ProfileViewController {
         fatalError("init(coder:) has not been implemented")
     }
     
+    deinit {
+        eventsTask?.cancel()
+        avatarTask?.cancel()
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         badgeImageView.image = R.image.group_indicator_medium()
         badgeImageView.isHidden = false
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(groupIconDidChange(_:)),
-            name: MixinServices.conversationDidChangeNotification,
-            object: nil
-        )
         reloadData()
         reloadCircles(conversationId: conversationId, userId: nil)
         updatePreferredContentSizeHeight(size: size)
-        NotificationCenter.default.addObserver(self,
-                                               selector: #selector(participantDidChange(_:)),
-                                               name: ParticipantDAO.participantDidChangeNotification,
-                                               object: nil)
+        let client = session.client
+        guard codeId == nil else {
+            return
+        }
+        eventsTask = Task { [weak self, id = conversationId] in
+            let events = await client.events()
+            await self?.reloadParticipants(client: client)
+            for await event in events {
+                switch event {
+                case .conversationSynced(id), .groupParticipantsChanged(id), .conversationStatusChanged(id, _):
+                    await self?.reloadParticipants(client: client)
+                case let .conversationExpireInChanged(conversationID, expireIn) where conversationID == id:
+                    self?.conversation.expireIn = expireIn
+                    self?.updateMenuItems()
+                default:
+                    break
+                }
+            }
+        }
     }
     
-    override func updateMuteInterval(inSeconds interval: Int64) {
-        let conversationId = conversation.conversationId
-        NotificationCenter.default.post(onMainThread: MixinServices.conversationDidChangeNotification, object: ConversationChange(conversationId: conversationId, action: .startedUpdateConversation))
-        let hud = Hud()
-        hud.show(style: .busy, text: "")
-        ConversationAPI.mute(
-            conversationID: conversationId,
-            category: ConversationCategory.GROUP.rawValue,
-            participants: nil,
-            duration: interval,
-        ) { [weak self] (result) in
-            switch result {
-            case let .success(response):
-                self?.conversation.muteUntil = response.muteUntil
-                self?.reloadData()
-                ConversationDAO.shared.updateConversationMuteUntil(conversationId: conversationId, muteUntil: response.muteUntil)
-                let toastMessage: String
-                if interval == MuteInterval.none {
-                    toastMessage = R.string.localizable.unmuted()
-                } else {
-                    let dateRepresentation = DateFormatter.dateSimple.string(from: response.muteUntil.toUTCDate())
-                    toastMessage = R.string.localizable.mute_until(dateRepresentation)
-                }
-                hud.set(style: .notification, text: toastMessage)
-            case let .failure(error):
-                hud.set(style: .error, text: error.localizedDescription)
-            }
-            hud.scheduleAutoHidden()
-        }
+    override func didUpdateMuteUntil(_ muteUntil: String) {
+        conversation.muteUntil = muteUntil
+        reloadData()
     }
     
 }
@@ -108,76 +112,72 @@ final class GroupProfileViewController: ProfileViewController {
 extension GroupProfileViewController {
     
     @objc func showParticipants() {
-        let vc = GroupParticipantsViewController.instance(conversation: conversation)
+        let vc = GroupParticipantsViewController(session: session, conversation: conversation)
         dismissAndPush(vc)
     }
     
     @objc func sendMessage(_ button: BusyButton) {
-        guard let response = response else {
-            // Currently group profile without response is only
-            // triggered by tapping on Converation's top right icon
-            dismiss(animated: true, completion: nil)
-            return
-        }
-        guard UIApplication.shared.currentConversationId() != conversation.conversationId else {
-            dismiss(animated: true, completion: nil)
-            return
-        }
-        button.isBusy = true
-        showConversation(with: response)
+        dismiss(animated: true)
     }
     
     @objc func joinGroup() {
-        guard let codeId = codeId, !codeId.isEmpty else {
+        guard let codeId, !codeId.isEmpty else {
             return
         }
         relationshipView.isBusy = true
-        ConversationAPI.joinConversation(codeId: codeId) { [weak self] (result) in
-            guard let weakSelf = self else {
-                return
-            }
-            switch result {
-            case .success(let response):
-                weakSelf.showConversation(with: response)
-            case let .failure(error):
-                weakSelf.relationshipView.isBusy = false
+        Task {
+            defer { relationshipView.isBusy = false }
+            do {
+                let response = try await session.client.http.joinConversation(codeID: codeId)
+                try await session.client.withMessaging { try await $0.saveConversation(response) }
+                guard let item = try await session.client.conversations.fetchItem(id: response.conversationID) else {
+                    dismiss(animated: true)
+                    return
+                }
+                checkedDismiss(animated: true) { _ in
+                    let vc = ConversationViewController.instance(session: self.session, conversation: item)
+                    UIApplication.shared.homeNavigationController?.pushViewController(afterRoot: vc)
+                }
+            } catch {
                 showAutoHiddenHud(style: .error, text: error.localizedDescription)
             }
         }
     }
     
     @objc func showSharedMedia() {
-        let vc = R.storyboard.chat.shared_media()!
-        vc.conversationId = conversation.conversationId
+        let vc = SharedMediaViewController.instance(session: session, conversationID: conversationId)
         vc.title = R.string.localizable.shared_media()
         dismissAndPush(vc)
     }
     
     @objc func searchConversation() {
-        let vc = InConversationSearchViewController()
+        let vc = InConversationSearchViewController(session: session)
         vc.load(group: conversation)
         vc.title = conversation.name
         dismissAndPush(vc)
     }
     
     @objc func editAnnouncement() {
-        let vc = GroupAnnouncementViewController.instance(conversation: conversation)
+        let vc = GroupAnnouncementViewController(client: session.client, conversation: conversation)
         dismissAndPush(vc)
     }
     
     @objc func editGroupName() {
         let conversation = self.conversation
         presentEditNameController(title: R.string.localizable.change_name(), text: conversation.name, placeholder: R.string.localizable.new_name()) { [weak self] (name) in
-            NotificationCenter.default.post(onMainThread: MixinServices.conversationDidChangeNotification, object: ConversationChange(conversationId: conversation.conversationId, action: .startedUpdateConversation))
+            guard let client = self?.session.client else {
+                return
+            }
             let hud = Hud()
             hud.show(style: .busy, text: "")
-            ConversationAPI.updateGroupName(conversationId: conversation.conversationId, name: name) { (result) in
-                switch result {
-                case .success:
+            Task {
+                do {
+                    let response = try await client.http.updateGroupName(conversationID: conversation.conversationId, name: name)
+                    try await client.withMessaging { try await $0.saveConversation(response) }
                     self?.conversation.name = name
                     self?.titleLabel.text = name
                     hud.set(style: .notification, text: R.string.localizable.changed())
-                case let .failure(error):
+                } catch {
                     hud.set(style: .error, text: error.localizedDescription)
                 }
                 hud.scheduleAutoHidden()
@@ -192,30 +192,24 @@ extension GroupProfileViewController {
         alert.addAction(UIAlertAction(title: R.string.localizable.exit_group(), style: .destructive, handler: { (_) in
             let hud = Hud()
             hud.show(style: .busy, text: "")
-            ConversationAPI.exitConversation(conversationId: conversationId) { [weak self](result) in
-                let exitSuccessBlock = {
-                    self?.conversation.status = ConversationStatus.QUIT.rawValue
+            let client = self.session.client
+            Task {
+                do {
+                    do {
+                        try await client.http.exitConversation(id: conversationId)
+                    } catch HTTPClient.HTTPClientError.response(let rejection) where rejection == .forbidden || rejection == .notFound {
+                        // Already outside the group.
+                    }
+                    try Task.checkCancellation()
+                    try await client.withMessaging { try await $0.exitGroup(conversationID: conversationId) }
+                    self.conversation.status = ConversationStatus.quit.rawValue
+                    self.isMember = false
+                    self.isAdmin = false
+                    self.participantsCount = self.participantsCount.map { max(0, $0 - 1) }
+                    self.reloadData()
                     hud.set(style: .notification, text: R.string.localizable.done())
-                    DispatchQueue.global().async {
-                        ConversationDAO.shared.exitGroup(conversationId: conversationId)
-                        DispatchQueue.main.async {
-                            if let count = self?.participantsCount {
-                                self?.participantsCount = count - 1
-                            }
-                            self?.reloadData()
-                        }
-                    }
-                }
-                switch result {
-                case .success:
-                    exitSuccessBlock()
-                case let .failure(error):
-                    switch error {
-                    case .forbidden, .notFound:
-                        exitSuccessBlock()
-                    default:
-                        hud.set(style: .error, text: error.localizedDescription)
-                    }
+                } catch {
+                    hud.set(style: .error, text: error.localizedDescription)
                 }
                 hud.scheduleAutoHidden()
             }
@@ -230,12 +224,14 @@ extension GroupProfileViewController {
         alert.addAction(UIAlertAction(title: R.string.localizable.delete_chat(), style: .destructive, handler: { [weak self](_) in
             let hud = Hud()
             hud.show(style: .busy, text: "")
-            DispatchQueue.global().async {
-                ConversationDAO.shared.deleteChat(conversationId: conversationId)
-                DispatchQueue.main.async {
-                    guard let self = self else {
-                        return
-                    }
+            guard let self else {
+                hud.hide()
+                return
+            }
+            let client = session.client
+            Task {
+                do {
+                    try await client.withMessaging { try await $0.deleteChat(conversationID: conversationId) }
                     self.checkedDismiss(animated: true) { _ in
                         hud.set(style: .notification, text: R.string.localizable.done())
                         hud.scheduleAutoHidden()
@@ -243,6 +239,9 @@ extension GroupProfileViewController {
                             UIApplication.shared.homeNavigationController?.popToRootViewController(animated: true)
                         }
                     }
+                } catch {
+                    hud.set(style: .error, text: error.localizedDescription)
+                    hud.scheduleAutoHidden()
                 }
             }
         }))
@@ -250,43 +249,34 @@ extension GroupProfileViewController {
     }
     
     @objc func editExpiredMessageDuration() {
-        let controller = MessageExpirationDurationViewController(conversation: conversation)
+        let client = session.client
+        let controller = MessageExpirationDurationViewController(client: client, conversation: conversation)
         dismissAndPush(controller)
     }
     
-    @objc func participantDidChange(_ notification: Notification) {
-        guard let conversationId = notification.userInfo?[ParticipantDAO.UserInfoKey.conversationId] as? String else {
-            return
-        }
-        guard conversationId == self.conversationId else {
-            return
-        }
-        DispatchQueue.global().async { [weak self] in
-            let count = ParticipantDAO.shared.getParticipantCount(conversationId: conversationId)
-            let isAdmin = ParticipantDAO.shared.isAdmin(conversationId: conversationId, userId: myUserId)
-            let isParticipant = ParticipantDAO.shared.userId(myUserId, isParticipantOfConversationId: conversationId)
-            DispatchQueue.main.async {
-                guard let self = self else {
-                    return
-                }
-                self.isAdmin = isAdmin
-                self.isMember = isParticipant
-                self.participantsCount = count
-                self.reloadData()
+    private func reloadParticipants(client: MixinClient) async {
+        let id = conversationId
+        do {
+            let profile = try await client.conversations.fetchGroupProfile(
+                conversationID: id,
+                accountID: client.userID,
+            )
+            guard let profile, !Task.isCancelled else {
+                return
             }
-        }
-    }
-    
-    @objc func groupIconDidChange(_ notification: Notification) {
-        guard let change = notification.object as? ConversationChange, change.conversationId == conversationId else {
-            return
-        }
-        switch change.action {
-        case let .updateGroupIcon(iconURL):
-            conversation.iconUrl = iconURL
-            reloadAvatar()
-        default:
-            break
+            isAdmin = profile.isAdmin
+            isMember = profile.isMember
+            participantsCount = profile.memberCount
+            let item = profile.conversation
+            conversation.status = item.status
+            conversation.name = item.name ?? ""
+            conversation.iconUrl = item.iconURL ?? ""
+            conversation.announcement = item.announcement ?? ""
+            reloadData()
+        } catch {
+            if !MixinClientError.isLifecycleInterruption(error) {
+                showAutoHiddenHud(style: .error, text: error.localizedDescription)
+            }
         }
     }
     
@@ -304,7 +294,8 @@ extension GroupProfileViewController {
 extension GroupProfileViewController: AvatarPickerControllerDelegate {
     
     func avatarPickerController(_ controller: AvatarPickerController, didPickImage image: UIImage) {
-        guard isMember, ParticipantDAO.shared.isAdmin(conversationId: conversationId, userId: myUserId) else {
+        let client = session.client
+        guard isMember, isAdmin else {
             return
         }
         guard let icon = image.imageByScaling(to: .avatar)?.asBase64Avatar() else {
@@ -313,19 +304,19 @@ extension GroupProfileViewController: AvatarPickerControllerDelegate {
         }
         let hud = Hud()
         hud.show(style: .busy, text: "")
-        ConversationAPI.updateGroupIcon(
-            conversationID: conversationId,
-            icon: icon
-        ) { [weak self] result in
-            switch result {
-            case let .success(response):
-                self?.conversation.iconUrl = response.iconUrl
-                self?.reloadAvatar()
-                DispatchQueue.global().async {
-                    ConversationDAO.shared.updateConversation(conversation: response)
+        Task {
+            do {
+                let id = conversationId
+                guard try await client.participants.isAdmin(conversationID: id, userID: client.userID) else {
+                    hud.hide()
+                    return
                 }
+                let response = try await client.http.updateGroupIcon(conversationID: id, icon: icon)
+                try await client.withMessaging { try await $0.saveConversation(response) }
+                conversation.iconUrl = response.iconURL
+                reloadAvatar()
                 hud.set(style: .notification, text: R.string.localizable.changed())
-            case let .failure(error):
+            } catch {
                 hud.set(style: .error, text: error.localizedDescription)
             }
             hud.scheduleAutoHidden()
@@ -408,63 +399,34 @@ extension GroupProfileViewController {
         }
         
         updateMenuItems()
-        
-        let conversationId = conversation.conversationId
-        DispatchQueue.global().async { [weak self] in
-            let isAdmin = ParticipantDAO.shared.isAdmin(conversationId: conversationId, userId: myUserId)
-            DispatchQueue.main.async {
-                guard let self = self else {
-                    return
-                }
-                self.isAdmin = isAdmin
-                self.updateMenuItems()
-            }
-        }
     }
     
     private func reloadAvatar() {
+        avatarTask?.cancel()
         if !conversation.iconUrl.isEmpty {
             avatarImageView.setGroupImage(conversation: conversation)
             return
         }
-        
         avatarImageView.image = R.image.ic_conversation_group()
-        let conversationId = conversation.conversationId
-        let response = self.response
-        
-        DispatchQueue.global().async { [weak self] in
-            
-            func setIcon(participants: [ParticipantUser]) {
-                guard let image = GroupIconMaker.make(participants: participants) else {
+        let client = session.client
+        avatarTask = Task { [weak self, id = conversationId, previewParticipants] in
+            let participants: [IconParticipant]
+            if let previewParticipants {
+                participants = previewParticipants
+            } else {
+                guard let local = try? await client.participants.fetchGroupIconParticipants(
+                    IconParticipant.self,
+                    conversationID: id,
+                ) else {
                     return
                 }
-                DispatchQueue.main.async {
-                    guard let self, self.conversation.iconUrl.isEmpty else {
-                        return
-                    }
-                    self.avatarImageView.image = image
-                }
+                participants = local
             }
-            
-            if let participants = response?.participants {
-                let participantIds = participants.prefix(4).map { $0.userId }
-                switch UserAPI.showUsers(userIds: participantIds) {
-                case let .success(users):
-                    let participants = users.map {
-                        ParticipantUser(conversationId: conversationId,
-                                        role: "",
-                                        userId: $0.userId,
-                                        userFullName: $0.fullName,
-                                        userAvatarUrl: $0.avatarUrl,
-                                        userIdentityNumber: $0.identityNumber)
-                    }
-                    setIcon(participants: participants)
-                case let .failure(error):
-                    showAutoHiddenHud(style: .error, text: error.localizedDescription)
-                }
-            } else {
-                let participants = ParticipantDAO.shared.getGroupIconParticipants(conversationId: conversationId)
-                setIcon(participants: participants)
+            let image = await Task.detached(priority: .userInitiated) {
+                GroupIconMaker.make(participants: participants)
+            }.value
+            if let image, !Task.isCancelled {
+                self?.avatarImageView.image = image
             }
         }
     }
@@ -543,7 +505,7 @@ extension GroupProfileViewController {
         if isMember {
             if conversation.isMuted {
                 let subtitle: String?
-                if let date = conversation.muteUntil?.toUTCDate() {
+                if let date = conversation.muteUntil.flatMap(Date.init(rfc3339:)) {
                     let rep = DateFormatter.log.string(from: date)
                     subtitle = R.string.localizable.mute_until(rep)
                 } else {
@@ -565,7 +527,7 @@ extension GroupProfileViewController {
             }
         }
 
-        if conversation.status == ConversationStatus.QUIT.rawValue {
+        if conversation.status == ConversationStatus.quit.rawValue {
             groups.append([
                 ProfileMenuItem(title: R.string.localizable.clear_chat(),
                                 subtitle: nil,
@@ -593,21 +555,5 @@ extension GroupProfileViewController {
         menuStackView.insertArrangedSubview(circleItemView, at: groups.count - 1)
     }
     
-    private func showConversation(with response: ConversationResponse) {
-        DispatchQueue.global().async { [weak self] in
-            guard let conversation = ConversationDAO.shared.createConversation(conversation: response, targetStatus: .SUCCESS) ?? ConversationDAO.shared.getConversation(conversationId: response.conversationId) else {
-                DispatchQueue.main.async {
-                    self?.dismiss(animated: true, completion: nil)
-                }
-                return
-            }
-            DispatchQueue.main.async {
-                self?.checkedDismiss(animated: true, completion: { _ in
-                    let vc = ConversationViewController.instance(conversation: conversation)
-                    UIApplication.shared.homeNavigationController?.pushViewController(afterRoot: vc)
-                })
-            }
-        }
-    }
-    
+
 }

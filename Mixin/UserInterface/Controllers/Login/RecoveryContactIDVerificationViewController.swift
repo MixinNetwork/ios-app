@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class RecoveryContactIDVerificationViewController: LoginInfoInputViewController {
     
@@ -28,20 +28,21 @@ final class RecoveryContactIDVerificationViewController: LoginInfoInputViewContr
         continueButton.isBusy = true
         var context = self.context
         let identityNumber = self.trimmedText
-        EmergencyAPI.createSession(phoneNumber: context.phoneNumber, identityNumber: identityNumber) { [weak self] (result) in
-            guard let weakSelf = self else {
-                return
-            }
-            switch result {
-            case .success(let response):
+        let phoneNumber = context.phoneNumber
+        Task { [weak self] in
+            do {
+                let response = try await context.client.http.emergencyVerifications(
+                    phoneNumber: phoneNumber,
+                    identityNumber: identityNumber,
+                )
                 context.verificationID = response.id
                 let vc = RecoveryContactLoginVerificationCodeViewController(context: context, identityNumber: identityNumber)
-                weakSelf.navigationController?.pushViewController(vc, animated: true)
-            case .failure(let error):
-                Logger.login.error(category: "RecoveryContactIDVerification", message: "Failed: \(error)")
-                weakSelf.alert(error.localizedDescription)
+                self?.navigationController?.pushViewController(vc, animated: true)
+            } catch {
+                context.client.logs.login.error(category: "RecoveryContactIDVerification", message: "Failed: \(error)")
+                self?.alert(error.localizedDescription)
             }
-            weakSelf.continueButton.isBusy = false
+            self?.continueButton.isBusy = false
         }
     }
     
@@ -50,7 +51,7 @@ final class RecoveryContactIDVerificationViewController: LoginInfoInputViewContr
 extension RecoveryContactIDVerificationViewController: UITextFieldDelegate {
     
     func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
-        return string.isEmpty || string.isNumeric
+        return string.allSatisfy { $0.isASCII && $0.isNumber }
     }
     
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {

@@ -1,5 +1,4 @@
 import UIKit
-import MixinServices
 
 final class ContactSelectorViewController: UserItemPeerViewController<CheckmarkPeerCell>, PopupNavigationAnimating {
     
@@ -7,8 +6,8 @@ final class ContactSelectorViewController: UserItemPeerViewController<CheckmarkP
     
     private var selections = [String]() // Element is user id
     
-    class func instance(conversationInputViewController: ConversationInputViewController) -> UIViewController {
-        let vc = ContactSelectorViewController()
+    class func instance(session: SignedInSession, conversationInputViewController: ConversationInputViewController) -> UIViewController {
+        let vc = ContactSelectorViewController(client: session.client)
         vc.conversationInputViewController = conversationInputViewController
         return vc
     }

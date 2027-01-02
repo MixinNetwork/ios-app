@@ -1549,6 +1549,9 @@
 "rename_wallet" = "Rename Wallet";
 "renew_plan" = "Renew Plan";
 "reply" = "Reply";
+"reply_failed" = "Your reply couldn't be sent. Open Mixin and try again.";
+"reply_not_sent" = "Your reply hasn't been sent. Open Mixin to send it.";
+"reply_unconfirmed" = "Your reply may not have been sent. Open Mixin to check.";
 "report" = "Report";
 "report_and_block" = "Report and block?";
 "report_title" = "Send the conversation log to developers?";

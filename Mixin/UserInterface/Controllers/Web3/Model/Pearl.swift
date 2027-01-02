@@ -1,5 +1,6 @@
 import Foundation
-import MixinServices
+import MixinFoundation
+import MixinClient
 
 enum Pearl {
     
@@ -168,7 +169,7 @@ enum Pearl {
         let changeOutput: Web3Output?
         if change > 0 {
             let amount = Decimal(change) * .satoshi
-            let now = Date().toUTCString()
+            let now = Date().rfc3339String()
             changeOutput = Web3Output(
                 id: Web3Output.pearlOutputID(txid: txid, vout: 1),
                 assetID: AssetID.pearl,

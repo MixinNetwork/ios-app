@@ -1,6 +1,6 @@
 import UIKit
+import MixinClient
 import Combine
-import MixinServices
 
 class InputOnChainInfoViewController: UIViewController {
     
@@ -16,6 +16,8 @@ class InputOnChainInfoViewController: UIViewController {
     @IBOutlet weak var errorDescriptionLabel: UILabel!
     @IBOutlet weak var continueButton: ConfigurationBasedBusyButton!
     
+    let session: SignedInSession
+    
     var selectedChain: Web3Chain = .ethereum {
         didSet {
             reloadViews(chain: selectedChain)
@@ -27,7 +29,8 @@ class InputOnChainInfoViewController: UIViewController {
     
     private var inputChangeObserver: AnyCancellable?
     
-    init() {
+    init(session: SignedInSession) {
+        self.session = session
         let nib = R.nib.inputOnChainInfoView
         super.init(nibName: nib.name, bundle: nib.bundle)
     }
@@ -127,29 +130,38 @@ class InputOnChainInfoViewController: UIViewController {
     }
     
     @objc private func presentCustomerService(_ sender: Any) {
-        CustomerServiceViewController.invoke(reportingTags: ["source": "input_private_key"])
+        CustomerServiceViewController.invoke(session: session, reportingTags: ["source": "input_private_key"])
     }
     
     @objc private func selectNetwork(_ sender: Any) {
-        let chains = ChainDAO.shared.chains(chainIDs: Web3Chain.all.map(\.chainID))
-        let networks = Web3Chain.all.map { chain in
-            AddressBookNetwork(
-                chainID: chain.chainID,
-                name: chain.name,
-                chain: chains[chain.chainID],
-            )
-        }
-        let selector = AddressBookNetworkSelectorViewController(
-            networks: networks,
-            selectedChainID: selectedChain.chainID,
-        )
-        selector.onSelect = { [weak self] network in
-            self?.dismiss(animated: true)
-            if let chain = Web3Chain.all.first(where: { $0.chainID == network.chainID }) {
-                self?.selectedChain = chain
+        let session = self.session
+        let selectedChainID = selectedChain.chainID
+        Task { [weak self] in
+            let chains = (try? await session.web3Store.chains.chains(chainIDs: Web3Chain.all.map(\.chainID))) ?? [:]
+            let networks = Web3Chain.all.map { chain in
+                AddressBookNetwork(
+                    chainID: chain.chainID,
+                    name: chain.name,
+                    chain: chains[chain.chainID],
+                )
+            }
+            await MainActor.run {
+                guard let self else {
+                    return
+                }
+                let selector = AddressBookNetworkSelectorViewController(
+                    networks: networks,
+                    selectedChainID: selectedChainID,
+                )
+                selector.onSelect = { [weak self] network in
+                    self?.dismiss(animated: true)
+                    if let chain = Web3Chain.all.first(where: { $0.chainID == network.chainID }) {
+                        self?.selectedChain = chain
+                    }
+                }
+                self.present(selector, animated: true)
             }
         }
-        present(selector, animated: true)
     }
     
     @objc private func rearrangeInputButtons(_ sender: Any) {
@@ -203,11 +215,10 @@ extension InputOnChainInfoViewController: UITextViewDelegate {
 
 extension InputOnChainInfoViewController: QRCodeScannerViewControllerDelegate {
     
-    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, shouldRecognizeString string: String) -> Bool {
+    func qrCodeScannerViewController(_ controller: QRCodeScannerViewController, didScan string: String) {
         inputTextView.text = string
         rearrangeInputButtons(controller)
         detectInput()
-        return false
     }
     
 }

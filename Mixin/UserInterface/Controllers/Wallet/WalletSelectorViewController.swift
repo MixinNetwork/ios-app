@@ -1,7 +1,7 @@
 import UIKit
+import MixinClient
 import Combine
 import OrderedCollections
-import MixinServices
 
 final class WalletSelectorViewController: UIViewController {
     
@@ -38,6 +38,8 @@ final class WalletSelectorViewController: UIViewController {
     @IBOutlet weak var cancelButton: UIButton!
     @IBOutlet weak var collectionView: UICollectionView!
     
+    let session: SignedInSession
+    
     weak var delegate: Delegate?
     
     private weak var introductionsPageControl: UIPageControl?
@@ -66,10 +68,12 @@ final class WalletSelectorViewController: UIViewController {
     }
     
     init(
+        session: SignedInSession,
         intent: Intent,
         excluding wallet: Wallet?,
         supportingChainWith chainID: String? // nil for all chains
     ) {
+        self.session = session
         self.intent = intent
         self.excludingWallet = wallet
         self.supportingChainID = chainID
@@ -189,11 +193,10 @@ final class WalletSelectorViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(reloadData),
-            name: ReloadSafeWalletsJob.safeWalletsDidUpdateNotification,
+            name: ReloadSafeWalletsTask.didUpdateNotification,
             object: nil
         )
-        let reloadSafeWallets = ReloadSafeWalletsJob()
-        ConcurrentJobQueue.shared.addJob(job: reloadSafeWallets)
+        session.managedTasks.submit(ReloadSafeWalletsTask())
         
         NotificationCenter.default.addObserver(
             self,
@@ -235,93 +238,88 @@ final class WalletSelectorViewController: UIViewController {
     }
     
     @objc private func reloadData() {
-        DispatchQueue.global().async { [intent, excludingWallet, supportingChainID] in
-            var secretAvailableWalletIDs: Set<String> = Set(
-                AppGroupKeychain.allImportedMnemonics().keys
-            )
-            secretAvailableWalletIDs.formUnion(
-                AppGroupKeychain.allImportedPrivateKey().keys
-            )
-            
-            let commonWallets = Web3WalletDAO.shared.walletDigests()
-            let safeWallets = SafeWalletDAO.shared.walletDigests()
-            var digests: [WalletDigest] = switch excludingWallet {
-            case .none:
-                [TokenDAO.shared.walletDigest()] + commonWallets + safeWallets
-            case .privacy:
-                commonWallets + safeWallets
-            case .common:
-                [TokenDAO.shared.walletDigest()]
-                + commonWallets.filter { digest in
-                    digest.wallet != excludingWallet
+        Task { [session, intent, excludingWallet, supportingChainID] in
+            do {
+                let secretAvailableWalletIDs = try await session.client.secrets { try $0.importedWalletIDs() }
+                
+                let commonWallets = try await session.web3Store.wallets.walletDigests()
+                let safeWallets = try await session.web3Store.safeWallets.walletDigests()
+                var digests: [WalletDigest] = switch excludingWallet {
+                case .none:
+                    [try await session.client.walletDigest()] + commonWallets + safeWallets
+                case .privacy:
+                    commonWallets + safeWallets
+                case .common:
+                    [try await session.client.walletDigest()]
+                    + commonWallets.filter { digest in
+                        digest.wallet != excludingWallet
+                    }
+                    + safeWallets
+                case .safe:
+                    [try await session.client.walletDigest()]
+                    + commonWallets
+                    + safeWallets.filter { digest in
+                        digest.wallet != excludingWallet
+                    }
                 }
-                + safeWallets
-            case .safe:
-                [TokenDAO.shared.walletDigest()]
-                + commonWallets
-                + safeWallets.filter { digest in
-                    digest.wallet != excludingWallet
-                }
-            }
-            switch intent {
-            case .pickSender:
-                digests.removeAll { digest in
-                    switch digest.wallet {
-                    case .privacy:
-                        false
-                    case .common(let wallet):
-                        switch wallet.category.knownCase {
-                        case .classic:
+                switch intent {
+                case .pickSender:
+                    digests.removeAll { digest in
+                        switch digest.wallet {
+                        case .privacy:
                             false
-                        case .importedMnemonic, .importedPrivateKey:
-                            !secretAvailableWalletIDs.contains(wallet.walletID)
-                        case .watchAddress, .none:
+                        case .common(let wallet):
+                            switch wallet.category.knownCase {
+                            case .classic:
+                                false
+                            case .importedMnemonic, .importedPrivateKey:
+                                !secretAvailableWalletIDs.contains(wallet.walletID)
+                            case .watchAddress, .none:
+                                true
+                            }
+                        case .safe:
                             true
                         }
-                    case .safe:
-                        true
                     }
-                }
-            case .pickSwapOrderFilter:
-                digests.removeAll { digest in
-                    switch digest.wallet {
-                    case .privacy:
-                        false
-                    case .common(let wallet):
-                        switch wallet.category.knownCase {
-                        case .classic, .importedMnemonic, .importedPrivateKey:
+                case .pickSwapOrderFilter:
+                    digests.removeAll { digest in
+                        switch digest.wallet {
+                        case .privacy:
                             false
-                        case .watchAddress, .none:
+                        case .common(let wallet):
+                            switch wallet.category.knownCase {
+                            case .classic, .importedMnemonic, .importedPrivateKey:
+                                false
+                            case .watchAddress, .none:
+                                true
+                            }
+                        case .safe:
                             true
                         }
-                    case .safe:
-                        true
+                    }
+                case .pickReceiver:
+                    break
+                }
+                if let supportingChainID {
+                    digests.removeAll { digest in
+                        !digest.supportedChainIDs.contains(supportingChainID)
                     }
                 }
-            case .pickReceiver:
-                break
-            }
-            if let supportingChainID {
-                digests.removeAll { digest in
-                    !digest.supportedChainIDs.contains(supportingChainID)
+                
+                var sections: [Section]
+                let categorizedDigests: OrderedDictionary<WalletDisplayCategory, [WalletDigest]>
+                switch intent {
+                case .pickSwapOrderFilter:
+                    sections = [.wallet]
+                    categorizedDigests = [.all: digests]
+                case .pickSender, .pickReceiver:
+                    sections = [.walletCategory, .wallet]
+                    categorizedDigests = WalletDisplayCategory.categorize(digests: digests)
+                        .filter { category, wallets in
+                            !wallets.isEmpty
+                        }
                 }
-            }
-            
-            var sections: [Section]
-            let categorizedDigests: OrderedDictionary<WalletDisplayCategory, [WalletDigest]>
-            switch intent {
-            case .pickSwapOrderFilter:
-                sections = [.wallet]
-                categorizedDigests = [.all: digests]
-            case .pickSender, .pickReceiver:
-                sections = [.walletCategory, .wallet]
-                categorizedDigests = WalletDisplayCategory.categorize(digests: digests)
-                    .filter { category, wallets in
-                        !wallets.isEmpty
-                    }
-            }
-            
-            DispatchQueue.main.async {
+                
                 if !self.introductions.isEmpty {
                     sections.append(.introductions)
                     sections.append(.introductionsPageControl)
@@ -341,6 +339,8 @@ final class WalletSelectorViewController: UIViewController {
                     self.collectionView.reloadData()
                     self.reloadSelections()
                 }
+            } catch {
+                session.client.logs.reportWalletError(error, category: "WalletSelectorViewController")
             }
         }
     }
@@ -379,13 +379,13 @@ final class WalletSelectorViewController: UIViewController {
         let introductionsBefore = self.introductions
         let introductionsAfter = {
             var tips: [WalletIntroductionCell.Content] = []
-            if !AppGroupUserDefaults.Wallet.hasViewedPrivacyWalletIntroduction {
+            if !session.client.userDefaults.wallet[.hasViewedPrivacyWalletIntroduction] {
                 tips.append(.privacy)
             }
-            if !AppGroupUserDefaults.Wallet.hasViewedClassicWalletIntroduction {
+            if !session.client.userDefaults.wallet[.hasViewedClassicWalletIntroduction] {
                 tips.append(.classic)
             }
-            if !AppGroupUserDefaults.Wallet.hasViewedSafeWalletIntroduction {
+            if !session.client.userDefaults.wallet[.hasViewedSafeWalletIntroduction] {
                 tips.append(.safe)
             }
             return tips
@@ -517,7 +517,7 @@ extension WalletSelectorViewController: UICollectionViewDataSource {
                 case .common(let wallet):
                     secretAvailableWalletIDs.contains(wallet.walletID)
                 }
-                cell.load(digest: digest, hasSecret: hasSecret)
+                cell.load(digest: digest, hasSecret: hasSecret, currency: session.client.fiatCurrency)
             }
             return cell
         case .introductions:
@@ -585,7 +585,7 @@ extension WalletSelectorViewController: UICollectionViewDelegate {
                 case .privacy, .safe:
                     uncontrolledWallet = nil
                 case .common(let wallet):
-                    uncontrolledWallet = wallet.hasSecret() ? nil : wallet
+                    uncontrolledWallet = wallet.category.knownCase == .classic || secretAvailableWalletIDs.contains(wallet.walletID) ? nil : wallet
                 }
                 if let wallet = uncontrolledWallet {
                     let warning = UncontrolledWalletWarningViewController(wallet: wallet)

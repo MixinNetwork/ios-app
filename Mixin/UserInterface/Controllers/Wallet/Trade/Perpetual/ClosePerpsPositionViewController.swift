@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewController {
     
@@ -28,6 +28,7 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
     private var validatedQuantity: Decimal?
     
     override init(
+        session: SignedInSession,
         wallet: Wallet,
         marketViewModel: PerpetualMarketViewModel,
         positionViewModel: PerpetualPositionViewModel,
@@ -35,6 +36,7 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
     ) {
         self.hasValidQuantityScale = marketViewModel.market.quantityScale != 0
         super.init(
+            session: session,
             wallet: wallet,
             marketViewModel: marketViewModel,
             positionViewModel: positionViewModel,
@@ -78,7 +80,7 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
         
         var tags: [String: String] = [:]
         tags["source"] = UserOperationAnalytics.tradeSource?.rawValue
-        reporter.report(event: .tradePerpsReducePositionStart, tags: tags)
+        EventReporting.report(event: .tradePerpsReducePositionStart, tags: tags)
     }
     
     override func inputAmount(_ amount: Decimal) {
@@ -235,7 +237,7 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
     
     override func cancel(_ sender: Any) {
         super.cancel(sender)
-        reporter.report(event: .tradePerpsReducePositionCancel)
+        EventReporting.report(event: .tradePerpsReducePositionCancel)
     }
     
     override func reduce(_ sender: Any) {
@@ -243,6 +245,7 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
             return
         }
         let preview = ClosePerpetualPositionPreviewViewController(
+            session: session,
             reducing: positionViewModel,
             quantity: reducingQuantity,
             canonicalFormatStyle: marketViewModel.market.canonicalQuantityFormatStyle,
@@ -251,7 +254,7 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
                 self?.presentingViewController?.dismiss(animated: true)
             },
         )
-        reporter.report(event: .tradePerpsReducePositionPreview)
+        EventReporting.report(event: .tradePerpsReducePositionPreview)
         valueTextField.resignFirstResponder()
         present(preview, animated: true)
     }
@@ -263,7 +266,7 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
     @objc private func introducePositionSize(_ sender: Any) {
         let manual = PerpsManual.viewController(initialPage: .size)
         present(manual, animated: true)
-        reporter.report(
+        EventReporting.report(
             event: .tradePerpsGuide,
             tags: ["source": "perps_close_position_size"]
         )
@@ -272,7 +275,7 @@ final class ClosePerpsPositionViewController: ReduceToPerpsPositionViewControlle
     @objc private func introduceTradingFee(_ sender: Any) {
         let manual = PerpsManual.viewController(initialPage: .tradingFee)
         present(manual, animated: true)
-        reporter.report(
+        EventReporting.report(
             event: .tradePerpsGuide,
             tags: ["source": "perps_close_position_fee"]
         )

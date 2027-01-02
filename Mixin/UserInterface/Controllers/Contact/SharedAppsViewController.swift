@@ -1,10 +1,12 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 class SharedAppsViewController: UIViewController {
     
     @IBOutlet weak var titleLabel: UILabel!
     @IBOutlet weak var tableView: UITableView!
+    
+    private let session: SignedInSession
     
     var users = [User]() {
         didSet {
@@ -12,9 +14,20 @@ class SharedAppsViewController: UIViewController {
         }
     }
     
+    init(session: SignedInSession) {
+        self.session = session
+        let nib = R.nib.sharedAppsView
+        super.init(nibName: nib.name, bundle: nib.bundle)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         preferredContentSize.height = 340
+        tableView.register(R.nib.sharedAppCell)
         tableView.dataSource = self
         tableView.delegate = self
     }
@@ -48,8 +61,9 @@ extension SharedAppsViewController: UITableViewDelegate {
         }
         let user = users[indexPath.row]
         let item = UserItem.createUser(from: user)
+        let session = self.session
         dismiss(animated: true) {
-            let vc = UserProfileViewController(user: item)
+            let vc = UserProfileViewController(session: session, user: item)
             presenting.present(vc, animated: true, completion: nil)
         }
     }

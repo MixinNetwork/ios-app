@@ -1,5 +1,5 @@
 import UIKit
-import MixinServices
+import MixinClient
 
 final class BuyTokenMethodSelectorViewController: PopupSelectorViewController, UITableViewDataSource, UITableViewDelegate {
     
@@ -10,9 +10,19 @@ final class BuyTokenMethodSelectorViewController: PopupSelectorViewController, U
     
     var onSelected: ((Method) -> Void)?
     
+    private let session: SignedInSession
     private let methods: [Method] = [.card, .bankTransfer]
     
     private var cashAccount: CashAccount?
+    
+    init(session: SignedInSession) {
+        self.session = session
+        super.init()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("Storyboard not supported")
+    }
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -42,14 +52,12 @@ final class BuyTokenMethodSelectorViewController: PopupSelectorViewController, U
         tableView.delegate = self
         tableView.contentInsetAdjustmentBehavior = .never
         tableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 40, right: 0)
-        DispatchQueue.global().async {
-            let cashAccount = PropertiesDAO.shared.jsonObject(
-                forKey: .cashAccount,
-                type: CashAccount.self
-            )
-            DispatchQueue.main.async {
-                self.cashAccount = cashAccount
-                self.tableView.reloadData()
+        Task {
+            do {
+                cashAccount = try await session.client.properties.jsonObject(forKey: .cashAccount)
+                tableView.reloadData()
+            } catch {
+                session.client.logs.reportWalletError(error, category: "BuyTokenMethodSelectorViewController")
             }
         }
     }

@@ -1,190 +1,172 @@
 import Foundation
 import WebRTC
-import MixinServices
+import MixinClient
 
-class IncomingPeerCall: PeerCall {
+@MainActor
+final class IncomingPeerCall: PeerCall {
     
-    private var isUserAccepted = false
     private var remoteSDP: RTCSessionDescription?
-    private var answerCompletion: ((Error?) -> Void)?
+    private var answerContinuation: CheckedContinuation<Void, any Error>?
+    private var connectTask: Task<Void, Never>?
     
-    init(uuid: UUID, remoteUserId: String, remoteUsername: String) {
-        super.init(uuid: uuid,
-                   remoteUserId: remoteUserId,
-                   remoteUsername: remoteUsername,
-                   isOutgoing: false,
-                   state: .incoming)
-        rtcClient.delegate = self
+    init(
+        uuid: UUID,
+        client: MixinClient,
+        remoteUserID: String,
+        remoteUsername: String,
+    ) {
+        super.init(
+            uuid: uuid,
+            client: client,
+            remoteUserID: remoteUserID,
+            remoteUsername: remoteUsername,
+            isOutgoing: false,
+            state: .incoming,
+        )
     }
     
-    convenience init(uuid: UUID, remoteUser: UserItem) {
-        self.init(uuid: uuid,
-                  remoteUserId: remoteUser.userId,
-                  remoteUsername: remoteUser.fullName)
+    convenience init(
+        uuid: UUID,
+        client: MixinClient,
+        remoteUser: UserItem,
+    ) {
+        self.init(
+            uuid: uuid,
+            client: client,
+            remoteUserID: remoteUser.userId,
+            remoteUsername: remoteUser.fullName,
+        )
         self.remoteUser = remoteUser
     }
     
-    override func end(reason: EndedReason, by side: EndedSide, completion: (() -> Void)? = nil) {
-        super.end(reason: reason, by: side) {
-            if let completion = self.answerCompletion {
-                Logger.call.info(category: "IncomingPeerCall", message: "[\(self.uuidString)] Ended with answer callback awaiting")
-                completion(CallError.invalidState(description: "Already ended"))
-                self.answerCompletion = nil
-            }
-            completion?()
+    override func connect() async throws {
+        guard state == .incoming else {
+            let description = "connect with: \(state)"
+            log(.error, description)
+            throw CallError.invalidState(description: description)
+        }
+        invalidateUnansweredTimer()
+        state = .connecting
+        if let sdp = remoteSDP {
+            log(.info, "Remote SDP is saved before, start connecting now")
+            startConnecting(with: sdp)
+        } else {
+            log(.info, "User has accepted this call, now waits for remote SDP")
+        }
+        try await withCheckedThrowingContinuation { continuation in
+            self.answerContinuation = continuation
+        }
+    }
+    
+    override func willEnd() {
+        connectTask?.cancel()
+        connectTask = nil
+        if let continuation = answerContinuation {
+            log(.info, "Ended with answer callback awaiting")
+            answerContinuation = nil
+            continuation.resume(throwing: CallError.invalidState(description: "Already ended"))
+        }
+    }
+    
+    override func webRTCClientDidConnected(_ client: WebRTCClient) {
+        super.webRTCClientDidConnected(client)
+        if let continuation = answerContinuation {
+            answerContinuation = nil
+            continuation.resume()
         }
     }
     
 }
 
-// MARK: - WebRTCClientDelegate
-extension IncomingPeerCall: WebRTCClientDelegate {
+// MARK: - Internal State Transactions
+extension IncomingPeerCall {
     
-    func webRTCClient(_ client: WebRTCClient, didGenerateLocalCandidate candidate: RTCIceCandidate) {
-        sendLocalCandidate(candidate)
+    /// Saves the remote SDP and starts connecting asynchronously if already accepted or restarting,
+    /// without blocking the caller on WebRTC connection completion.
+    func takeRemoteSDP(_ sdp: RTCSessionDescription, isRestart: Bool) throws(CallError) {
+        if isRestart {
+            guard [.connecting, .connected, .restarting].contains(state) else {
+                throw .invalidState(description: "takeRemoteSDP(restart) with: \(state)")
+            }
+            if state == .connected {
+                state = .restarting
+            }
+            remoteSDP = sdp
+            log(.info, "Received restart offer, reconnecting now")
+            startConnecting(with: sdp)
+            return
+        }
+        if state == .connected || state == .restarting {
+            log(.info, "Ignore duplicate initial offer in state: \(state)")
+            return
+        }
+        guard [.incoming, .connecting].contains(state) else {
+            throw .invalidState(description: "takeRemoteSDP with: \(state)")
+        }
+        remoteSDP = sdp
+        if state == .connecting {
+            log(.info, "User has accepted this call, start connecting now")
+            startConnecting(with: sdp)
+        } else {
+            log(.info, "Remote SDP is saved, now waits for user to accept")
+            scheduleUnansweredTimer()
+        }
     }
     
-    func webRTCClientDidConnected(_ client: WebRTCClient) {
-        queue.async {
-            guard self.internalState != .disconnecting else {
-                Logger.call.info(category: "IncomingPeerCall", message: "[\(self.uuidString)] WebRTCClient reports connected on disconnecting state. Ignore it")
+    private func startConnecting(with remoteSDP: RTCSessionDescription) {
+        connectTask?.cancel()
+        connectTask = Task { @MainActor [weak self] in
+            guard let self else {
                 return
             }
-            DispatchQueue.main.sync {
-                guard self.connectedDate == nil else {
+            let failure: (any Error)?
+            do {
+                do {
+                    try await self.rtcClient.setRemoteSDP(remoteSDP)
+                } catch {
+                    self.log(.error, "Failed to set remote SDP: \(error)")
+                    throw CallError.setRemoteSdp(error)
+                }
+                guard !Task.isCancelled, self.state != .disconnecting else {
                     return
                 }
-                self.connectedDate = Date()
-            }
-            self.internalState = .connected
-            if let completion = self.answerCompletion {
-                completion(nil)
-                self.answerCompletion = nil
-            }
-        }
-    }
-    
-    func webRTCClientDidDisconnected(_ client: WebRTCClient) {
-        
-    }
-    
-    func webRTCClient(_ client: WebRTCClient, didChangeIceConnectionStateTo newState: RTCIceConnectionState) {
-        queue.async {
-            guard newState == .failed else {
-                return
-            }
-            Logger.call.warn(category: "IncomingPeerCall", message: "[\(self.uuidString)] WebRTC client reports ICE connection failed")
-            guard self.internalState == .connected else {
-                return
-            }
-            self.internalState = .restarting
-        }
-    }
-    
-    func webRTCClient(_ client: WebRTCClient, senderPublicKeyForUserWith userId: String, sessionId: String) -> Data? {
-        nil
-    }
-    
-    func webRTCClient(_ client: WebRTCClient, didAddReceiverWith streamId: StreamId, trackDisabled: Bool) {
-        
-    }
-    
-}
-
-// MARK: - Internal state transactions
-extension IncomingPeerCall {
-    
-    func takeRemoteSDP(_ sdp: RTCSessionDescription, completion: @escaping Call.Completion) {
-        queue.async {
-            guard [.incoming, .connecting, .restarting].contains(self.internalState) else {
-                let description = "takeRemoteSDP with: \(self.internalState)"
-                completion(CallError.invalidState(description: description))
-                return
-            }
-            self.remoteSDP = sdp
-            if self.isUserAccepted {
-                Logger.call.info(category: "IncomingPeerCall", message: "[\(self.uuidString)] User has accepted this call, start connecting now")
-                self.connect(with: sdp, completion: completion)
-            } else {
-                Logger.call.info(category: "IncomingPeerCall", message: "[\(self.uuidString)] Remote SDP is saved, now waits for user to accept")
-                self.scheduleUnansweredTimer()
-                completion(nil)
-            }
-        }
-    }
-    
-    func requestAnswer(completion: @escaping Call.Completion) {
-        Queue.main.autoSync {
-            // The call starts to connect from now, but the `state` property is updated in self.queue right
-            // after internalState is updated. Therefore, if any UI components access `state` synchornouly
-            // after requestAnswer, it will find an `incoming` as state.
-            // For correct UI display, change `state` here first
-            self.state = .connecting
-        }
-        queue.async {
-            guard self.internalState == .incoming else {
-                let description = "requestAnswer with: \(self.internalState)"
-                completion(CallError.invalidState(description: description))
-                Logger.call.error(category: "IncomingPeerCall", message: "[\(self.uuidString)] \(description)")
-                return
-            }
-            self.invalidateUnansweredTimer()
-            self.queue.async {
-                self.internalState = .connecting
-            }
-            if let sdp = self.remoteSDP {
-                Logger.call.info(category: "IncomingPeerCall", message: "[\(self.uuidString)] Remote SDP is saved before, start connecting now")
-                self.connect(with: sdp, completion: completion)
-            } else {
-                Logger.call.info(category: "IncomingPeerCall", message: "[\(self.uuidString)] User has accepted this call, now waits for remote SDP")
-                self.isUserAccepted = true
-                self.answerCompletion = completion
-            }
-        }
-    }
-    
-}
-
-// MARK: - Private works
-extension IncomingPeerCall {
-    
-    private func connect(with remoteSDP: RTCSessionDescription, completion: @escaping Call.Completion) {
-        rtcClient.setRemoteSDP(remoteSDP) { error in
-            if let error = error {
-                Logger.call.error(category: "IncomingPeerCall", message: "[\(self.uuidString)] Failed to set remote SDP: \(error)")
-                completion(CallError.setRemoteSdp(error))
-            } else {
-                self.rtcClient.answer { result in
-                    self.queue.async {
-                        guard self.internalState != .disconnecting else {
-                            completion(CallError.invalidState(description: "Answering to a disconnecting call"))
-                            return
-                        }
-                        switch result {
-                        case.success(let sdp):
-                            let answer = Message.createWebRTCMessage(conversationId: self.conversationId,
-                                                                     category: .WEBRTC_AUDIO_ANSWER,
-                                                                     content: sdp,
-                                                                     status: .SENDING,
-                                                                     quoteMessageId: self.uuidString)
-                            SendMessageService.shared.sendMessage(message: answer,
-                                                                  ownerUser: self.remoteUser,
-                                                                  isGroupMessage: false)
-                            Logger.call.info(category: "IncomingPeerCall", message: "[\(self.uuidString)] Answer is sent")
-                            if let answerCompletion = self.answerCompletion {
-                                self.answerCompletion = { error in
-                                    answerCompletion(error)
-                                    completion(error)
-                                }
-                            } else {
-                                self.answerCompletion = completion
-                            }
-                        case .failure(let error):
-                            completion(CallError.answerConstruction(error))
-                            Logger.call.error(category: "IncomingPeerCall", message: "[\(self.uuidString)] Failed to construct answer: \(error)")
-                        }
-                    }
+                let answerSDP: String
+                do {
+                    answerSDP = try await self.rtcClient.answer()
+                } catch {
+                    self.log(.error, "Failed to construct answer: \(error)")
+                    throw error
                 }
+                guard !Task.isCancelled, self.state != .disconnecting else {
+                    return
+                }
+                let signal = WebRTCSignalRequest(
+                    messageID: UUID().uuidString.lowercased(),
+                    conversationID: self.conversationId,
+                    recipientID: self.remoteUserId,
+                    category: .webRTCAudioAnswer,
+                    content: answerSDP,
+                    quoteMessageID: self.uuidString,
+                )
+                do {
+                    try await self.client.enqueueWebRTCSignal(signal)
+                } catch {
+                    self.log(.error, "Failed to enqueue answer: \(error)")
+                    throw error
+                }
+                self.log(.info, "Answer is sent")
+                failure = nil
+            } catch {
+                failure = error
+            }
+            guard let failure, !Task.isCancelled, self.state != .disconnecting else {
+                return
+            }
+            if let continuation = self.answerContinuation {
+                self.answerContinuation = nil
+                continuation.resume(throwing: failure)
+            } else {
+                self.fail()
             }
         }
     }

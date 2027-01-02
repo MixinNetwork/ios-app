@@ -1,5 +1,6 @@
 import UIKit
-import MixinServices
+import MixinClient
+import MixinFoundation
 import TIP
 
 final class AddWalletInputPrivateKeyViewController: AddWalletInputOnChainInfoViewController {
@@ -25,9 +26,9 @@ final class AddWalletInputPrivateKeyViewController: AddWalletInputOnChainInfoVie
         }
     }
     
-    init(encryptionKey: Data) {
+    init(session: SignedInSession, encryptionKey: Data) {
         self.encryptionKey = encryptionKey
-        super.init()
+        super.init(session: session)
     }
     
     required init?(coder: NSCoder) {
@@ -51,16 +52,23 @@ final class AddWalletInputPrivateKeyViewController: AddWalletInputOnChainInfoVie
         guard let wallet else {
             return
         }
-        let nameIndex = SequentialWalletNameGenerator.nextNameIndex(category: .common)
-        let request = CreateSigningWalletRequest(
-            name: R.string.localizable.common_wallet_index("\(nameIndex)"),
-            category: .importedPrivateKey,
-            addresses: [wallet.address]
-        )
-        let importing = AddWalletImportingViewController(
-            importingWallet: .byPrivateKey(key: wallet.privateKey, request: request)
-        )
-        navigationController?.pushViewController(importing, animated: true)
+        Task {
+            do {
+                let nameIndex = try await SequentialWalletNameGenerator.nextNameIndex(store: session.web3Store, category: .common)
+                let request = CreateSigningWalletRequest(
+                    name: R.string.localizable.common_wallet_index("\(nameIndex)"),
+                    category: .importedPrivateKey,
+                    addresses: [wallet.address]
+                )
+                let importing = AddWalletImportingViewController(
+                    session: session,
+                    importingWallet: .byPrivateKey(key: wallet.privateKey, request: request)
+                )
+                navigationController?.pushViewController(importing, animated: true)
+            } catch {
+                session.client.logs.reportWalletError(error, category: "AddWalletInputPrivateKeyViewController")
+            }
+        }
     }
     
     override func reloadViews(chain: Web3Chain) {
@@ -77,9 +85,7 @@ final class AddWalletInputPrivateKeyViewController: AddWalletInputOnChainInfoVie
     
     override func detectInput() {
         super.detectInput()
-        guard let userID = LoginManager.shared.account?.userID else {
-            return
-        }
+        let userID = session.client.userID
         let input = (inputTextView.text ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty, let importedAddresses else {
@@ -293,7 +299,7 @@ final class AddWalletInputPrivateKeyViewController: AddWalletInputOnChainInfoVie
             wallet = nil
             errorDescriptionLabel.text = R.string.localizable.wallet_already_added()
         } catch {
-            Logger.web3.debug(category: "InputPrivateKey", message: "\(error)")
+            session.client.logs.web3.debug(category: "InputPrivateKey", message: "\(error)")
             wallet = nil
             errorDescriptionLabel.text = R.string.localizable.invalid_format()
         }

@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinFoundation
 
 // Offline cryptography and transaction encoding are implemented by Alloy.
 enum EVM {

@@ -2,10 +2,12 @@ import UIKit
 
 final class GalleryWindow: Window {
     
-    let galleryViewController = GalleryViewController()
+    let galleryViewController: GalleryViewController
     
-    override init(windowScene: UIWindowScene) {
+    init(windowScene: UIWindowScene, session: SignedInSession) {
+        galleryViewController = GalleryViewController(session: session)
         super.init(windowScene: windowScene)
+        updateUserInterfaceStyle(client: session.client)
         backgroundColor = .clear
         rootViewController = galleryViewController
     }

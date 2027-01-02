@@ -1,5 +1,5 @@
+import MixinFoundation
 import UIKit
-import MixinServices
 
 class RecorderLockView: UIView {
     

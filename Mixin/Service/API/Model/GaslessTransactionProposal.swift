@@ -1,5 +1,5 @@
 import Foundation
-import MixinServices
+import MixinFoundation
 
 struct GaslessTransactionProposal: Decodable {
     

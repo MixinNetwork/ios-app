@@ -68,7 +68,7 @@ final class CheckSessionEnvironmentViewController: LoginLoadingViewController {
         view.backgroundColor = R.color.background_secondary()
         
         let navigationBar = UINavigationBar()
-        navigationBar.standardAppearance = .general
+        navigationBar.standardAppearance = .transparent
         navigationBar.scrollEdgeAppearance = .transparent
         topStackView.addArrangedSubview(navigationBar)
         let navigationItem = UINavigationItem()

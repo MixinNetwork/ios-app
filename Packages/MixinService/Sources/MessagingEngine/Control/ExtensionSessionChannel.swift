@@ -47,7 +47,7 @@ actor ExtensionSessionChannel {
     }
     
     func start() {
-        guard process == .mainApp, worker == nil else {
+        guard process == .app, worker == nil else {
             return
         }
         let (wakes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))

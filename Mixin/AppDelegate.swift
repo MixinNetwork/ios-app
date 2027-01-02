@@ -19,7 +19,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private let transactionObserver: IAPTransactionObserver
     
     override init() {
-        let reporter = ErrorReporting.start(process: .mainApp)
+        let reporter = ErrorReporting.start(process: .app)
         let sessionHost = AppSessionHost(reporter: reporter)
         self.sessionHost = sessionHost
         self.transactionObserver = IAPTransactionObserver(sessionHost: sessionHost)

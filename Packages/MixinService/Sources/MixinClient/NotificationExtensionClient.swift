@@ -370,10 +370,10 @@ public actor NotificationExtensionClient {
                     let result = await Task<OpenSessionResult, Never>.detached {
                         let lockHandle: ProcessRuntimeLockHandle
                         do throws(ProcessLockError) {
-                            guard let acquired = try processLock.tryAcquire(owner: .notificationService) else {
+                            guard let acquired = try processLock.tryAcquire() else {
                                 await MixinLoggers.logLockContention(
                                     container: container,
-                                    profile: .notificationService,
+                                    profile: .notificationServiceExtension,
                                     suiteName: MixinClientConfiguration.appGroupIdentifier,
                                 )
                                 return .degraded(.lockBusy)
@@ -415,7 +415,7 @@ public actor NotificationExtensionClient {
                         
                         let lease = ExclusiveLease(
                             id: UUID(),
-                            profile: .notificationService,
+                            profile: .notificationServiceExtension,
                             storageMode: .shared,
                         )
                         suspensionGate.setLease(lease)
@@ -456,7 +456,7 @@ public actor NotificationExtensionClient {
                                 authSession: authSession,
                                 fileLogSink: FileLogSink(
                                     container: container,
-                                    profile: .notificationService,
+                                    profile: .notificationServiceExtension,
                                     destination: .account(authSession.account.identityNumber),
                                 ),
                                 container: container,

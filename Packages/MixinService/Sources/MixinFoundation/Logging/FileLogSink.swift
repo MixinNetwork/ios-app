@@ -43,7 +43,7 @@ package final class FileLogSink: Sendable {
                 directory = container.logURL(identityNumber: identityNumber)
             }
             switch profile {
-            case .mainApp:
+            case .app:
                 if case .account = destination, entry.domain != .login {
                     let filename = entry.domain.filename
                     guard !filename.contains("/"),
@@ -56,7 +56,7 @@ package final class FileLogSink: Sendable {
                 } else {
                     fileURL = container.loginLogURL
                 }
-            case .notificationService:
+            case .notificationServiceExtension:
                 fileURL = directory.appendingPathComponent("notification.log")
             case .shareExtension:
                 fileURL = directory.appendingPathComponent("share.log")

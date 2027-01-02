@@ -61,7 +61,7 @@ actor CallSignalingChannel {
     }
     
     func start() {
-        guard process == .mainApp, worker == nil else {
+        guard process == .app, worker == nil else {
             return
         }
         retries.removeAll()

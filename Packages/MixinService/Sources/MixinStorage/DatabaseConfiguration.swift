@@ -15,29 +15,29 @@ extension ProcessProfile {
     
     public var maximumDatabaseReaderCount: Int {
         switch self {
-        case .mainApp:
+        case .app:
             return DatabaseOptions.defaultMaximumReaderCount
-        case .notificationService, .shareExtension:
+        case .notificationServiceExtension, .shareExtension:
             return 2
         }
     }
     
     public var databaseBusyTimeout: TimeInterval {
         switch self {
-        case .mainApp:
+        case .app:
             return 10
         case .shareExtension:
             return 5
-        case .notificationService:
+        case .notificationServiceExtension:
             return 2
         }
     }
     
     public var databaseCacheSizeKiB: Int? {
         switch self {
-        case .mainApp:
+        case .app:
             return nil
-        case .notificationService, .shareExtension:
+        case .notificationServiceExtension, .shareExtension:
             return 512
         }
     }
@@ -141,14 +141,14 @@ public struct DatabaseOptions: Sendable, Equatable {
             throw .sessionClosed
         }
         if options.migrationPolicy == .migrate {
-            guard lease.profile == .mainApp else {
+            guard lease.profile == .app else {
                 throw .migrationRequiredInMainApp
             }
             guard lease.storageMode == .exclusive else {
                 throw .exclusiveStorageRequired
             }
         }
-        let allowsMigration = options.migrationPolicy == .migrate && lease.profile == .mainApp
+        let allowsMigration = options.migrationPolicy == .migrate && lease.profile == .app
         if !allowsMigration && !FileManager.default.fileExists(atPath: url.path) {
             throw .migrationRequiredInMainApp
         }
@@ -217,7 +217,7 @@ public struct DatabaseOptions: Sendable, Equatable {
                     }
                     throw error
                 }
-            } catch is ExclusiveLeaseError {
+            } catch is ExclusiveLease.RevokedError {
                 openError = .sessionClosed
             } catch let error as DatabaseError {
                 switch error.resultCode {

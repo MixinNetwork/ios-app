@@ -19,9 +19,9 @@ public struct MessagingCapabilities: OptionSet, Sendable, Equatable {
     
     public static func `default`(for process: ProcessProfile) -> MessagingCapabilities {
         switch process {
-        case .mainApp:
+        case .app:
             .mainApp
-        case .notificationService:
+        case .notificationServiceExtension:
             .notificationService
         case .shareExtension:
             .shareExtension

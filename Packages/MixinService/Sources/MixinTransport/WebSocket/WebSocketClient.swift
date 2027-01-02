@@ -139,7 +139,7 @@ public actor WebSocketClient {
             phase: prepareAttempt(lifecycleID: id),
         )
         self.lifecycle = lifecycle
-        if process == .mainApp {
+        if process == .app {
             lifecycle.reconnectMonitor = Task { [weak self, hostRouter] in
                 await WebSocketReconnectMonitor.observe(hostRouter: hostRouter) { [weak self] event in
                     await self?.perform { client in

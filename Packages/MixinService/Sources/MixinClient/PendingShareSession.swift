@@ -41,7 +41,7 @@ public final class PendingShareSession: Sendable {
     public func withReadOnlyUserStore<T: Sendable>(
         _ operation: @Sendable (UserStore) async throws -> T,
     ) async throws -> T {
-        guard let lockHandle = try processLock.tryAcquireSharedStorage(owner: .shareExtension) else {
+        guard let lockHandle = try processLock.tryAcquireSharedStorage() else {
             throw MixinClientError.processLock(.timedOut)
         }
         defer {

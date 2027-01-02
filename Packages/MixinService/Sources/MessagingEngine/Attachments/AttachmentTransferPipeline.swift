@@ -112,7 +112,7 @@ package actor AttachmentTransferPipeline {
             return
         }
         isRunning = true
-        if process == .mainApp {
+        if process == .app {
             startPendingDownloads()
             if userDefaults.user[.hasRestoreUploadAttachment] {
                 userDefaults.user[.hasRestoreUploadAttachment] = false
@@ -388,7 +388,7 @@ package actor AttachmentTransferPipeline {
     }
     
     func scheduleAutoDownloadAudio(messageID: String) async {
-        guard process == .mainApp, lease.isActive else {
+        guard process == .app, lease.isActive else {
             return
         }
         enqueue(

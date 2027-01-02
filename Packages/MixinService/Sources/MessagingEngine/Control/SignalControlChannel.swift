@@ -53,7 +53,7 @@ actor SignalControlChannel {
         }
         let actions: [String]
         switch process {
-        case .mainApp:
+        case .app:
             actions = [
                 Job.Action.requestResendKey.rawValue,
                 Job.Action.requestResendMessages.rawValue,
@@ -61,7 +61,7 @@ actor SignalControlChannel {
                 Job.Action.sendNoKey.rawValue,
                 Job.Action.refreshSession.rawValue,
             ]
-        case .notificationService:
+        case .notificationServiceExtension:
             actions = [Job.Action.requestResendKey.rawValue, Job.Action.requestResendMessages.rawValue]
         case .shareExtension:
             return

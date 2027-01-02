@@ -89,7 +89,7 @@ extension MixinLoggers {
             groupIdentifier: MixinClientConfiguration.appGroupIdentifier,
         )
         let sink = container.map {
-            FileLogSink(container: $0, profile: .mainApp, destination: .login)
+            FileLogSink(container: $0, profile: .app, destination: .login)
         }
         return MixinLoggers(fileLogSink: sink)
     }()

@@ -2,16 +2,16 @@ import Foundation
 
 public enum ProcessProfile: String, Sendable, Equatable, Codable {
     
-    case mainApp = "main_app"
-    case notificationService = "notification_service"
-    case shareExtension = "share_extension"
+    case app = "app"
+    case notificationServiceExtension = "nse"
+    case shareExtension = "se"
     
     public var isAppExtension: Bool {
         switch self {
-        case .mainApp:
-            return false
-        case .notificationService, .shareExtension:
-            return true
+        case .app:
+            false
+        case .notificationServiceExtension, .shareExtension:
+            true
         }
     }
     

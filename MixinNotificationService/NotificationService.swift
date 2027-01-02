@@ -5,7 +5,7 @@ import os
 
 final class NotificationService: UNNotificationServiceExtension {
     
-    @MainActor private static let reporter = ErrorReporting.start(process: .notificationService)
+    @MainActor private static let reporter = ErrorReporting.start(process: .notificationServiceExtension)
     @MainActor private static var sharedClient: NotificationExtensionClient?
     
     private let activeTasks = OSAllocatedUnfairLock<[UUID: Task<Void, Never>]>(initialState: [:])

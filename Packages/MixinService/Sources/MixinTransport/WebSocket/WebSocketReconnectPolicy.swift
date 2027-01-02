@@ -23,17 +23,17 @@ struct WebSocketReconnectPolicy {
     init(process: ProcessProfile) {
         self.process = process
         switch process {
-        case .notificationService:
+        case .notificationServiceExtension:
             handshakeTimeout = 3
             connectionTimeLimit = .seconds(5)
-        case .mainApp, .shareExtension:
+        case .app, .shareExtension:
             handshakeTimeout = 10
             connectionTimeLimit = nil
         }
     }
     
     mutating func didConnect() {
-        if process == .mainApp {
+        if process == .app {
             retryCount = 0
         }
     }
@@ -41,7 +41,7 @@ struct WebSocketReconnectPolicy {
     /// Resets the retry backoff so a wake event helps the app recover quickly even if an attempt is
     /// already in progress, and returns `.retryNow` only when currently waiting to reconnect.
     mutating func didReceiveWake(isWaitingToReconnect: Bool) -> Decision? {
-        guard process == .mainApp else {
+        guard process == .app else {
             return nil
         }
         retryCount = 0
@@ -63,7 +63,7 @@ struct WebSocketReconnectPolicy {
         }
         
         switch process {
-        case .mainApp:
+        case .app:
             if hostChanged {
                 retryCount = 0
                 return .retryNow
@@ -71,7 +71,7 @@ struct WebSocketReconnectPolicy {
             let delay = Self.mainAppRetryDelays[retryCount]
             retryCount = min(retryCount + 1, Self.mainAppRetryDelays.count - 1)
             return .retryAfter(delay)
-        case .notificationService:
+        case .notificationServiceExtension:
             guard retryCount == 0, (error as? URLError)?.code != .timedOut else {
                 return .stop
             }

@@ -55,7 +55,7 @@ public final class UserStore: Sendable {
             isReadOnly: migrationPolicy == .readOnly,
             onFatalError: onFatalError,
         )
-        if lease.profile == .mainApp && migrationPolicy != .readOnly {
+        if lease.profile == .app && migrationPolicy != .readOnly {
             try writeSync { db in
                 try Messages.pruneExpiredPendingStatuses(in: db)
                 try Jobs.importPendingIncomingSyncs(in: db)

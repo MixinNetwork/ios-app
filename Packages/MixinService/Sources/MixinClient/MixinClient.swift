@@ -257,7 +257,7 @@ public actor MixinClient: ProcessLockParticipant {
             || !accountDefaults.user.read(.loginPINValidated)
         let fileLogSink = FileLogSink(
             container: container,
-            profile: .mainApp,
+            profile: .app,
             destination: checkingLogin ? .login : .account(account.identityNumber),
         )
         self.fileLogSink = fileLogSink
@@ -1521,7 +1521,7 @@ public actor MixinClient: ProcessLockParticipant {
         // A lock timeout must still leave a diagnostic in this account, even during PIN setup.
         let accountSink = FileLogSink(
             container: container,
-            profile: .mainApp,
+            profile: .app,
             destination: .account(identityNumber),
         )
         let logger = MixinLogger(domain: .general, fileLogSink: accountSink)

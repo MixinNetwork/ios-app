@@ -44,7 +44,7 @@ struct CallIncomingHandler: IncomingCategoryHandler {
         }
         
         switch process {
-        case .mainApp:
+        case .app:
             let transaction = IncomingHandleOutcome.emptyTransaction(
                 participantSessionToEnsure: context.participantSessionToEnsure,
                 historyMessageID: data.messageID,
@@ -61,7 +61,7 @@ struct CallIncomingHandler: IncomingCategoryHandler {
                 events: [.callSignalReceived(signal)],
             )
             
-        case .notificationService:
+        case .notificationServiceExtension:
             if category == .webRTCAudioCancel, !data.quoteMessageID.isEmpty {
                 let createdAt = data.createdAt.isEmpty
                     ? Date().rfc3339String()

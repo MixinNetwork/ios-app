@@ -1,10 +1,6 @@
 import Foundation
 import os
 
-public enum ExclusiveLeaseError: Error, Equatable, Sendable {
-    case revoked
-}
-
 public final class ExclusiveLease: Sendable {
     
     public enum State: Sendable, Equatable {
@@ -12,6 +8,8 @@ public final class ExclusiveLease: Sendable {
         case revoking
         case revoked
     }
+    
+    public struct RevokedError: Error, Equatable, Sendable { }
     
     private struct Storage {
         var state: State
@@ -80,10 +78,10 @@ public final class ExclusiveLease: Sendable {
         }
     }
     
-    public func validate() throws(ExclusiveLeaseError) {
+    public func validate() throws(RevokedError) {
         let active = storage.withLock { $0.state == .active }
         guard active else {
-            throw .revoked
+            throw RevokedError()
         }
     }
     

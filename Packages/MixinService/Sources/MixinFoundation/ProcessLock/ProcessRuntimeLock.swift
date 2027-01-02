@@ -4,14 +4,12 @@ import os
 public final class ProcessRuntimeLockHandle: Sendable {
     
     private struct Storage {
-        var storageHandle: ProcessReadWriteLockHandle?
+        var storageHandle: ProcessLockHandle?
         var runtimeHandle: ProcessLockHandle?
         var isReleased = false
     }
     
-    public let owner: ProcessProfile
-    
-    private let storageLock: ProcessReadWriteLock
+    private let storageLock: ProcessLock
     private let storage: OSAllocatedUnfairLock<Storage>
     
     public var isHeld: Bool {
@@ -32,12 +30,10 @@ public final class ProcessRuntimeLockHandle: Sendable {
     }
     
     init(
-        owner: ProcessProfile,
-        storageLock: ProcessReadWriteLock,
-        storageHandle: ProcessReadWriteLockHandle,
+        storageLock: ProcessLock,
+        storageHandle: ProcessLockHandle,
         runtimeHandle: ProcessLockHandle,
     ) {
-        self.owner = owner
         self.storageLock = storageLock
         self.storage = OSAllocatedUnfairLock(
             initialState: Storage(
@@ -54,7 +50,7 @@ public final class ProcessRuntimeLockHandle: Sendable {
     
     /// Releases in reverse acquisition order: `runtime-owner.lock` first, then `storage-access.lock`.
     public func release() {
-        let handles: (runtime: ProcessLockHandle?, storage: ProcessReadWriteLockHandle?) = storage.withLock { current in
+        let handles: (runtime: ProcessLockHandle?, storage: ProcessLockHandle?) = storage.withLock { current in
             current.isReleased = true
             let runtime = current.runtimeHandle
             let storage = current.storageHandle
@@ -69,6 +65,8 @@ public final class ProcessRuntimeLockHandle: Sendable {
     /// Upgrades `storage-access.lock` from `.shared` to `.exclusive` while keeping `runtime-owner.lock` held.
     /// If another process holds `.shared`, invokes `onContention` and waits up to `timeout`.
     /// On failure, restores `.shared` storage access when possible (or releases the runtime handle if impossible).
+    ///
+    /// No storage lock is held while waiting, so `isHeld` is `false` and `storageMode` is `nil` until this returns.
     public func upgradeStorageToExclusive(
         timeout: Duration,
         pollInterval: Duration,
@@ -77,7 +75,7 @@ public final class ProcessRuntimeLockHandle: Sendable {
         enum UpgradePlan {
             case alreadyExclusive
             case released
-            case detachShared(ProcessReadWriteLockHandle)
+            case detachShared(ProcessLockHandle)
         }
         let plan: UpgradePlan = storage.withLock { current in
             guard !current.isReleased, current.runtimeHandle?.isHeld == true else {
@@ -92,7 +90,7 @@ public final class ProcessRuntimeLockHandle: Sendable {
             current.storageHandle = nil
             return .detachShared(existing)
         }
-        let previousShared: ProcessReadWriteLockHandle
+        let previousShared: ProcessLockHandle
         switch plan {
         case .alreadyExclusive:
             return
@@ -106,15 +104,14 @@ public final class ProcessRuntimeLockHandle: Sendable {
         // and Darwin flock upgrade semantics where failed LOCK_EX drops LOCK_SH.
         previousShared.release()
         
-        let exclusiveHandle: ProcessReadWriteLockHandle
+        let exclusiveHandle: ProcessLockHandle
         do throws(ProcessLockError) {
-            if let immediate = try storageLock.tryAcquire(mode: .exclusive, owner: owner) {
+            if let immediate = try storageLock.tryAcquire(mode: .exclusive) {
                 exclusiveHandle = immediate
             } else {
                 onContention()
                 exclusiveHandle = try await storageLock.acquire(
                     mode: .exclusive,
-                    owner: owner,
                     timeout: timeout,
                     pollInterval: pollInterval,
                 )
@@ -124,7 +121,7 @@ public final class ProcessRuntimeLockHandle: Sendable {
                 !current.isReleased && current.runtimeHandle?.isHeld == true
             }
             if shouldRestoreShared {
-                if let restored = try? storageLock.tryAcquire(mode: .shared, owner: owner) {
+                if let restored = try? storageLock.tryAcquire(mode: .shared) {
                     let accepted: Bool = storage.withLock { current in
                         guard !current.isReleased, current.runtimeHandle?.isHeld == true else {
                             return false
@@ -155,9 +152,9 @@ public final class ProcessRuntimeLockHandle: Sendable {
         }
     }
     
-    /// Atomically downgrades `storage-access.lock` from `.exclusive` back to `.shared`.
+    /// Downgrades `storage-access.lock` from `.exclusive` back to `.shared`.
     public func downgradeStorageToShared() throws(ProcessLockError) {
-        let storageHandle: ProcessReadWriteLockHandle? = storage.withLock { current in
+        let storageHandle: ProcessLockHandle? = storage.withLock { current in
             guard !current.isReleased else {
                 return nil
             }
@@ -171,21 +168,28 @@ public final class ProcessRuntimeLockHandle: Sendable {
     
 }
 
-/// Composite lock coordinating `storage-access.lock` (RW) and `runtime-owner.lock` (exclusive)
-/// under a strict global lock order: acquire storage first, runtime second; release in reverse.
+/// Composite lock coordinating `storage-access.lock` (shared or exclusive) and `runtime-owner.lock`
+/// (always exclusive) under a strict global lock order: acquire storage first, runtime second;
+/// release in reverse.
 public struct ProcessRuntimeLock: Sendable {
     
-    public let storageLock: ProcessReadWriteLock
-    public let runtimeLock: ProcessExclusiveLock
+    private let storageLock: ProcessLock
+    private let runtimeLock: ProcessLock
     
     public init(container: AppGroupContainer) {
-        self.storageLock = ProcessReadWriteLock(storageAccessIn: container)
-        self.runtimeLock = ProcessExclusiveLock(container: container)
+        self.storageLock = ProcessLock(
+            fileURL: container.storageAccessLockURL,
+            releaseNotification: .storageLockReleased,
+        )
+        self.runtimeLock = ProcessLock(
+            fileURL: container.runtimeLockURL,
+            releaseNotification: .processLockReleased,
+        )
     }
     
-    public init(
-        storageLock: ProcessReadWriteLock,
-        runtimeLock: ProcessExclusiveLock,
+    init(
+        storageLock: ProcessLock,
+        runtimeLock: ProcessLock,
     ) {
         self.storageLock = storageLock
         self.runtimeLock = runtimeLock
@@ -193,90 +197,54 @@ public struct ProcessRuntimeLock: Sendable {
     
     /// Acquires shared storage access + exclusive runtime ownership without blocking.
     /// Releases the shared storage lock immediately if runtime ownership is busy.
-    public func tryAcquire(
-        owner: ProcessProfile,
-    ) throws(ProcessLockError) -> ProcessRuntimeLockHandle? {
-        guard let storageHandle = try storageLock.tryAcquire(mode: .shared, owner: owner) else {
-            return nil
-        }
-        do throws(ProcessLockError) {
-            guard let runtimeHandle = try runtimeLock.tryAcquire(owner: owner) else {
-                storageHandle.release()
-                return nil
-            }
-            return ProcessRuntimeLockHandle(
-                owner: owner,
-                storageLock: storageLock,
-                storageHandle: storageHandle,
-                runtimeHandle: runtimeHandle,
-            )
-        } catch {
-            storageHandle.release()
-            throw error
+    public func tryAcquire() throws(ProcessLockError) -> ProcessRuntimeLockHandle? {
+        switch try attemptAcquire() {
+        case let .acquired(handle):
+            handle
+        case .busy:
+            nil
         }
     }
     
     /// Acquires shared storage access only (without runtime ownership), for concurrent `mixin.db` access
     /// when another process already owns the active messaging runtime.
-    public func tryAcquireSharedStorage(
-        owner: ProcessProfile,
-    ) throws(ProcessLockError) -> ProcessReadWriteLockHandle? {
-        try storageLock.tryAcquire(mode: .shared, owner: owner)
+    public func tryAcquireSharedStorage() throws(ProcessLockError) -> ProcessLockHandle? {
+        try storageLock.tryAcquire(mode: .shared)
     }
     
     /// Waits without holding any kernel lock until both shared storage access and exclusive runtime ownership
     /// can be acquired together.
     public func acquire(
-        owner: ProcessProfile,
         timeout: Duration,
         pollInterval: Duration,
     ) async throws(ProcessLockError) -> ProcessRuntimeLockHandle {
-        if let handle = try tryAcquire(owner: owner) {
-            return handle
+        try await ProcessLock.retry(
+            observing: [storageLock.releaseNotification, runtimeLock.releaseNotification],
+            timeout: timeout,
+            pollInterval: pollInterval,
+        ) { () throws(ProcessLockError) -> ProcessLock.Attempt<ProcessRuntimeLockHandle> in
+            try attemptAcquire()
         }
-        
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        let effectivePollInterval = pollInterval > .zero ? pollInterval : .milliseconds(50)
-        
-        let signal = ProcessLockWakeupSignal()
-        let storageObserver = DarwinNotificationCenter.shared.observe(
-            storageLock.releaseNotification,
-        ) {
-            signal.signal()
+    }
+    
+    private func attemptAcquire() throws(ProcessLockError) -> ProcessLock.Attempt<ProcessRuntimeLockHandle> {
+        guard let storageHandle = try storageLock.tryAcquire(mode: .shared) else {
+            return .busy(storageLock.releaseNotification)
         }
-        let runtimeObserver = DarwinNotificationCenter.shared.observe(
-            runtimeLock.releaseNotification,
-        ) {
-            signal.signal()
-        }
-        defer {
-            storageObserver.cancel()
-            runtimeObserver.cancel()
-        }
-        
-        // Re-check immediately after registering observers to avoid missed wakeup notifications.
-        if let handle = try tryAcquire(owner: owner) {
-            return handle
-        }
-        
-        while true {
-            if Task.isCancelled {
-                throw .cancelled
+        do throws(ProcessLockError) {
+            guard let runtimeHandle = try runtimeLock.tryAcquire(mode: .exclusive) else {
+                storageHandle.release()
+                return .busy(runtimeLock.releaseNotification)
             }
-            let now = clock.now
-            if now >= deadline {
-                throw .timedOut
-            }
-            let remaining = now.duration(to: deadline)
-            let waitDuration = remaining < effectivePollInterval ? remaining : effectivePollInterval
-            await signal.wait(duration: waitDuration)
-            if Task.isCancelled {
-                throw .cancelled
-            }
-            if let handle = try tryAcquire(owner: owner) {
-                return handle
-            }
+            let handle = ProcessRuntimeLockHandle(
+                storageLock: storageLock,
+                storageHandle: storageHandle,
+                runtimeHandle: runtimeHandle,
+            )
+            return .acquired(handle)
+        } catch {
+            storageHandle.release()
+            throw error
         }
     }
     

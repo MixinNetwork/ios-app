@@ -50,7 +50,7 @@ public actor OnboardingClient: ProcessLockParticipant {
         let access = UserDefaultsAccess(defaults: defaults)
         let fileLogSink = FileLogSink(
             container: container,
-            profile: .mainApp,
+            profile: .app,
             destination: .login,
         )
         self.fileLogSink = fileLogSink

@@ -626,7 +626,7 @@ public actor ProcessLockManager {
                 )
                 
                 current.lease.revoke()
-                let nextLease = ExclusiveLease(id: UUID(), profile: .mainApp, storageMode: .exclusive)
+                let nextLease = ExclusiveLease(id: UUID(), profile: .app, storageMode: .exclusive)
                 suspensionGate.setLease(nextLease)
                 current.lease = nextLease
                 heldLock = current
@@ -666,7 +666,7 @@ public actor ProcessLockManager {
                     
                     // Don't bind this lease to the gate. The gate may have been interrupted, but the credentials
                     // must be removed anyway. It takes no database access, and the lock is released right after.
-                    let rollbackLease = ExclusiveLease(id: UUID(), profile: .mainApp, storageMode: .exclusive)
+                    let rollbackLease = ExclusiveLease(id: UUID(), profile: .app, storageMode: .exclusive)
                     let authenticator = Authenticator(
                         userDefaults: AppGroupUserDefaults.open(
                             suiteName: MixinClientConfiguration.appGroupIdentifier,
@@ -728,7 +728,7 @@ public actor ProcessLockManager {
                 
                 participant = nil
                 current.lease.revoke()
-                let standbyLease = ExclusiveLease(id: UUID(), profile: .mainApp, storageMode: .exclusive)
+                let standbyLease = ExclusiveLease(id: UUID(), profile: .app, storageMode: .exclusive)
                 suspensionGate.setLease(standbyLease)
                 current.lease = standbyLease
                 heldLock = current
@@ -1022,7 +1022,7 @@ public actor ProcessLockManager {
             }
             
             do {
-                if let immediate = try processLock.tryAcquire(owner: .mainApp) {
+                if let immediate = try processLock.tryAcquire() {
                     lockHandle = immediate
                     break acquireLoop
                 }
@@ -1032,7 +1032,6 @@ public actor ProcessLockManager {
                 
                 let waitTask = Task<ProcessRuntimeLockHandle, any Error> {
                     try await processLock.acquire(
-                        owner: .mainApp,
                         timeout: pollTimeout,
                         pollInterval: configuration.lockPollInterval,
                     )
@@ -1095,7 +1094,7 @@ public actor ProcessLockManager {
         }
         
         suspensionGate.reset()
-        let lease = ExclusiveLease(id: UUID(), profile: .mainApp, storageMode: .shared)
+        let lease = ExclusiveLease(id: UUID(), profile: .app, storageMode: .shared)
         suspensionGate.setLease(lease)
         heldLock = HeldLock(handle: lockHandle, lease: lease, generation: generation)
         if state != .acquiring {

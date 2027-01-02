@@ -51,7 +51,7 @@ actor ControlMessageSender {
     }
     
     func scheduleStatusRefresh() async {
-        guard isRunning && process == .mainApp else {
+        guard isRunning && process == .app else {
             return
         }
         await messageStatusSynchronizer.scheduleRefresh(retryTransientErrors: true)

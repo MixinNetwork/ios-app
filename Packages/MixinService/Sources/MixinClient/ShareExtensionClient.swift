@@ -80,7 +80,7 @@ public actor ShareExtensionClient {
             let task = Task<ShareOpenOutcome, Never> { [self] in
                 let lockHandle: ProcessRuntimeLockHandle
                 do throws(ProcessLockError) {
-                    guard let acquired = try self.processLock.tryAcquire(owner: .shareExtension) else {
+                    guard let acquired = try self.processLock.tryAcquire() else {
                         await MixinLoggers.logLockContention(
                             container: self.container,
                             profile: .shareExtension,

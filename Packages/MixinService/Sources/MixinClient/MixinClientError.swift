@@ -60,7 +60,7 @@ extension MixinClientError {
                 return false
             }
         }
-        if error is ExclusiveLeaseError {
+        if error is ExclusiveLease.RevokedError {
             return true
         }
         return MessagingEngineError.isLifecycleInterruption(error)

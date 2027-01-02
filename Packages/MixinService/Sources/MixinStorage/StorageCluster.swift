@@ -24,7 +24,7 @@ public struct StorageCluster: Sendable {
             throw .sessionClosed
         }
         if migrationPolicy == .migrate {
-            guard profile == .mainApp else {
+            guard profile == .app else {
                 throw .migrationRequiredInMainApp
             }
             guard lease.storageMode == .exclusive else {

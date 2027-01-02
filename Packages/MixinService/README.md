@@ -19,7 +19,7 @@ See [Package.swift](Package.swift) for the target dependency graph.
 
 | Module | Responsibility |
 | :--- | :--- |
-| [MixinFoundation](Sources/MixinFoundation/) | Infrastructure shared by the Main App and extensions: App Group paths (`AppGroupContainer`), kernel process locks (`ProcessReadWriteLock`, `ProcessExclusiveLock`, `ProcessRuntimeLock`), revocable in-process lease (`ExclusiveLease`), Darwin notifications, `AppGroupUserDefaults` / `AccountUserDefaults`, logging (`MixinLogger` / `FileLogSink`), managed task queues, and cryptographic primitives (Ed25519, AES, SHA-3). |
+| [MixinFoundation](Sources/MixinFoundation/) | Infrastructure shared by the Main App and extensions: App Group paths (`AppGroupContainer`), kernel process locks (`ProcessLock`, `ProcessRuntimeLock`), revocable in-process lease (`ExclusiveLease`), Darwin notifications, `AppGroupUserDefaults` / `AccountUserDefaults`, logging (`MixinLogger` / `FileLogSink`), managed task queues, and cryptographic primitives (Ed25519, AES, SHA-3). |
 | [MixinAuth](Sources/MixinAuth/) | Login sessions and credentials. `Authenticator` restores persisted accounts, manages sign-in, account updates, and sign-out; `AppGroupKeychain` manages lease-guarded session Keychain items; `DeviceIdentifierStore` manages the write-once, lock-free `deviceID` Keychain item; `RequestSigner` signs HTTP/WS JWTs with Ed25519. |
 | [MixinStorage](Sources/MixinStorage/) | Account-scoped SQLite persistence via GRDB. `StorageCluster` opens and closes `UserStore` (conversations, messages, jobs), `SignalStore` (Signal protocol state), and `StagingStore` (inbound Blaze staging). Owns migrations, SQL queries, and atomic transactions. |
 | [MixinTransport](Sources/MixinTransport/) | HTTP (`HTTPClient`) and Blaze WebSocket (`WebSocketClient`) networking, host routing (`HostRouter`), retries, reconnection, RPC framing, and authentication event reporting (clock skew vs. 401 deauthorization). Contains only the endpoints that the package itself calls. Endpoints used by the app alone live in `HTTPClient` extensions under `Mixin/Service/API`, with their request and response models. |
@@ -39,7 +39,7 @@ See [Package.swift](Package.swift) for the target dependency graph.
 
 ### Logging
 
-Logging is independent of `ProcessExclusiveLock` and `ExclusiveLease`. All file sinks share one serial queue per process. Each entry captures its destination at submission. Keep the logger from the client that owns an operation, including across suspension and sign-out. Avoid looking up a new session from an asynchronous callback.
+Logging is independent of `ProcessRuntimeLock` and `ExclusiveLease`. All file sinks share one serial queue per process. Each entry captures its destination at submission. Keep the logger from the client that owns an operation, including across suspension and sign-out. Avoid looking up a new session from an asynchronous callback.
 
 * Use `client.logs.tip.info(category: "TIP", message: "Checking counter")` or inject a `MixinLogger`. Extension sessions expose the same `logs` API. For development-only console output use `MixinLogger.debug(category:message:)`. Never log credentials, PINs, or mnemonic phrases.
 * The Main App writes startup, onboarding and unfinished login checks to `Documents/login.log`. Restored accounts use the verification intent and PIN validation state. Call `client.finishLoginLogging()` after the login checks succeed. From then on, domains select files in `Documents/<identityNumber>/Log/`, except explicit `.login` entries which always use `Documents/login.log`.
@@ -51,7 +51,7 @@ Logging is independent of `ProcessExclusiveLock` and `ExclusiveLease`. All file 
 **`UserDefaults` (`cfprefsd` XPC, no `0xDEAD10CC` file lock) is intentionally outside `ExclusiveLease`**, with three lightweight boundaries:
 
 * **No global singleton** (`AppGroupUserDefaults` is only exposed through `MixinClient.userDefaults` / `OnboardingClient.userDefaults` after Keychain confirms non-BFU, and through internal runtime objects).
-* **Critical keys stay inside locked critical sections** (`Authenticator`, `StorageCluster`, `UserStore`, `MessagingEngine`, `reservePINIterator`, `signOut`, and extensions already execute under `ProcessExclusiveLock` + `ExclusiveLease`).
+* **Critical keys stay inside locked critical sections** (`Authenticator`, `StorageCluster`, `UserStore`, `MessagingEngine`, `reservePINIterator`, `signOut`, and extensions already execute under `ProcessRuntimeLock` + `ExclusiveLease`).
 * **Client invalidation blocks stale writes** (signing out or finishing onboarding sets an atomic invalidation flag on the client's `UserDefaultsService` so old view controllers cannot overwrite the next account's shared keys).
 
 * **Storage** — Declare each persisted key, its storage type, and its default value once in `MixinFoundation/UserDefaults/AppGroupUserDefaults+<Scope>.swift`. Declare preference change notification names on the same scope, e.g. `AppGroupUserDefaults.User.marketColorAppearanceDidChangeNotification`. Preserve existing key strings and notification names during migration.
@@ -73,20 +73,20 @@ Logging is independent of `ProcessExclusiveLock` and `ExclusiveLease`. All file 
 
 ```text
 ProcessRuntimeLock (strict lock order: storage-access.lock -> runtime-owner.lock)
-  ├─ storage-access.lock (ProcessReadWriteLock: O_SHLOCK / O_EXLOCK)
+  ├─ storage-access.lock (ProcessLock: O_SHLOCK / O_EXLOCK)
   │    ├─ .shared: normal active runtime & future concurrent WAL access to mixin.db
   │    └─ .exclusive: migrations, corruption recovery, sign-in/sign-out, DB deletion/reset
-  └─ runtime-owner.lock (ProcessExclusiveLock: O_EXLOCK)
+  └─ runtime-owner.lock (ProcessLock: O_EXLOCK)
        └─ single-process ownership of signal.db, task.db, WebSocket, MessagingEngine, Keychain writes
   └─> ExclusiveLease (revocable in-process capability token carrying storageMode: .shared | .exclusive)
         └─> NSFileCoordinator (.forMerging on per-DB `<db>.coord` URL, short-lived open + migrate only)
               └─> GRDB DatabasePool (BEGIN IMMEDIATE, SQLITE_FCNTL_PERSIST_WAL, lease-aware busy callback, suspension notifications)
 ```
 
-1. **Layer 1 — Cross-Process Kernel Locks (`ProcessReadWriteLock`, `ProcessExclusiveLock`, `ProcessRuntimeLock`)**:
-   * Acquires advisory locks via `Darwin.open` (`O_CREAT | O_RDWR | O_CLOEXEC | O_NONBLOCK` + `O_SHLOCK` or `O_EXLOCK`) plus an in-process registry mirroring kernel `flock` semantics.
+1. **Layer 1 — Cross-Process Kernel Locks (`ProcessLock`, `ProcessRuntimeLock`)**:
+   * Acquires advisory locks via `Darwin.open` (`O_CREAT | O_RDWR | O_CLOEXEC | O_NONBLOCK` + `O_SHLOCK` or `O_EXLOCK`). Each acquisition opens its own descriptor, so holders within one process conflict the same way as holders in different processes.
    * **Strict global lock order**: Always acquire `Documents/Locks/storage-access.lock` before `Documents/Locks/runtime-owner.lock`, and release in reverse order (`runtime-owner.lock` first, then `storage-access.lock`). Waiting acquirers hold zero kernel locks while sleeping.
-   * **Exclusive storage upgrades**: While holding `runtime-owner.lock`, the Main App upgrades `storage-access.lock` from `.shared` to `.exclusive` for migrations (`upgradeDatabases`, `upgradeManagedDatabase`), destructive resets (`resetManagedDatabase`), and credential transitions (`commitSignIn`, `commitSignOut`), then atomically downgrades back to `.shared` via `flock(fd, LOCK_SH | LOCK_NB)`.
+   * **Exclusive storage upgrades**: While holding `runtime-owner.lock`, the Main App upgrades `storage-access.lock` from `.shared` to `.exclusive` for migrations (`upgradeDatabases`, `upgradeManagedDatabase`), destructive resets (`resetManagedDatabase`), and credential transitions (`commitSignIn`, `commitSignOut`), then downgrades back to `.shared` via `flock(fd, LOCK_SH | LOCK_NB)`.
    * **Never `unlink` lock files** (unlinking creates inode races). Releasing closes the file descriptor and posts the lock's Darwin notification. If a process crashes or is Jetsam-killed, the kernel releases descriptors automatically.
    * Cross-process signaling uses `DarwinNotificationCenter.shared`:
      * `.processLockReleased`: posted when `runtime-owner.lock` is released.
@@ -116,7 +116,7 @@ Mixin uses Class C protection (`NSFileProtectionCompleteUntilFirstUserAuthentica
 
 * **Never gate Class C access on `UIApplication.shared.isProtectedDataAvailable`**: That property reflects Class A (currently unlocked) and becomes `false` shortly after normal screen lock, which would break Notification Service Extension decryption while the screen is locked after first unlock.
 * **Detect BFU from actual I/O & Keychain errors**:
-  * `ProcessExclusiveLock` maps `EPERM`, `EACCES`, and `NSFileWriteNoPermissionError` to `ProcessLockError.protectedDataUnavailable`.
+  * `ProcessLock` maps `EPERM`, `EACCES`, and `NSFileWriteNoPermissionError` to `ProcessLockError.protectedDataUnavailable`.
   * `AppGroupKeychain` maps `errSecInteractionNotAllowed` to `AuthError.protectedDataUnavailable`.
   * `DatabaseConfiguration` maps `SQLITE_PERM`, `SQLITE_AUTH`, `EPERM`, `EACCES`, and Cocoa permission errors to `StorageError.protectedDataUnavailable`.
 * **Never mistake BFU for `.signedOut`**: Before first unlock, `UserDefaults(suiteName:)` may silently return `nil` without throwing. `Authenticator` MUST always read Keychain (`sessionSecret`) before concluding `.signedOut`, guaranteeing BFU surfaces as `MixinClientError.protectedDataUnavailable`. Credentials that can be read but are corrupted do restore as `.signedOut`, and `openInitialClient()` reports the error.
@@ -153,7 +153,7 @@ Mixin uses Class C protection (`NSFileProtectionCompleteUntilFirstUserAuthentica
 
 ### Design Principles
 
-1. **Decouple process locking from client/account state**: `ProcessLockManager` owns the kernel lock, `ExclusiveLease`, `UIBackgroundTask`, App lifecycle observation, and keep-alive demands. Clients never directly manipulate `ProcessExclusiveLock`.
+1. **Decouple process locking from client/account state**: `ProcessLockManager` owns the kernel lock, `ExclusiveLease`, `UIBackgroundTask`, App lifecycle observation, and keep-alive demands. Clients never directly manipulate `ProcessRuntimeLock`.
 2. **No global client; strict per-account client isolation**: View controllers receive their client via dependency injection (`init(client:)`). Signed-out flows use `OnboardingClient`; signed-in flows use an account-bound `MixinClient`. Switching accounts permanently invalidates the old `MixinClient` and creates a brand-new client instance, eliminating cross-account data leaks structurally.
 3. **Two-layer mental model**:
    * **Public API (3 peer types for Main App)**:
@@ -180,7 +180,7 @@ Host App (Mixin/)
 
 Packages/MixinService / MixinClient
   ├─ ProcessLockManager (actor)
-  │    ├─ Owns ProcessLockHandle + ExclusiveLease + SuspensionGate
+  │    ├─ Owns ProcessRuntimeLockHandle + ExclusiveLease + SuspensionGate
   │    ├─ Observes AppLifecycleDriver (UIApplication foreground/background/BFU + UIBackgroundTask)
   │    ├─ Tracks KeepAliveDemands (.foreground, .activeCall, .silentPush, .notificationReply, .voipPush, .messageComposition, .databaseUpgrade, .deviceTransfer)
   │    └─ Drives attached ProcessLockParticipant (1 active client at a time)
@@ -549,7 +549,7 @@ The extensions write the same flag and stop on clock skew. They don't start netw
 
 1. `AppDelegate` initializes `ErrorReporting.start(process: .mainApp)` and constructs `AppSessionHost` (which creates `ProcessLockManager` hooked to `UIApplication`).
 2. `SceneDelegate` displays a neutral launch/placeholder screen matching `LaunchScreen.storyboard`—no App Group files, Keychain, or `UserDefaults` are touched yet.
-3. `ProcessLockManager` automatically holds `.foreground` demand and attempts `ProcessExclusiveLock.tryAcquire(owner: .mainApp)`.
+3. `ProcessLockManager` automatically holds `.foreground` demand and attempts `ProcessRuntimeLock.tryAcquire()`.
    * If an extension holds the lock, `ProcessLockManager` publishes `.acquiring`, posts `.mainAppDidRequestLock`, and waits/retries until the extension yields.
 4. Once `.held`, `AppSessionHost` calls `try await lockManager.openInitialClient()`:
    * **Signed out**: returns `.onboarding(onboardingClient)` -> `SceneDelegate` installs `LoginNavigationController(client: onboardingClient)`.
@@ -578,7 +578,7 @@ The extensions write the same flag and stop on clock skew. They don't start netw
         * Mark the database and keychain unavailable to the session queue, disconnect `WebSocketClient`, and tear down `MessagingEngine`.
         * Wait briefly for short `inFlightStorageOps` to finish.
         * Revoke `ExclusiveLease`, close `StorageCluster`, flush `FileLogSink`.
-     6. Release `ProcessLockHandle` (drops kernel `O_EXLOCK` and posts `.processLockReleased`), transition to `.released`, and end the `UIBackgroundTask`.
+     6. Release `ProcessRuntimeLockHandle` (drops kernel `O_EXLOCK` and posts `.processLockReleased`), transition to `.released`, and end the `UIBackgroundTask`.
 3. **Emergency `0xDEAD10CC` fallback**: If iOS invokes `expirationHandler` before step 6 finishes, `SuspensionGate.interrupt()` synchronously revokes the lease and posts `StorageCluster.postSuspendNotification()` (`SQLITE_INTERRUPT`), aborting blocked SQLite work so teardown finishes and releases the lock before suspension.
 
 ### Scenario 3: Background → Foreground (Same Account)
@@ -788,7 +788,7 @@ The Main App alone owns `EventReporting` for Firebase Analytics and AppsFlyer. E
 | Area | Path |
 | :--- | :--- |
 | Process profile | [ProcessProfile.swift](Sources/MixinFoundation/ProcessLock/ProcessProfile.swift) |
-| Kernel process locks (`O_SHLOCK` / `O_EXLOCK`) | [ProcessReadWriteLock.swift](Sources/MixinFoundation/ProcessLock/ProcessReadWriteLock.swift), [ProcessExclusiveLock.swift](Sources/MixinFoundation/ProcessLock/ProcessExclusiveLock.swift), [ProcessRuntimeLock.swift](Sources/MixinFoundation/ProcessLock/ProcessRuntimeLock.swift) |
+| Kernel process locks (`O_SHLOCK` / `O_EXLOCK`) | [ProcessLock.swift](Sources/MixinFoundation/ProcessLock/ProcessLock.swift), [ProcessLockHandle.swift](Sources/MixinFoundation/ProcessLock/ProcessLockHandle.swift), [ProcessRuntimeLock.swift](Sources/MixinFoundation/ProcessLock/ProcessRuntimeLock.swift) |
 | Revocable in-process lease | [ExclusiveLease.swift](Sources/MixinFoundation/ProcessLock/ExclusiveLease.swift) |
 | Darwin notifications | [DarwinNotificationCenter.swift](Sources/MixinFoundation/ProcessLock/DarwinNotificationCenter.swift) |
 | `UserDefaults` & logging | [AppGroupUserDefaults.swift](Sources/MixinFoundation/UserDefaults/AppGroupUserDefaults.swift), [AccountUserDefaults.swift](Sources/MixinFoundation/UserDefaults/AccountUserDefaults.swift), [UserDefaultsService.swift](Sources/MixinClient/UserDefaultsService.swift), [MixinLogger.swift](Sources/MixinFoundation/Logging/MixinLogger.swift) |

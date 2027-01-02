@@ -1323,7 +1323,7 @@ extension CallService {
             activeCallID = nil
         }
         // Transition to a background-task-backed keep-alive BEFORE ending CallKit / deactivating audio,
-        // so iOS cannot suspend the process with ProcessExclusiveLock held while end signals drain.
+        // so iOS cannot suspend the process with the process lock held while end signals drain.
         let teardownKeepAlive = callHost.acquireCallTeardownKeepAlive(id: id)
         entry.keepAlive?.release()
         callHost.reportCallEnded(id: id, reason: reason, side: side)

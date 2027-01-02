@@ -159,7 +159,7 @@ public actor MessagingEngine {
         let sessionPrivateKey = webSocketClient.sessionPrivateKey
         
         let attachmentPipeline: AttachmentTransferPipeline?
-        if process == .mainApp || process == .shareExtension {
+        if process == .app || process == .shareExtension {
             attachmentPipeline = AttachmentTransferPipeline(
                 account: account,
                 process: process,
@@ -177,7 +177,7 @@ public actor MessagingEngine {
         self.attachmentPipeline = attachmentPipeline
         
         let expiredMessageScheduler: ExpiredMessageScheduler?
-        if process == .mainApp {
+        if process == .app {
             expiredMessageScheduler = ExpiredMessageScheduler(
                 account: account,
                 lease: storage.lease,
@@ -423,7 +423,7 @@ public actor MessagingEngine {
         callTimeout: TimeInterval,
         now: Date,
     ) async throws(MessagingEngineError) -> [IncomingCallSignal] {
-        guard process == .mainApp, let receivePipeline else {
+        guard process == .app, let receivePipeline else {
             throw .capabilityDisabled(.receive)
         }
         return try await receivePipeline.drainPendingCallSignals(
@@ -1075,7 +1075,7 @@ public actor MessagingEngine {
         guard isStarted, lifecycleGeneration == generation else {
             return
         }
-        if process == .mainApp {
+        if process == .app {
             await receivePipeline?.startContinuousDrain()
             guard isStarted, lifecycleGeneration == generation else {
                 return
@@ -1145,7 +1145,7 @@ public actor MessagingEngine {
         _ = await (stopReceiving, stopSending, stopControl, stopAttachments, stopExpired)
         await conversationSynchronizer.finishSessionTasks()
         
-        if process != .mainApp {
+        if process != .app {
             await webSocketClient.stop()
         }
     }
@@ -1225,7 +1225,7 @@ public actor MessagingEngine {
             guard capabilities.contains(.receive) else {
                 return
             }
-            if process == .mainApp {
+            if process == .app {
                 await controlSender.scheduleStatusRefresh()
                 await controlSender.schedulePreKeyRefresh(conversationID: nil)
             }
